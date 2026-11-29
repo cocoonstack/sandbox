@@ -76,6 +76,7 @@ type Host struct {
 	self         atomic.Pointer[[]netip.Addr]
 	ns           atomic.Pointer[nameserverList]
 	dnsMalformed atomic.Uint64
+	bootOnce     sync.Once
 
 	mu       sync.Mutex
 	doors    map[string]*doors
@@ -83,6 +84,7 @@ type Host struct {
 	boots    map[string]*net.UnixListener
 	preboots map[string]*net.UnixListener
 	taps     map[string]string
+	bootQ    []queuedBoot
 
 	// limitMu orders each read of a claim's cap with its apply, so an older read never lands last.
 	limitMu sync.Mutex
@@ -143,7 +145,7 @@ func (h *Host) Prebind(ctx context.Context, sb *types.Sandbox) {
 		return
 	}
 	logger := log.WithFunc("outbound.Prebind")
-	if boot, err := bindUnix(engine.DoorPath(sb.VsockSocket, engine.BootPort)); err != nil {
+	if boot, err := listenUnix(engine.DoorPath(sb.VsockSocket, engine.BootPort)); err != nil {
 		logger.Warnf(ctx, "pre-bind the boot door of %s: %v; the claim binds it instead", sb.VMName, err)
 	} else {
 		h.mu.Lock()
