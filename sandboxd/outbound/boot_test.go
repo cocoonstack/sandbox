@@ -29,15 +29,26 @@ func TestTheBootDoorOfAPolicylessClaimHandsANoticeOnAndAcks(t *testing.T) {
 	if _, err := os.Stat(path); err != nil || prebootCount(h) != 1 {
 		t.Fatalf("prebound boot doors %d, stat %v, want the door bound at refill", prebootCount(h), err)
 	}
-	if conn, err := net.Dial("unix", path); err == nil {
-		_ = conn.Close()
-		t.Fatal("the prebound boot door accepts before the claim arms it")
+	early, err := net.Dial("unix", path)
+	if err != nil {
+		t.Fatalf("dial the prebound boot door: %v, want it to hold the dial until the claim serves it", err)
+	}
+	defer func() { _ = early.Close() }()
+	_ = early.SetDeadline(time.Now().Add(3 * time.Second))
+	if _, err = io.WriteString(early, "0b4e2d6c-1a3f-4e5d-8c7b-6a5f4e3d2c1b\n"); err != nil {
+		t.Fatalf("write the early notice: %v", err)
 	}
 	if err := h.ArmProxy(t.Context(), sb); err != nil {
 		t.Fatalf("arm proxy: %v", err)
 	}
 	if n := prebootCount(h); n != 0 {
 		t.Errorf("%d prebound boot doors after the arm, want the claim to take its own", n)
+	}
+	if ack, _ := io.ReadAll(early); string(ack) != "\n" {
+		t.Errorf("early notice ack %q, want one byte once the claim serves the door", ack)
+	}
+	if got := <-notices; got != "0b4e2d6c-1a3f-4e5d-8c7b-6a5f4e3d2c1b" {
+		t.Errorf("early notice %q, want its boot id", got)
 	}
 
 	if ack := sendBootNotice(t, path, "5f1c0e2a-77b1-4c43-9d2e-0a1b2c3d4e5f\n"); ack != "\n" {

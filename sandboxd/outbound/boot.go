@@ -34,10 +34,6 @@ func (h *Host) armBoot(ctx context.Context, sb *types.Sandbox, ln *net.UnixListe
 		closeBoot(ln)
 		return
 	}
-	if ln != nil && listenBound(ln) != nil {
-		closeBoot(ln)
-		ln = nil
-	}
 	if ln == nil {
 		var err error
 		if ln, err = bind(engine.DoorPath(sb.VsockSocket, engine.BootPort)); err != nil {
