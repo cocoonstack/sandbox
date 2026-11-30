@@ -276,10 +276,10 @@ func TestClaimCheckpointHealQuotaBeforePull(t *testing.T) {
 
 func TestClaimCheckpointHealConcurrencyCapRejectsExtra(t *testing.T) {
 	m := newTestManager(t, newFakeEngine())
-	m.healSem = make(chan struct{}, 1)
+	m.heals.sem = make(chan struct{}, 1)
 	started := make(chan struct{})
 	puller := &blockingPuller{markStarted: sync.OnceFunc(func() { close(started) }), release: make(chan struct{})}
-	m.healer = peer.NewHealer(func(string) []string { return []string{"peer-a:7777"} }, puller)
+	m.heals.peers = peer.NewHealer(func(string) []string { return []string{"peer-a:7777"} }, puller)
 
 	done := make(chan error, 1)
 	go func() {
@@ -400,7 +400,7 @@ func newHealManager(t *testing.T) (*Manager, *healPuller) {
 	t.Helper()
 	m := newTestManager(t, newFakeEngine())
 	puller := &healPuller{ckpt: types.Checkpoint{ID: healID, Key: testKey, CreatedAt: time.Now()}}
-	m.healer = peer.NewHealer(func(string) []string { return []string{"peer-a:7777"} }, puller)
+	m.heals.peers = peer.NewHealer(func(string) []string { return []string{"peer-a:7777"} }, puller)
 	return m, puller
 }
 

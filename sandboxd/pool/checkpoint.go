@@ -14,8 +14,10 @@ import (
 	"time"
 
 	"github.com/projecteru2/core/log"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/cocoonstack/sandbox/sandboxd/store"
+	"github.com/cocoonstack/sandbox/sandboxd/store/peer"
 	"github.com/cocoonstack/sandbox/sandboxd/types"
 	"github.com/cocoonstack/sandbox/sandboxd/usage"
 )
@@ -79,7 +81,7 @@ func (m *Manager) ClaimCheckpoint(ctx context.Context, ckptID string, o ClaimOpt
 
 // ClaimCheckpointHeal claims a checkpoint held only by a peer, pulling it first.
 func (m *Manager) ClaimCheckpointHeal(ctx context.Context, ckptID string, o ClaimOptions) (*types.Sandbox, error) {
-	if m.healer == nil || !store.CheckpointIDRe.MatchString(ckptID) {
+	if m.heals.peers == nil || !store.CheckpointIDRe.MatchString(ckptID) {
 		return nil, ErrUnknownCheckpoint
 	}
 	// Resolving moves a guest memory image, so quota rejects a full node before that cost
@@ -244,7 +246,7 @@ func (m *Manager) healCheckpoint(ctx context.Context, ckptID string) (types.Chec
 	if ckpt, err := m.loadCheckpoint(ctx, ckptID); err == nil {
 		return ckpt, nil
 	}
-	resCh := m.healFlights.DoChan(ckptID, func() (any, error) {
+	resCh := m.heals.flights.DoChan(ckptID, func() (any, error) {
 		return m.runHeal(context.WithoutCancel(ctx), ckptID)
 	})
 	select {
@@ -261,8 +263,8 @@ func (m *Manager) healCheckpoint(ctx context.Context, ckptID string) (types.Chec
 // runHeal stages and pulls without ckptID's record lock: a pull runs up to 30 minutes.
 func (m *Manager) runHeal(ctx context.Context, ckptID string) (types.Checkpoint, error) {
 	select {
-	case m.healSem <- struct{}{}:
-		defer func() { <-m.healSem }()
+	case m.heals.sem <- struct{}{}:
+		defer func() { <-m.heals.sem }()
 	default:
 		return types.Checkpoint{}, ErrHealBusy
 	}
@@ -274,7 +276,7 @@ func (m *Manager) runHeal(ctx context.Context, ckptID string) (types.Checkpoint,
 	}
 	defer func() { _ = os.RemoveAll(staging) }()
 	validate := func(dir string) error { return validateHealedCheckpoint(dir, ckptID) }
-	if err := m.healer.Pull(ctx, ckptID, staging, validate); err != nil {
+	if err := m.heals.peers.Pull(ctx, ckptID, staging, validate); err != nil {
 		m.heals.clear(ckptID)
 		if errors.Is(err, store.ErrNotFound) {
 			return types.Checkpoint{}, ErrUnknownCheckpoint
@@ -349,19 +351,22 @@ func (m *Manager) loadCheckpoint(ctx context.Context, ckptID string) (types.Chec
 	return parseCheckpoint(raw)
 }
 
-// healVetoes lets a delete veto a heal still staging.
-type healVetoes struct {
+// checkpointHeals runs peer pulls; mu guards pending and aborted, so a delete can veto a heal still staging.
+type checkpointHeals struct {
+	peers            *peer.Healer
+	sem              chan struct{}
+	flights          singleflight.Group
 	mu               sync.Mutex
 	pending, aborted map[string]struct{}
 }
 
-func (h *healVetoes) mark(ckptID string) {
+func (h *checkpointHeals) mark(ckptID string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.pending[ckptID] = struct{}{}
 }
 
-func (h *healVetoes) clear(ckptID string) (aborted bool) {
+func (h *checkpointHeals) clear(ckptID string) (aborted bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	delete(h.pending, ckptID)
@@ -371,7 +376,7 @@ func (h *healVetoes) clear(ckptID string) (aborted bool) {
 }
 
 // veto aborts a pending heal so its publish cannot resurrect a deleted checkpoint.
-func (h *healVetoes) veto(ckptID string) {
+func (h *checkpointHeals) veto(ckptID string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if _, pending := h.pending[ckptID]; pending {

@@ -349,10 +349,7 @@ type Manager struct {
 	ckpts      store.Store
 	// A cluster-wide backend makes heal and the delete broadcast no-ops
 	ckptsShared       bool
-	healer            *peer.Healer
-	healSem           chan struct{}
-	healFlights       singleflight.Group
-	heals             healVetoes
+	heals             checkpointHeals
 	peerDelete        PeerDeleteFunc
 	peerAdopt         PeerAdoptFunc
 	handOffQuietUntil atomic.Int64
@@ -445,13 +442,12 @@ func NewManager(ctx context.Context, cfg *config.Config, eng Engine, secrets *eg
 		reboots:         map[*types.Sandbox]rebootGate{},
 		ckMarks:         ckMarkers{dir: filepath.Join(cfg.DataDir, archiveDeleteDir)},
 		recs:            recordLocks{held: map[string]*sync.RWMutex{}, refs: map[string]int{}},
-		heals:           healVetoes{pending: map[string]struct{}{}, aborted: map[string]struct{}{}},
+		heals:           checkpointHeals{sem: make(chan struct{}, maxConcurrentHeals), pending: map[string]struct{}{}, aborted: map[string]struct{}{}},
 		refillSem:       make(chan struct{}, refill),
 		goldenDumps:     make(chan struct{}, 1),
 		maintSem:        make(chan struct{}, max(1, refill-max(1, refill/4))),
 		probeSem:        make(chan struct{}, refill),
 		refillKick:      make(chan struct{}, 1),
-		healSem:         make(chan struct{}, maxConcurrentHeals),
 	}
 	m.store.dropHostEnv = cfg.HostEnvMemoryOnly
 	m.seedVolumes(cfg.Volumes)
@@ -690,7 +686,7 @@ func (m *Manager) WithPeerHeal(enabled bool, owners peer.Owners, puller peer.Pul
 	if !enabled || owners == nil || m.ckptsShared {
 		return
 	}
-	m.healer = peer.NewHealer(owners, puller)
+	m.heals.peers = peer.NewHealer(owners, puller)
 }
 
 // WithPeerDelete wires the broadcast DeleteCheckpoint makes after a local delete.
