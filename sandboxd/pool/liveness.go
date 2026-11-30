@@ -216,6 +216,9 @@ func (m *Manager) recoverVMM(ctx context.Context, sb *types.Sandbox) {
 func (m *Manager) restartOrFailLocked(ctx context.Context, sb *types.Sandbox, found, volumes bool, now time.Time) {
 	m.recordExit(ctx, sb)
 	reason := coldBootBlocker(sb, found, volumes)
+	if reason != "" && found {
+		reason = "vmm exited; " + reason
+	}
 	if reason == "" && m.view.Load().vmmRestart == types.VMMRestartNone {
 		reason = "vmm exited"
 	}
@@ -343,7 +346,11 @@ func (m *Manager) restartFailed(ctx context.Context, sb *types.Sandbox) error {
 	if err != nil {
 		return fmt.Errorf("wake %s: %w", sb.ID, err)
 	}
-	if reason := coldBootBlocker(sb, found, volumes); reason != "" {
+	reason := coldBootBlocker(sb, found, volumes)
+	if reason != "" && found {
+		reason = "vmm exited; " + reason
+	}
+	if reason != "" {
 		return fmt.Errorf("%w: %s", ErrFailed, reason)
 	}
 	if err = m.beginWake(sb, false); err != nil {
@@ -523,9 +530,9 @@ func coldBootBlocker(sb *types.Sandbox, found, volumes bool) string {
 	case !found:
 		return "vm record gone"
 	case sb.Key.Net == types.NetEgress:
-		return "vmm exited; an egress-lane sandbox cannot cold-boot"
+		return "an egress-lane sandbox cannot cold-boot"
 	case volumes:
-		return "vmm exited; volume mounts do not survive a cold boot"
+		return "volume mounts do not survive a cold boot"
 	default:
 		return ""
 	}

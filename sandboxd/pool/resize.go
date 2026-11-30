@@ -63,7 +63,7 @@ func (m *Manager) Resize(ctx context.Context, id string, size types.Size) error 
 		return fmt.Errorf("resize %s: %w", id, err)
 	}
 	if reason := coldBootBlocker(sb, found, volumes); reason != "" {
-		return fmt.Errorf("%w: %s", ErrNotResizable, strings.TrimPrefix(reason, "vmm exited; "))
+		return fmt.Errorf("%w: %s", ErrNotResizable, reason)
 	}
 	if err = m.beginWake(sb, false); err != nil {
 		return fmt.Errorf("resize %s: %w", id, err)
