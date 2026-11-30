@@ -15,6 +15,9 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/projecteru2/core/log"
+	"github.com/rs/zerolog"
+
 	"github.com/cocoonstack/sandbox/sandboxd/archives"
 	"github.com/cocoonstack/sandbox/sandboxd/archives/archivestest"
 	"github.com/cocoonstack/sandbox/sandboxd/config"
@@ -1306,6 +1309,70 @@ func TestFailoverSweepRearmsATombstoneItsArchivedClaimHolds(t *testing.T) {
 	}
 	c.expire("a")
 	mustAdopt(t, b, sb, "adopt of the re-armed archive")
+}
+
+func TestFailoverSweepSkipsAClaimATransitionHoldsUntilItsNextPass(t *testing.T) {
+	c := newFailoverCluster(t)
+	a := c.node(t, "a", t.TempDir(), keepAnHour)
+	sb := mustClaim(t, a, testKey)
+	mustArchive(t, a, sb)
+	a.archives = &hookRegistry{Registry: c.reg, loseConsumeReply: true}
+	if _, _, _, err := a.WakeAgentSocket(t.Context(), sb.ID, Cred{Token: sb.Token}); !errors.Is(err, ErrArchiveStoreDown) {
+		t.Fatalf("wake whose consume reply was lost: %v, want ErrArchiveStoreDown", err)
+	}
+
+	sb.Transition.Lock()
+	swept := make(chan struct{})
+	go func() {
+		a.sweepOrphanArchives(t.Context())
+		close(swept)
+	}()
+	select {
+	case <-swept:
+	case <-time.After(3 * time.Second):
+		sb.Transition.Unlock()
+		<-swept
+		t.Fatal("the sweep waited for the transition that holds the claim")
+	}
+	rec, _, _ := c.reg.Get(t.Context(), sb.ID)
+	sb.Transition.Unlock()
+	if !rec.Consumed {
+		t.Fatalf("row %+v, want the tombstone left alone while a transition holds the claim", rec)
+	}
+
+	a.sweepOrphanArchives(t.Context())
+	if rec, ok, err := c.reg.Get(t.Context(), sb.ID); err != nil || !ok || rec.Consumed {
+		t.Errorf("row %+v present %v err %v, want the next pass to re-arm the tombstone", rec, ok, err)
+	}
+}
+
+func TestFailoverSweepDropsARowItsClaimNoLongerNamesQuietlyUnlessTheRegistryFails(t *testing.T) {
+	for _, tt := range []struct {
+		name                    string
+		woke, loseReply         bool
+		rowKept, ckKept, warned bool
+	}{
+		{"a wake consumed the row and deleted its ck after the pass read it", true, false, false, false, false},
+		{"the row is as the pass read it", false, false, false, false, false},
+		{"the registry did not answer the delete", false, true, false, true, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			logs := captureLogs(t)
+			c := newFailoverCluster(t)
+			a := c.node(t, "a", t.TempDir(), keepAnHour)
+			sb := mustClaim(t, a, testKey)
+			rec := unnamedRow(t, c, a, sb, tt.woke)
+			a.archives = &hookRegistry{Registry: c.reg, loseDeleteReply: tt.loseReply}
+
+			a.reconcileOwnRow(t.Context(), rec, time.Now())
+
+			_, rowKept, _ := c.reg.Get(t.Context(), sb.ID)
+			ckKept, warned := ckExists(t, a, rec.Checkpoint), strings.Contains(logs.String(), "drop archive row")
+			if rowKept != tt.rowKept || ckKept != tt.ckKept || warned != tt.warned {
+				t.Errorf("row kept %v, ck kept %v, warned %v; want %v, %v, %v", rowKept, ckKept, warned, tt.rowKept, tt.ckKept, tt.warned)
+			}
+		})
+	}
 }
 
 func TestFailoverSweepLeavesADepartedOwnersWakeTombstone(t *testing.T) {
@@ -2691,4 +2758,54 @@ func wrongCred(*types.Sandbox) Cred {
 
 func tenantCred(*types.Sandbox) Cred {
 	return Cred{Token: "tok-acme"}
+}
+
+type logSink struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (l *logSink) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *logSink) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
+
+func captureLogs(t *testing.T) *logSink {
+	t.Helper()
+	sink := &logSink{}
+	logger := log.GetGlobalLogger()
+	prev := *logger
+	*logger = zerolog.New(sink)
+	t.Cleanup(func() { *logger = prev })
+	return sink
+}
+
+func unnamedRow(t *testing.T, c *failoverCluster, m *Manager, sb *types.Sandbox, woke bool) archives.Record {
+	t.Helper()
+	if woke {
+		mustArchive(t, m, sb)
+		rec, _, _ := c.reg.Get(t.Context(), sb.ID)
+		if _, _, _, err := m.WakeAgentSocket(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
+			t.Fatalf("wake: %v", err)
+		}
+		return rec
+	}
+	hibernateClaim(t, m, sb)
+	c.archiveLosingPutReply(t, m, sb)
+	m.mu.Lock()
+	sb.ArchivePending = ""
+	js := m.store.set(sb)
+	m.mu.Unlock()
+	if err := m.store.commit(js); err != nil {
+		t.Fatalf("drop the intent: %v", err)
+	}
+	rec, _, _ := c.reg.Get(t.Context(), sb.ID)
+	return rec
 }

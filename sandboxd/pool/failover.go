@@ -581,7 +581,9 @@ func (m *Manager) reconcileOwnRow(ctx context.Context, rec archives.Record, now 
 		}
 		return
 	}
-	sb.Transition.Lock()
+	if !sb.Transition.TryLock() {
+		return
+	}
 	defer sb.Transition.Unlock()
 	m.mu.Lock()
 	held, refs, epoch := m.claimed[rec.ID] == sb, sb.ArchiveCk == rec.Checkpoint || sb.ReplicaCk == rec.Checkpoint || sb.ReplicaPending == rec.Checkpoint, sb.ArchiveEpoch
@@ -594,7 +596,14 @@ func (m *Manager) reconcileOwnRow(ctx context.Context, rec archives.Record, now 
 	case rec.Consumed:
 		m.purgeArchiveRow(ctx, rec)
 	case !m.archiveCkPinned(rec.Checkpoint):
-		m.abandonArchive(ctx, sb, rec.Epoch, rec.Checkpoint)
+		err := m.archives.Delete(ctx, rec.ID, rec.Epoch)
+		switch {
+		case err == nil:
+			m.clearArchiveIntent(ctx, sb, rec.Checkpoint)
+			m.deleteOrphanArchiveCk(ctx, rec.Checkpoint)
+		case !errors.Is(err, archives.ErrLost):
+			log.WithFunc("pool.reconcileOwnRow").Warnf(ctx, "drop archive row %s, keeping ck %s: %v", rec.ID, rec.Checkpoint, err)
+		}
 	}
 }
 
