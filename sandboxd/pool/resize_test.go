@@ -620,6 +620,59 @@ func TestARenewThatMeetsAResizeAnswersTheRetry(t *testing.T) {
 	}
 }
 
+func TestAReplicaPassThatMeetsAResizedRecordLeavesTheRowAlone(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		pass func(m *Manager, sb *types.Sandbox)
+	}{
+		{"retire", func(m *Manager, sb *types.Sandbox) { m.retireReplica(t.Context(), sb) }},
+		{"unrow", func(m *Manager, sb *types.Sandbox) { m.unrowExpired(t.Context(), sb) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newReplicaCluster(t)
+			a := c.node(t, "a", t.TempDir(), keepAnHour)
+			if err := a.SetPools(t.Context(), []config.PoolSpec{{PoolKey: xlargeKey}}); err != nil {
+				t.Fatalf("add the xlarge pool: %v", err)
+			}
+			sb := mustClaim(t, a, testKey)
+			replicateNow(t, a, sb)
+			hibernateClaim(t, a, sb)
+			if err := a.Resize(t.Context(), sb.ID, types.SizeXLarge); err != nil {
+				t.Fatalf("resize: %v", err)
+			}
+
+			tc.pass(a, sb)
+
+			if rec, ok, err := c.reg.Get(t.Context(), sb.ID); err != nil || !ok || rec.Consumed {
+				t.Errorf("row %+v present %v err %v, want the resized claim's row unconsumed", rec, ok, err)
+			}
+			if next, _ := a.byID(sb.ID); next.ReplicaCk == "" {
+				t.Error("the resized record lost its replica")
+			}
+		})
+	}
+}
+
+func TestADisarmThroughAResizedRecordLeavesTheNewRecordsDoors(t *testing.T) {
+	eng := newFakeEngine()
+	eng.sockRoot = outboundtest.SockRoot(t)
+	pol := &egress.Policy{Socks5: true, Allow: []egress.Rule{{Host: "example.com"}}}
+	m := egressManager(t, eng, config.PoolSpec{PoolKey: testKey, Egress: pol}, config.PoolSpec{PoolKey: xlargeKey, Egress: pol})
+	sb := mustClaim(t, m, testKey)
+	hibernateClaim(t, m, sb)
+	if err := m.Resize(t.Context(), sb.ID, types.SizeXLarge); err != nil {
+		t.Fatalf("resize: %v", err)
+	}
+	next, _ := m.byID(sb.ID)
+	dialDoors(t, next)
+
+	if !m.disarmIfReleased(sb, false) {
+		t.Error("disarm through the replaced record reported it live")
+	}
+
+	dialDoors(t, next)
+}
+
 func newResizeManager(t *testing.T, eng *fakeEngine, storage string) *Manager {
 	t.Helper()
 	return newTestManager(t, eng, config.PoolSpec{PoolKey: testKey}, config.PoolSpec{PoolKey: xlargeKey, Storage: storage})

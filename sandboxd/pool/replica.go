@@ -233,6 +233,12 @@ func (m *Manager) clearReplicaIntent(ctx context.Context, sb *types.Sandbox, ck 
 func (m *Manager) retireReplica(ctx context.Context, sb *types.Sandbox) {
 	sb.Transition.Lock()
 	defer sb.Transition.Unlock()
+	m.mu.Lock()
+	held := m.holdsLocked(sb)
+	m.mu.Unlock()
+	if !held {
+		return
+	}
 	if err := m.dropReplica(ctx, sb); err != nil && !benignSweepErr(err) {
 		log.WithFunc("pool.retireReplica").Warnf(ctx, "stop replicating %s: %v", sb.ID, err)
 	}

@@ -53,9 +53,9 @@ func (m *Manager) NetRoute(sb *types.Sandbox) types.NetRoute {
 // disarmIfReleased tears down sb's proxy if Release dropped the claim in the arm window.
 func (m *Manager) disarmIfReleased(sb *types.Sandbox, removed bool) bool {
 	m.mu.Lock()
-	live := m.holdsLocked(sb)
+	live, gone := m.holdsLocked(sb), m.claimed[sb.ID] == nil
 	m.mu.Unlock()
-	if !live {
+	if gone {
 		m.out.Disarm(sb.ID, removed)
 	}
 	return !live
