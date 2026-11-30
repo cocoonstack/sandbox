@@ -69,18 +69,11 @@ func (m *Manager) archiveOnce(ctx context.Context) {
 		victims = append(victims, sb)
 	}
 	m.mu.Unlock()
-	if len(victims) == 0 {
-		m.sweeps.archive.Store(false)
-		return
-	}
-	go func() {
-		defer m.sweeps.archive.Store(false)
-		logger := log.WithFunc("pool.archiveOnce")
-		m.runBounded(ctx, len(victims), func(ctx context.Context, i int) {
-			sb := victims[i]
-			logSweepResult(ctx, logger, m.archive(ctx, sb), "archived "+sb.ID, "archive "+sb.ID)
-		}).Wait()
-	}()
+	logger := log.WithFunc("pool.archiveOnce")
+	m.sweepBounded(ctx, &m.sweeps.archive, len(victims), func(ctx context.Context, i int) {
+		sb := victims[i]
+		logSweepResult(ctx, logger, m.archive(ctx, sb), "archived "+sb.ID, "archive "+sb.ID)
+	})
 }
 
 func (m *Manager) archive(ctx context.Context, sb *types.Sandbox) (err error) {

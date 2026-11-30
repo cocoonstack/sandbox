@@ -280,6 +280,8 @@ type PeerDeleteFunc func(ctx context.Context, id string)
 // PeerAdoptFunc asks the peers to adopt a released claim and reports whether one holds it now; an empty token asks as the root.
 type PeerAdoptFunc func(ctx context.Context, id, token string, room bool) bool
 
+type itemFunc func(ctx context.Context, i int)
+
 type pendingRemoval struct {
 	sandboxID   string
 	tap         string
@@ -709,7 +711,7 @@ func (m *Manager) sweepStoreGenerations(ctx context.Context) {
 }
 
 // runBounded fans f over n items on the refill semaphore, sharing the node-wide budget but never the share maintSem leaves to refill.
-func (m *Manager) runBounded(ctx context.Context, n int, f func(context.Context, int)) *sync.WaitGroup {
+func (m *Manager) runBounded(ctx context.Context, n int, f itemFunc) *sync.WaitGroup {
 	var wg sync.WaitGroup
 	var next atomic.Int64
 	// One budget of workers queues at most that many waiters, so a long sweep leaves other sweeps their FIFO turn
@@ -723,6 +725,17 @@ func (m *Manager) runBounded(ctx context.Context, n int, f func(context.Context,
 		})
 	}
 	return &wg
+}
+
+func (m *Manager) sweepBounded(ctx context.Context, busy *atomic.Bool, n int, f itemFunc) {
+	if n == 0 {
+		busy.Store(false)
+		return
+	}
+	go func() {
+		defer busy.Store(false)
+		m.runBounded(ctx, n, f).Wait()
+	}()
 }
 
 func (m *Manager) withSlots(ctx context.Context, f func()) bool {

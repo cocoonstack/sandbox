@@ -292,19 +292,12 @@ func (m *Manager) idleOnce(ctx context.Context) {
 		victims = append(victims, sb)
 	}
 	m.mu.Unlock()
-	if len(victims) == 0 {
-		m.sweeps.idle.Store(false)
-		return
-	}
+	logger := log.WithFunc("pool.idleOnce")
 	// Hibernates are seconds-long engine snapshots, so fan out off the housekeeping loop
-	go func() {
-		defer m.sweeps.idle.Store(false)
-		logger := log.WithFunc("pool.idleOnce")
-		m.runBounded(ctx, len(victims), func(ctx context.Context, i int) {
-			sb := victims[i]
-			logSweepResult(ctx, logger, m.idleHibernate(ctx, sb, now), "idle-hibernated "+sb.ID, "idle-hibernate "+sb.ID)
-		}).Wait()
-	}()
+	m.sweepBounded(ctx, &m.sweeps.idle, len(victims), func(ctx context.Context, i int) {
+		sb := victims[i]
+		logSweepResult(ctx, logger, m.idleHibernate(ctx, sb, now), "idle-hibernated "+sb.ID, "idle-hibernate "+sb.ID)
+	})
 }
 
 func (m *Manager) idleHibernate(ctx context.Context, sb *types.Sandbox, sweepStart time.Time) error {

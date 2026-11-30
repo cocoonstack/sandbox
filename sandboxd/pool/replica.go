@@ -52,24 +52,17 @@ func (m *Manager) replicateOnce(ctx context.Context) {
 	}
 	m.mu.Unlock()
 	m.replicas = next
-	if len(due)+len(retire) == 0 {
-		m.sweeps.replicate.Store(false)
-		return
-	}
 	logger := log.WithFunc("pool.replicateOnce")
-	go func() {
-		defer m.sweeps.replicate.Store(false)
-		m.runBounded(ctx, len(due)+len(retire), func(ctx context.Context, i int) {
-			if i >= len(due) {
-				m.retireReplica(ctx, retire[i-len(due)])
-				return
-			}
-			sb := due[i]
-			if err := m.replicate(ctx, sb); err != nil && !benignSweepErr(err) {
-				logger.Warnf(ctx, "replicate %s, retrying next interval: %v", sb.ID, err)
-			}
-		}).Wait()
-	}()
+	m.sweepBounded(ctx, &m.sweeps.replicate, len(due)+len(retire), func(ctx context.Context, i int) {
+		if i >= len(due) {
+			m.retireReplica(ctx, retire[i-len(due)])
+			return
+		}
+		sb := due[i]
+		if err := m.replicate(ctx, sb); err != nil && !benignSweepErr(err) {
+			logger.Warnf(ctx, "replicate %s, retrying next interval: %v", sb.ID, err)
+		}
+	})
 }
 
 // replicable excludes a claim that is paused, mid-move, archived or archiving, failed, or whose tenant was removed; callers hold m.mu.
