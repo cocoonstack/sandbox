@@ -172,16 +172,16 @@ func (s *server) closeBoxes() {
 	})
 }
 
-func (s *server) trackBox(sb *sandbox.Sandbox) {
+func (s *server) put[V any](m map[string]V, id string, v V) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.boxes[sb.ID] = sb
+	m[id] = v
 }
 
-func (s *server) dropBox(id string) {
+func (s *server) drop[V any](m map[string]V, id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.boxes, id)
+	delete(m, id)
 }
 
 func (s *server) ckpt(id string) (*sandbox.Checkpoint, bool) {
@@ -189,18 +189,6 @@ func (s *server) ckpt(id string) (*sandbox.Checkpoint, bool) {
 	defer s.mu.Unlock()
 	ck, ok := s.ckpts[id]
 	return ck, ok
-}
-
-func (s *server) trackCkpt(ck *sandbox.Checkpoint) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.ckpts[ck.ID] = ck
-}
-
-func (s *server) dropCkpt(id string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.ckpts, id)
 }
 
 func (s *server) parseAndBox[T sandboxIDer](raw jsontext.Value) (T, *sandbox.Sandbox, error) {
