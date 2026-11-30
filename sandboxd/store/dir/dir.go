@@ -384,16 +384,16 @@ func hashChunks(ctx context.Context, sources []digestSource, workers int, hashFn
 }
 
 func collectDigestSources(root string) ([]digestSource, error) {
-	var sources []digestSource
-	err := store.WalkExport(root, func(rel, path string, info fs.FileInfo) error {
-		sources = append(sources, digestSource{
-			path: path,
+	files, err := store.ExportFiles(root)
+	sources := make([]digestSource, len(files))
+	for i, file := range files {
+		sources[i] = digestSource{
+			path: file.Path,
 			digest: store.DigestFile{
-				Path: rel, Size: info.Size(), Chunks: make([][sha256.Size]byte, store.ChunkCount(info.Size())),
+				Path: file.Rel, Size: file.Size, Chunks: make([][sha256.Size]byte, store.ChunkCount(file.Size)),
 			},
-		})
-		return nil
-	})
+		}
+	}
 	return sources, err
 }
 
