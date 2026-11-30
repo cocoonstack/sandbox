@@ -181,9 +181,9 @@ func (m *Manager) beginVolumeRun(ctx context.Context, sb *types.Sandbox) (contex
 			return ctx, nil, err
 		}
 		m.mu.Lock()
-		if m.claimed[sb.ID] != sb {
+		if err := m.heldErrLocked(sb); err != nil {
 			m.mu.Unlock()
-			return ctx, nil, ErrUnknownSandbox
+			return ctx, nil, err
 		}
 		if active := m.volumeRuns[sb]; active != nil {
 			done := active.done
@@ -232,10 +232,12 @@ func (m *Manager) checkVolumeRunLocked(ctx context.Context, sb *types.Sandbox, r
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if !m.ownsRunLocked(sb, run) {
-		return ErrUnknownSandbox
+	if err := m.heldErrLocked(sb); err != nil {
+		return err
 	}
 	switch {
+	case m.volumeRuns[sb] != run:
+		return ErrUnknownSandbox
 	case m.midMoveLocked(sb):
 		return ErrEvacuating
 	case sb.Failed != "":

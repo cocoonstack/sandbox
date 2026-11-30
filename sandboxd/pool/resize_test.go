@@ -431,6 +431,81 @@ func TestAResizeOfAReplicatedClaimStopsAtTheSwapWhileTheNodeIsFenced(t *testing.
 	assertUnresized(t, a, eng, sb)
 }
 
+func TestAResizeIntoAReplicatingPoolIsRefusedWhileTheNodeIsFenced(t *testing.T) {
+	for _, tt := range []struct {
+		name             string
+		midResize, clone bool
+		want             error
+		engResizes       int
+	}{
+		{"the lease is overdue when the call starts", false, false, ErrLeaseLost, 0},
+		{"the lease is lost while cocoon resizes the VM", true, false, ErrLeaseLost, 1},
+		{"a promoted template's clone keeps a policy key that does not replicate", false, true, nil, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newFailoverCluster(t)
+			a := c.node(t, "a", t.TempDir(), keepAnHour)
+			if err := a.SetPools(t.Context(), []config.PoolSpec{{PoolKey: xlargeKey}}); err != nil {
+				t.Fatalf("add the xlarge pool: %v", err)
+			}
+			editView(a, func(v *configView) {
+				v.poolReplicate = map[types.PoolKey]time.Duration{xlargeKey: time.Hour}
+			})
+			sb := mustClaim(t, a, testKey)
+			if tt.clone {
+				a.mu.Lock()
+				sb.PolicySource = types.PoolKey{Template: "promoted-from", Net: testKey.Net, Size: testKey.Size}
+				a.mu.Unlock()
+			}
+			hibernateClaim(t, a, sb)
+			eng := fakeOf(a)
+			if sb.Replicated {
+				t.Fatal("setup: the claim of a pool that does not replicate is replicated")
+			}
+			if tt.midResize {
+				eng.resizeHook = a.tripFence
+			} else {
+				a.tripFence()
+			}
+
+			err := a.Resize(t.Context(), sb.ID, types.SizeXLarge)
+
+			a.liftFence()
+			if !errors.Is(err, tt.want) || len(eng.resizes) != tt.engResizes {
+				t.Fatalf("resize on a fenced node = %v with engine resizes %v, want %v and %d", err, eng.resizes, tt.want, tt.engResizes)
+			}
+			if tt.want != nil {
+				assertUnresized(t, a, eng, sb)
+			}
+		})
+	}
+}
+
+func TestAVolumeChangeThatMeetsAResizeAnswersTheRetry(t *testing.T) {
+	eng := newFakeEngine()
+	m := newResizeManager(t, eng, "")
+	sb := mustClaim(t, m, testKey)
+	hibernateClaim(t, m, sb)
+	var run *volumeRun
+	eng.resizeHook = func() {
+		var err error
+		if _, run, err = m.beginVolumeRun(t.Context(), sb); err != nil {
+			t.Errorf("begin a volume run on the hibernated claim: %v", err)
+		}
+	}
+	if err := m.Resize(t.Context(), sb.ID, types.SizeXLarge); err != nil {
+		t.Fatalf("resize: %v", err)
+	}
+
+	if err := m.checkVolumeRun(t.Context(), sb, run); !errors.Is(err, ErrReplaced) {
+		t.Errorf("a volume change that began before the resize = %v, want ErrReplaced", err)
+	}
+	m.finishVolumeRun(sb, run)
+	if _, _, err := m.beginVolumeRun(t.Context(), sb); !errors.Is(err, ErrReplaced) {
+		t.Errorf("a volume change that reaches the replaced record = %v, want ErrReplaced", err)
+	}
+}
+
 func TestAResizeThatCocoonRefusesChangesNothing(t *testing.T) {
 	eng := newFakeEngine()
 	m := newResizeManager(t, eng, "")

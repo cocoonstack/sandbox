@@ -1,6 +1,7 @@
 package pool
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -43,11 +44,13 @@ func (m *Manager) Resize(ctx context.Context, id string, size types.Size) error 
 	_, pooled := m.activePool(key)
 	live, volumes := m.claimed[id] == sb, m.hasVolumeHolds(sb)
 	hibernated := sb.HibernateSnap != "" && sb.ArchiveCk == "" && sb.Failed == ""
-	gapErr := m.injectGapErrLocked(sb, key)
+	gapErr, fenced := m.injectGapErrLocked(sb, key), m.fencedFor(sb, key)
 	m.mu.Unlock()
 	switch {
 	case !live:
 		return ErrUnknownSandbox
+	case fenced:
+		return ErrLeaseLost
 	case !hibernated:
 		return fmt.Errorf("%w: it is not hibernated", ErrNotResizable)
 	case !pooled:
@@ -103,7 +106,7 @@ func (m *Manager) reshape(ctx context.Context, sb *types.Sandbox, key types.Pool
 	case m.evacuatingLocked(sb.ID):
 		m.mu.Unlock()
 		return nil, "", ErrEvacuating
-	case sb.Replicated && m.isFenced():
+	case m.fencedFor(sb, key):
 		m.mu.Unlock()
 		return nil, "", ErrLeaseLost
 	case gapErr != nil:
@@ -162,6 +165,10 @@ func (m *Manager) injectGapErrLocked(sb *types.Sandbox, key types.PoolKey) error
 		return nil
 	}
 	return fmt.Errorf("%w: inject %s", ErrNotResizable, strings.Join(gap, ", "))
+}
+
+func (m *Manager) fencedFor(sb *types.Sandbox, key types.PoolKey) bool {
+	return sb.Replicated && m.isFenced() || m.fencedReplicating(cmp.Or(sb.PolicySource, key))
 }
 
 // growTo is the pool's storage when it is above the disk's size; a disk only grows, and cocoon refuses a smaller one.
