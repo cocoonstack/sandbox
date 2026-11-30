@@ -95,7 +95,7 @@ func (m *Manager) archive(ctx context.Context, sb *types.Sandbox) (err error) {
 		m.mu.Unlock()
 	}()
 	m.mu.Lock()
-	ok := m.claimed[sb.ID] == sb && sb.HibernateSnap != "" && sb.ArchiveCk == ""
+	ok := m.holdsLocked(sb) && sb.HibernateSnap != "" && sb.ArchiveCk == ""
 	m.mu.Unlock()
 	if !ok {
 		return errWokeMeanwhile
@@ -128,7 +128,7 @@ func (m *Manager) archive(ctx context.Context, sb *types.Sandbox) (err error) {
 	// The claim must still hold the exact snapshot the export captured, or the ck is stale
 	sb.Transition.Lock()
 	m.mu.Lock()
-	if m.claimed[sb.ID] != sb || sb.HibernateSnap != srcSnap || sb.ArchiveCk != "" {
+	if !m.holdsLocked(sb) || sb.HibernateSnap != srcSnap || sb.ArchiveCk != "" {
 		m.mu.Unlock()
 		sb.Transition.Unlock()
 		m.deleteOrphanArchiveCk(ctx, ck.ID)
@@ -152,7 +152,7 @@ func (m *Manager) archive(ctx context.Context, sb *types.Sandbox) (err error) {
 			return fmt.Errorf("archive %s: registry: %w", sb.ID, err)
 		}
 		m.mu.Lock()
-		if m.claimed[sb.ID] != sb {
+		if !m.holdsLocked(sb) {
 			m.mu.Unlock()
 			sb.Transition.Unlock()
 			m.abandonArchive(ctx, sb, epoch, ck.ID)
@@ -330,9 +330,9 @@ func (m *Manager) cloneArchive(ctx context.Context, sb *types.Sandbox, dir strin
 
 func (m *Manager) commitWake(ctx context.Context, sb, built *types.Sandbox) error {
 	m.mu.Lock()
-	if m.claimed[sb.ID] != sb {
+	if err := m.heldErrLocked(sb); err != nil {
 		m.mu.Unlock()
-		return ErrUnknownSandbox
+		return err
 	}
 	ck, deadline, epoch, safe := sb.ArchiveCk, sb.Deadline, sb.ArchiveEpoch, sb.ReaderSafe
 	sb.VsockSocket, sb.ArchiveCk, sb.ArchiveEpoch, sb.ReaderSafe = built.VsockSocket, "", 0, false

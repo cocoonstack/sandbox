@@ -116,7 +116,7 @@ func (m *Manager) replicate(ctx context.Context, sb *types.Sandbox) error {
 	var intent claimSnapshot
 	var refusal error
 	switch {
-	case m.claimed[sb.ID] != sb || sb.ArchiveCk != "" || sb.ArchivePending != "" || m.midMoveLocked(sb):
+	case !m.holdsLocked(sb) || sb.ArchiveCk != "" || sb.ArchivePending != "" || m.midMoveLocked(sb):
 		refusal = errWokeMeanwhile
 	case m.hasVolumeHolds(sb):
 		refusal = ErrVolumeCapture

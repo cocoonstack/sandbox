@@ -133,7 +133,7 @@ func (m *Manager) resumeGuest(ctx context.Context, sb *types.Sandbox, sock strin
 			return false, nil
 		}
 		m.mu.Lock()
-		live := m.claimed[sb.ID] == sb
+		live := m.holdsLocked(sb)
 		m.mu.Unlock()
 		log.WithFunc("pool.resumeGuest").Warnf(ctx, "%s has not resumed: %v", sb.ID, startErr)
 		return !live || errors.Is(startErr, engine.ErrStopping), startErr

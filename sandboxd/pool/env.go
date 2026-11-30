@@ -45,9 +45,9 @@ func (m *Manager) writeEnv(ctx context.Context, id, tenant, verb string, next fu
 		defer sb.Transition.Unlock()
 	}
 	m.mu.Lock()
-	if m.claimed[id] != sb {
+	if err := m.heldErrLocked(sb); err != nil {
 		m.mu.Unlock()
-		return ErrUnknownSandbox
+		return err
 	}
 	if m.pausedForMoveLocked(sb) {
 		m.mu.Unlock()

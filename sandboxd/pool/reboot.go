@@ -32,7 +32,7 @@ func (m *Manager) Rebooted(ctx context.Context, sb *types.Sandbox, bootID string
 	m.mu.Lock()
 	switch {
 	case bootID == sb.BootID:
-	case m.claimed[sb.ID] != sb:
+	case !m.holdsLocked(sb):
 		sb.BootID, sb.RebootPending = bootID, true
 	case sb.ColdBooting:
 		sb.BootID = bootID
@@ -66,7 +66,7 @@ func (m *Manager) Rebooted(ctx context.Context, sb *types.Sandbox, bootID string
 func (m *Manager) rebootArmed(ctx context.Context, sb *types.Sandbox) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if sb.RebootPending && !sb.ColdBooting && m.claimed[sb.ID] == sb {
+	if sb.RebootPending && !sb.ColdBooting && m.holdsLocked(sb) {
 		m.queueRebootLocked(ctx, sb)
 	}
 }
@@ -128,7 +128,7 @@ func (m *Manager) settleReboot(ctx context.Context, sb *types.Sandbox) {
 func (m *Manager) retryReboot(ctx context.Context, sb *types.Sandbox, probeErr error) {
 	m.mu.Lock()
 	gate := m.reboots[sb]
-	waiting := m.claimed[sb.ID] == sb && !gate.queued
+	waiting := m.holdsLocked(sb) && !gate.queued
 	retry := waiting && gate.retries < rebootProbeRetries
 	if retry {
 		gate.retries++

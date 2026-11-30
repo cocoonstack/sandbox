@@ -182,9 +182,9 @@ func (m *Manager) Renew(ctx context.Context, id string, cred Cred, ttl time.Dura
 		m.mu.Unlock()
 		return time.Time{}, err
 	}
-	if m.claimed[id] != sb {
+	if err := m.heldErrLocked(sb); err != nil {
 		m.mu.Unlock()
-		return time.Time{}, ErrUnknownSandbox
+		return time.Time{}, err
 	}
 	if m.pausedForMoveLocked(sb) {
 		m.mu.Unlock()
@@ -316,9 +316,9 @@ func (m *Manager) releaseResolved(ctx context.Context, id string, sb *types.Sand
 	var marked string
 	m.mu.Lock()
 	for {
-		if m.claimed[id] != sb {
+		if err := m.heldErrLocked(sb); err != nil {
 			m.mu.Unlock()
-			return ErrUnknownSandbox
+			return err
 		}
 		if m.midMoveLocked(sb) {
 			m.mu.Unlock()
@@ -515,9 +515,10 @@ func (m *Manager) runningErr(extra int) error {
 func (m *Manager) beginWake(sb *types.Sandbox, memoryGated bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	heldErr := m.heldErrLocked(sb)
 	switch {
-	case m.claimed[sb.ID] != sb:
-		return ErrUnknownSandbox
+	case heldErr != nil:
+		return heldErr
 	case sb.Failed == "" && m.evacuatingLocked(sb.ID):
 		return ErrEvacuating
 	}
@@ -684,7 +685,7 @@ func (m *Manager) armIfRunning(ctx context.Context, sb *types.Sandbox) (bool, er
 	sb.Transition.Lock()
 	defer sb.Transition.Unlock()
 	m.mu.Lock()
-	running := m.claimed[sb.ID] == sb && runningShaped(sb)
+	running := m.holdsLocked(sb) && runningShaped(sb)
 	m.mu.Unlock()
 	if !running {
 		m.out.ClosePrebound(sb.VMName)
@@ -696,7 +697,7 @@ func (m *Manager) armIfRunning(ctx context.Context, sb *types.Sandbox) (bool, er
 // rollbackClaim unwinds a claim batch: a NIC that cannot be locked is never handed out.
 func (m *Manager) rollbackClaim(ctx context.Context, sbs []*types.Sandbox, billed bool) {
 	m.mu.Lock()
-	sbs = slices.DeleteFunc(slices.Clone(sbs), func(sb *types.Sandbox) bool { return m.claimed[sb.ID] != sb })
+	sbs = slices.DeleteFunc(slices.Clone(sbs), func(sb *types.Sandbox) bool { return !m.holdsLocked(sb) })
 	ids := make([]string, len(sbs))
 	holds := make([][]types.Volume, len(sbs))
 	for i, sb := range sbs {
@@ -732,7 +733,7 @@ func (m *Manager) abortVolumeClaim(ctx context.Context, vmName string, reserved 
 func (m *Manager) setIfLive(sb *types.Sandbox, mutate func()) (claimSnapshot, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.claimed[sb.ID] != sb {
+	if !m.holdsLocked(sb) {
 		return claimSnapshot{}, false
 	}
 	mutate()
@@ -743,7 +744,7 @@ func (m *Manager) setIfLive(sb *types.Sandbox, mutate func()) (claimSnapshot, bo
 func (m *Manager) undoCommit(ctx context.Context, sb *types.Sandbox, mine func() bool, undo func()) bool {
 	m.mu.Lock()
 	var rb claimSnapshot
-	undone := m.claimed[sb.ID] == sb && mine()
+	undone := m.holdsLocked(sb) && mine()
 	if undone {
 		undo()
 		rb = m.store.set(sb)

@@ -1,6 +1,7 @@
 package pool
 
 import (
+	"context"
 	"errors"
 	"maps"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"github.com/cocoonstack/sandbox/sandboxd/config"
 	"github.com/cocoonstack/sandbox/sandboxd/egress"
 	"github.com/cocoonstack/sandbox/sandboxd/outbound/outboundtest"
+	"github.com/cocoonstack/sandbox/sandboxd/tenants"
 	"github.com/cocoonstack/sandbox/sandboxd/types"
 	"github.com/cocoonstack/sandbox/sandboxd/usage"
 )
@@ -557,6 +559,67 @@ func TestResizeNeedsACocoonWithVMResize(t *testing.T) {
 	assertUnresized(t, m, eng, sb)
 }
 
+func TestCallsOnARecordAResizeReplacedAnswerTheRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		call func(m *Manager, sb *types.Sandbox) error
+	}{
+		{"release", func(m *Manager, sb *types.Sandbox) error { return m.releaseResolved(t.Context(), sb.ID, sb) }},
+		{"tun plan", func(m *Manager, sb *types.Sandbox) error {
+			_, err := m.planTun(sb, true, nil, nil)
+			return err
+		}},
+		{"tun commit", func(m *Manager, sb *types.Sandbox) error {
+			_, _, err := m.commitTun(t.Context(), sb, true, tunPlan{})
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eng := newFakeEngine()
+			m := newResizeManager(t, eng, "")
+			sb := mustClaim(t, m, testKey)
+			hibernateClaim(t, m, sb)
+			if err := m.Resize(t.Context(), sb.ID, types.SizeXLarge); err != nil {
+				t.Fatalf("resize: %v", err)
+			}
+
+			err := tc.call(m, sb)
+
+			if !errors.Is(err, ErrReplaced) {
+				t.Errorf("%s on the replaced record = %v, want ErrReplaced", tc.name, err)
+			}
+			if next, ok := m.byID(sb.ID); !ok || next == sb || next.Key != xlargeKey {
+				t.Errorf("claim after the call is held %v by the old record %v, want the resized record kept", ok, next == sb)
+			}
+		})
+	}
+}
+
+func TestARenewThatMeetsAResizeAnswersTheRetry(t *testing.T) {
+	eng := newFakeEngine()
+	m := newResizeManager(t, eng, "")
+	setTenantCaps(t, m, map[string]int{"acme": 0})
+	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Tenant: "acme"})
+	if err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	hibernateClaim(t, m, sb)
+	var resizeErr error
+	m.tenants = &resizingTenants{Source: m.tenants, resize: func() { resizeErr = m.Resize(t.Context(), sb.ID, types.SizeXLarge) }}
+
+	_, err = m.Renew(t.Context(), sb.ID, Cred{Token: sb.Token}, time.Hour, "")
+
+	if resizeErr != nil {
+		t.Fatalf("resize during the tenant lookup: %v", resizeErr)
+	}
+	if !errors.Is(err, ErrReplaced) {
+		t.Errorf("renew that met the resize = %v, want ErrReplaced", err)
+	}
+	if next, _ := m.byID(sb.ID); next == sb || next.Key != xlargeKey {
+		t.Errorf("claim after the renew is the old record %v at key %v, want the resized record", next == sb, next.Key)
+	}
+}
+
 func newResizeManager(t *testing.T, eng *fakeEngine, storage string) *Manager {
 	t.Helper()
 	return newTestManager(t, eng, config.PoolSpec{PoolKey: testKey}, config.PoolSpec{PoolKey: xlargeKey, Storage: storage})
@@ -583,4 +646,17 @@ func assertUnresized(t *testing.T, m *Manager, eng *fakeEngine, sb *types.Sandbo
 	if events := usageEventsOf(t, m, sb.ID); strings.Contains(events, "resize") {
 		t.Errorf("events %s, want no resize event for a resize that did not happen", events)
 	}
+}
+
+type resizingTenants struct {
+	tenants.Source
+	resize func()
+}
+
+func (r *resizingTenants) Lookup(ctx context.Context, name string) (tenants.TenantRecord, bool, error) {
+	if resize := r.resize; resize != nil {
+		r.resize = nil
+		resize()
+	}
+	return r.Source.Lookup(ctx, name)
 }

@@ -258,7 +258,7 @@ func (m *Manager) abandonArchive(ctx context.Context, sb *types.Sandbox, epoch i
 
 func (m *Manager) clearArchiveIntent(ctx context.Context, sb *types.Sandbox, ck string) {
 	m.mu.Lock()
-	if m.claimed[sb.ID] != sb || sb.ArchivePending != ck {
+	if !m.holdsLocked(sb) || sb.ArchivePending != ck {
 		m.mu.Unlock()
 		return
 	}
@@ -464,7 +464,7 @@ func (m *Manager) forgetAdopted(ctx context.Context, sb *types.Sandbox) func() {
 
 func (m *Manager) forgetClaim(ctx context.Context, sb *types.Sandbox) ([]types.Volume, bool) {
 	m.mu.Lock()
-	if m.claimed[sb.ID] != sb {
+	if !m.holdsLocked(sb) {
 		m.mu.Unlock()
 		return nil, false
 	}
@@ -549,7 +549,7 @@ func (m *Manager) fenceHeldArchive(ctx context.Context, sb *types.Sandbox) {
 	defer sb.Transition.Unlock()
 	logger := log.WithFunc("pool.fenceHeldArchive")
 	m.mu.Lock()
-	live, epoch := m.claimed[sb.ID] == sb && sb.ArchiveCk != "", sb.ArchiveEpoch
+	live, epoch := m.holdsLocked(sb) && sb.ArchiveCk != "", sb.ArchiveEpoch
 	m.mu.Unlock()
 	if !live {
 		return
@@ -586,7 +586,7 @@ func (m *Manager) reconcileOwnRow(ctx context.Context, rec archives.Record, now 
 	}
 	defer sb.Transition.Unlock()
 	m.mu.Lock()
-	held, refs, epoch := m.claimed[rec.ID] == sb, sb.ArchiveCk == rec.Checkpoint || sb.ReplicaCk == rec.Checkpoint || sb.ReplicaPending == rec.Checkpoint, sb.ArchiveEpoch
+	held, refs, epoch := m.holdsLocked(sb), sb.ArchiveCk == rec.Checkpoint || sb.ReplicaCk == rec.Checkpoint || sb.ReplicaPending == rec.Checkpoint, sb.ArchiveEpoch
 	m.mu.Unlock()
 	switch {
 	case !held:

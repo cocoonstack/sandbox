@@ -370,11 +370,11 @@ func (m *Manager) settlePendingSnap(ctx context.Context, sb *types.Sandbox) (ado
 		return false, fmt.Errorf("resolve hibernate intent %s: %w", sb.ID, err)
 	}
 	m.mu.Lock()
-	live := m.claimed[sb.ID] == sb
+	heldErr := m.heldErrLocked(sb)
 	pending := sb.PendingSnap
 	exists := slices.Contains(snaps, pending)
 	var js claimSnapshot
-	if live {
+	if heldErr == nil {
 		if exists {
 			sb.HibernateSnap = pending
 			m.forgetHostEnvLocked(sb)
@@ -387,12 +387,12 @@ func (m *Manager) settlePendingSnap(ctx context.Context, sb *types.Sandbox) (ado
 		js = m.store.set(sb)
 	}
 	m.mu.Unlock()
-	if !live {
+	if heldErr != nil {
 		// Release captured an empty HibernateSnap, so a completed hibernate's snapshot is an orphan
 		if exists {
 			m.dropSnap(ctx, pending)
 		}
-		return false, ErrUnknownSandbox
+		return false, heldErr
 	}
 	if err := m.store.commit(js); err != nil {
 		m.store.recommit(ctx, js)

@@ -237,9 +237,10 @@ func (m *Manager) tunRowed(sb *types.Sandbox) bool {
 func (m *Manager) planTun(sb *types.Sandbox, locked bool, enabled *bool, profile *string) (tunPlan, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	heldErr := m.heldErrLocked(sb)
 	switch {
-	case m.claimed[sb.ID] != sb:
-		return tunPlan{}, ErrUnknownSandbox
+	case heldErr != nil:
+		return tunPlan{}, heldErr
 	case m.pausedForMoveLocked(sb):
 		return tunPlan{}, ErrEvacuating
 	}
@@ -263,12 +264,12 @@ func (m *Manager) planTun(sb *types.Sandbox, locked bool, enabled *bool, profile
 func (m *Manager) commitTun(ctx context.Context, sb *types.Sandbox, locked bool, plan tunPlan) (sock string, rowed bool, err error) {
 	prev, next := plan.prev, plan.next
 	m.mu.Lock()
-	if m.claimed[sb.ID] != sb {
+	if err = m.heldErrLocked(sb); err != nil {
 		m.mu.Unlock()
 		if plan.assign {
 			m.releaseTun(ctx, sb.ID, next.addr)
 		}
-		return "", false, ErrUnknownSandbox
+		return "", false, err
 	}
 	if (tunState{off: sb.TunOff, profile: sb.TunProfile, addr: sb.TunAddr}) != prev {
 		held := sb.TunAddr == next.addr
@@ -301,7 +302,7 @@ func (m *Manager) setTunBytes(sb *types.Sandbox, used int64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	sb.TunBytes = used
-	if m.claimed[sb.ID] == sb {
+	if m.holdsLocked(sb) {
 		m.store.set(sb)
 	}
 }

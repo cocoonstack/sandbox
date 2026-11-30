@@ -173,7 +173,7 @@ func (m *Manager) takeOwnRows(ctx context.Context, held map[string]*types.Sandbo
 	live := make([]*types.Sandbox, 0, len(taken))
 	m.mu.Lock()
 	for id, epoch := range taken {
-		if sb := held[id]; m.claimed[id] == sb {
+		if sb := held[id]; m.holdsLocked(sb) {
 			sb.ArchiveEpoch = max(sb.ArchiveEpoch, epoch)
 			live = append(live, sb)
 		}

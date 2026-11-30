@@ -439,7 +439,7 @@ func (m *Manager) finishColdBoots(ctx context.Context, booting []*types.Sandbox)
 func (m *Manager) recordRestart(ctx context.Context, sb *types.Sandbox) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.claimed[sb.ID] == sb {
+	if m.holdsLocked(sb) {
 		sb.ExitRecorded = false
 		m.recordUsage(ctx, usage.Event{Event: "vmm_restart", ID: sb.ID, VMName: sb.VMName, Tenant: sb.Tenant})
 	}
@@ -470,7 +470,7 @@ func (m *Manager) stopRestarted(ctx context.Context, sb *types.Sandbox) {
 		return
 	}
 	m.mu.Lock()
-	if m.claimed[sb.ID] == sb {
+	if m.holdsLocked(sb) {
 		m.recordUsage(ctx, usage.Event{Event: hibernateEvent, ID: sb.ID, VMName: sb.VMName, Tenant: sb.Tenant})
 	}
 	m.mu.Unlock()
@@ -494,7 +494,7 @@ func (m *Manager) failLocked(ctx context.Context, sb *types.Sandbox, reason stri
 }
 
 func (m *Manager) recoverableLocked(sb *types.Sandbox, now time.Time) bool {
-	return m.claimed[sb.ID] == sb && m.vmSettledLocked(sb) && !m.leaseLapsed(sb, now) && (!sb.Replicated || !m.isFenced())
+	return m.holdsLocked(sb) && m.vmSettledLocked(sb) && !m.leaseLapsed(sb, now) && (!sb.Replicated || !m.isFenced())
 }
 
 func (m *Manager) silentRecoverableLocked(sb *types.Sandbox, now time.Time) bool {

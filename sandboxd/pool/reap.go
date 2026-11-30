@@ -93,7 +93,7 @@ func (m *Manager) reapOnce(ctx context.Context) {
 	var purgeCks, purged []string
 	for _, v := range expired {
 		if v.action == reapPurge {
-			if m.claimed[v.id] != v.sb || v.sb.ArchiveCk != v.ck {
+			if !m.holdsLocked(v.sb) || v.sb.ArchiveCk != v.ck {
 				continue
 			}
 			m.pendingCks[v.ck] = struct{}{}
@@ -173,7 +173,7 @@ func (m *Manager) archivesAtDeadline(sb *types.Sandbox) bool {
 func (m *Manager) pauseArchive(ctx context.Context, sb *types.Sandbox) error {
 	sb.Transition.Lock()
 	m.mu.Lock()
-	live := m.claimed[sb.ID] == sb && sb.ArchiveCk == ""
+	live := m.holdsLocked(sb) && sb.ArchiveCk == ""
 	m.mu.Unlock()
 	var err error
 	if live {

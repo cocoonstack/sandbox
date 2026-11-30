@@ -237,7 +237,7 @@ func (m *Manager) resolveMoveIn(ctx context.Context, sb *types.Sandbox) bool {
 	sb.Transition.Lock()
 	defer sb.Transition.Unlock()
 	m.mu.Lock()
-	pending := m.claimed[sb.ID] == sb && sb.MoveIn
+	pending := m.holdsLocked(sb) && sb.MoveIn
 	m.mu.Unlock()
 	if !pending {
 		return true

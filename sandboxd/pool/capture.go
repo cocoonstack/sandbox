@@ -46,8 +46,8 @@ func (m *Manager) sourceSnap(ctx context.Context, sb *types.Sandbox) (string, fu
 func (m *Manager) captureAllowed(sb *types.Sandbox) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.claimed[sb.ID] != sb {
-		return ErrUnknownSandbox
+	if err := m.heldErrLocked(sb); err != nil {
+		return err
 	}
 	if _, err := m.fenceWatch(sb); err != nil {
 		return err
