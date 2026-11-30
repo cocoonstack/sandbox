@@ -197,7 +197,7 @@ func (m *Manager) admitClaim(tenant string, volumes []resolvedVolume, applied []
 		m.dropHoldLocked(hold)
 		return nil, err
 	}
-	m.catalog.adoptVolumes(applied)
+	m.catalog.addHolders(applied, 1)
 	return hold, nil
 }
 

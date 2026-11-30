@@ -386,7 +386,7 @@ func TestRollbackQuiescesWritableVolumesBeforeRemoval(t *testing.T) {
 		eng.volumeMounts = sb.Volumes
 		m.mu.Lock()
 		m.addClaimLocked(sb)
-		m.catalog.adoptVolumes(sb.Volumes)
+		m.catalog.addHolders(sb.Volumes, 1)
 		m.mu.Unlock()
 
 		m.rollbackClaim(t.Context(), []*types.Sandbox{sb}, false)

@@ -23,8 +23,8 @@ func BenchmarkVolumeAdmission(b *testing.B) {
 		m.mu.Lock()
 		err = m.catalog.checkResolvedLocked(resolved)
 		if err == nil {
-			m.catalog.adoptVolumes(applied)
-			m.catalog.releaseVolumes(applied)
+			m.catalog.addHolders(applied, 1)
+			m.catalog.addHolders(applied, -1)
 		}
 		m.mu.Unlock()
 		if err != nil {

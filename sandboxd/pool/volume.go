@@ -261,7 +261,7 @@ func (m *Manager) unreserveVolumes(volumes []types.Volume) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.catalog.releaseVolumes(volumes)
+	m.catalog.addHolders(volumes, -1)
 }
 
 func needsUnmount(volume types.Volume) bool {

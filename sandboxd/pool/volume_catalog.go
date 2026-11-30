@@ -70,25 +70,13 @@ func (c *volumeCatalog) normalize(name string, spec types.VolumeRegistration) (*
 	return volume, nil
 }
 
-func (c *volumeCatalog) adoptVolumes(volumes []types.Volume) {
+func (c *volumeCatalog) addHolders(volumes []types.Volume, delta int) {
 	for _, volume := range volumes {
 		holders := c.holders[volume.Name]
 		if volume.RW() {
-			holders.writers++
+			holders.writers += delta
 		} else {
-			holders.readers++
-		}
-		c.holders[volume.Name] = holders
-	}
-}
-
-func (c *volumeCatalog) releaseVolumes(volumes []types.Volume) {
-	for _, volume := range volumes {
-		holders := c.holders[volume.Name]
-		if volume.RW() {
-			holders.writers--
-		} else {
-			holders.readers--
+			holders.readers += delta
 		}
 		if holders.writers < 1 && holders.readers < 1 {
 			delete(c.holders, volume.Name)
