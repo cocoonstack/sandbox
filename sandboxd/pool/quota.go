@@ -69,10 +69,10 @@ func (m *Manager) capacityErr(extra int, tenant string) error {
 	if m.draining {
 		return fmt.Errorf("%w: node draining", ErrQuota)
 	}
-	if err := m.diskErr(); err != nil {
+	if err := m.pressure.diskErr(); err != nil {
 		return err
 	}
-	if err := m.memoryErr(); err != nil {
+	if err := m.pressure.memoryErr(); err != nil {
 		return err
 	}
 	if limit, live := m.view.Load().maxClaims, len(m.claimed)+len(m.incoming)+m.held; limit > 0 && live+extra > limit {
@@ -130,10 +130,10 @@ func (m *Manager) beginWake(sb *types.Sandbox, memoryGated bool) error {
 
 // wakeRoomErrLocked refuses a wake this node has no room for and names the counter of the limit that refused it; memory gates only a wake a peer can adopt, and callers hold m.mu.
 func (m *Manager) wakeRoomErrLocked(memoryGated bool) (*atomic.Uint64, error) {
-	if err := m.diskErr(); err != nil {
+	if err := m.pressure.diskErr(); err != nil {
 		return &m.counters.wakesRefusedDisk, err
 	}
-	if memoryGated && m.archives != nil && m.memoryLow.Load() {
+	if memoryGated && m.archives != nil && m.pressure.memoryLow.Load() {
 		return &m.counters.wakesRefusedMemory, errMemoryLow
 	}
 	if err := m.runningErr(1); err != nil {

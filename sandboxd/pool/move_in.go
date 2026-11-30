@@ -87,7 +87,7 @@ func (m *Manager) CommitMove(ctx context.Context, id string, claim []byte, epoch
 		return fmt.Errorf("%w: no reservation for the move of %s", ErrNotMovable, id)
 	}
 	defer m.endReceive(id, admitted)
-	if err := m.memoryErr(); err != nil {
+	if err := m.pressure.memoryErr(); err != nil {
 		return err
 	}
 	sb := &types.Sandbox{}

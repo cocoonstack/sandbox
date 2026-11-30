@@ -48,7 +48,7 @@ func (m *Manager) Checkpoint(ctx context.Context, id string, cred Cred, name, te
 	if !sb.Key.Capturable() {
 		return types.Checkpoint{}, ErrNoEgressFork
 	}
-	if err := m.diskErr(); err != nil {
+	if err := m.pressure.diskErr(); err != nil {
 		return types.Checkpoint{}, fmt.Errorf("checkpoint %s: %w", sb.ID, err)
 	}
 	// A started capture must finish even if the caller hangs up.

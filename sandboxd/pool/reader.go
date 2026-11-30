@@ -220,7 +220,7 @@ func (m *Manager) readerSource(ctx context.Context, sb *types.Sandbox) (source s
 			return "", false, err
 		}
 	}
-	if err = m.diskErr(); err != nil {
+	if err = m.pressure.diskErr(); err != nil {
 		return "", false, err
 	}
 	return cmp.Or(sb.HibernateSnap, sb.ArchiveCk), archived, nil

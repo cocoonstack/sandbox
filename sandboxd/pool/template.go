@@ -54,7 +54,7 @@ func (m *Manager) Promote(ctx context.Context, id string, cred Cred, template, t
 	if !m.tunState(sb).On {
 		return types.PoolKey{}, "", ErrTunOffPromote
 	}
-	if err := m.diskErr(); err != nil {
+	if err := m.pressure.diskErr(); err != nil {
 		return types.PoolKey{}, "", fmt.Errorf("promote %s: %w", sb.ID, err)
 	}
 	key := types.PoolKey{Template: template, Net: sb.Key.Net, Size: sb.Key.Size}

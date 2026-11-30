@@ -389,13 +389,8 @@ type Manager struct {
 	atCapacityUntil  time.Time
 	atCapacityReason string
 
-	diskLow        atomic.Bool
-	diskStatFailed atomic.Bool
-
-	procDir          string
-	memoryLow        atomic.Bool
-	memoryReadFailed atomic.Bool
-	anonBytes        atomic.Int64
+	pressure nodePressure
+	procDir  string
 
 	refillSem   chan struct{}
 	maintSem    chan struct{}
@@ -529,8 +524,8 @@ func (m *Manager) Run(ctx context.Context) {
 		go m.keepLease(ctx)
 	}
 	m.livenessOnce(ctx)
-	m.checkDisk(ctx)
-	m.checkMemory(ctx)
+	m.pressure.checkDisk(ctx, m.view.Load())
+	m.pressure.checkMemory(ctx, m.view.Load(), m.procDir)
 	m.refillOnce(ctx)
 	for {
 		select {
@@ -540,8 +535,8 @@ func (m *Manager) Run(ctx context.Context) {
 			if m.view.Load().out.Guarded() {
 				m.out.RefreshSelf()
 			}
-			m.checkDisk(ctx)
-			m.checkMemory(ctx)
+			m.pressure.checkDisk(ctx, m.view.Load())
+			m.pressure.checkMemory(ctx, m.view.Load(), m.procDir)
 			m.refillOnce(ctx)
 		case <-m.refillKick:
 			m.refillOnce(ctx)
@@ -616,7 +611,7 @@ func (m *Manager) Info() ([]PoolInfo, Gauges) {
 	}
 	g := Gauges{
 		Claimed: len(m.claimed), Running: m.store.runningCount(), MaxRunning: m.view.Load().maxRunning, Draining: m.draining, Cordoned: m.cordoned,
-		MemoryLow: m.memoryLow.Load(), AnonBytes: int(m.anonBytes.Load()),
+		MemoryLow: m.pressure.memoryLow.Load(), AnonBytes: int(m.pressure.anonBytes.Load()),
 	}
 	if m.evac != nil {
 		g.Evacuating = len(m.evac.pending)

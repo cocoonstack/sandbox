@@ -15,7 +15,7 @@ func TestDiskUnderReserveRefusesClaimsAndWakesUntilItRecovers(t *testing.T) {
 	sb := mustClaim(t, m, testKey)
 	hibernateClaim(t, m, sb)
 
-	m.checkDisk(t.Context())
+	m.pressure.checkDisk(t.Context(), m.view.Load())
 	if _, err := claimAny(t.Context(), m, testKey, ClaimOptions{TTL: time.Hour}); !errors.Is(err, ErrQuota) {
 		t.Errorf("claim under the reserve: %v, want ErrQuota", err)
 	}
@@ -42,7 +42,7 @@ func TestDiskUnderReserveAdvertisesNoWarm(t *testing.T) {
 	if n := m.WarmCounts()[p.hash]; n != 1 {
 		t.Fatalf("warm count %d above the reserve, want 1", n)
 	}
-	m.checkDisk(t.Context())
+	m.pressure.checkDisk(t.Context(), m.view.Load())
 	if n, listed := m.WarmCounts()[p.hash]; listed {
 		t.Errorf("warm count %d under the reserve, want the pool unlisted so peers route around the node", n)
 	}
@@ -52,7 +52,7 @@ func TestDiskUnderReserveHoldsHibernatesAndCaptures(t *testing.T) {
 	m := diskReserveManager(t)
 	sb := mustClaim(t, m, testKey)
 	cred := Cred{Token: sb.Token}
-	m.checkDisk(t.Context())
+	m.pressure.checkDisk(t.Context(), m.view.Load())
 
 	if err := m.Hibernate(t.Context(), sb.ID, cred); !errors.Is(err, ErrQuota) || !benignSweepErr(err) {
 		t.Errorf("hibernate under the reserve: %v, want ErrQuota, which a sweep does not log as a failure", err)
@@ -75,7 +75,7 @@ func TestDiskUnderReserveHoldsHibernatesAndCaptures(t *testing.T) {
 
 func TestAFailedStatfsKeepsTheDiskLowState(t *testing.T) {
 	m := diskReserveManager(t)
-	m.checkDisk(t.Context())
+	m.pressure.checkDisk(t.Context(), m.view.Load())
 	setDiskReserve(t, m, &config.DiskReserve{Free: "1K", Dirs: []string{filepath.Join(m.dataDir, "missing")}})
 	if _, err := claimAny(t.Context(), m, testKey, ClaimOptions{TTL: time.Hour}); !errors.Is(err, ErrQuota) {
 		t.Errorf("claim after a failed statfs: %v, want ErrQuota while the disk was last seen low", err)
@@ -85,11 +85,11 @@ func TestAFailedStatfsKeepsTheDiskLowState(t *testing.T) {
 func TestALowDirDoesNotHideALaterFailingStatfs(t *testing.T) {
 	m := diskReserveManager(t)
 	setDiskReserve(t, m, &config.DiskReserve{Free: "1000P", Dirs: []string{filepath.Join(m.dataDir, "missing")}})
-	if !m.diskStatFailed.Load() {
+	if !m.pressure.diskStatFailed.Load() {
 		t.Fatal("a missing reserve dir did not record a failed statfs")
 	}
 	setDiskReserve(t, m, &config.DiskReserve{Free: "1000P", Dirs: []string{m.dataDir, filepath.Join(m.dataDir, "missing")}})
-	if !m.diskStatFailed.Load() {
+	if !m.pressure.diskStatFailed.Load() {
 		t.Error("a low first dir cleared the failed statfs of the second")
 	}
 }
@@ -98,7 +98,7 @@ func setDiskReserve(t *testing.T, m *Manager, reserve *config.DiskReserve) {
 	t.Helper()
 	cfg := &config.Config{DataDir: m.dataDir, DiskReserve: reserve, Pools: []config.PoolSpec{{PoolKey: testKey}}}
 	m.view.Store(newConfigView(cfg, testSecrets(t)))
-	m.checkDisk(t.Context())
+	m.pressure.checkDisk(t.Context(), m.view.Load())
 }
 
 func diskReserveManager(t *testing.T) *Manager {

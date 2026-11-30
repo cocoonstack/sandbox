@@ -231,11 +231,11 @@ func TestARefusedWakeIsCountedByTheLimitThatRefusedIt(t *testing.T) {
 		t.Fatalf("wake past max_running: %v, want ErrQuota", err)
 	}
 	editView(m, func(v *configView) { v.maxRunning = 0 })
-	m.diskLow.Store(true)
+	m.pressure.diskLow.Store(true)
 	if err := wakeClaim(t, m, sleeper); !errors.Is(err, ErrQuota) {
 		t.Fatalf("wake under disk_reserve: %v, want ErrQuota", err)
 	}
-	m.diskLow.Store(false)
+	m.pressure.diskLow.Store(false)
 	if c := m.Counters(); c.WakesRefusedRunning != 1 || c.WakesRefusedDisk != 1 || c.WakeHandoffs != 0 {
 		t.Errorf("counters running %d disk %d handoffs %d, want 1 1 0", c.WakesRefusedRunning, c.WakesRefusedDisk, c.WakeHandoffs)
 	}

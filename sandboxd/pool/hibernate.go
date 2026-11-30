@@ -93,7 +93,7 @@ func (m *Manager) hibernateLocked(ctx context.Context, sb *types.Sandbox) error 
 		}
 		return nil
 	}
-	if err := m.diskErr(); err != nil {
+	if err := m.pressure.diskErr(); err != nil {
 		return fmt.Errorf("hibernate %s: %w", sb.ID, err)
 	}
 	// A started transition must finish, or the record disagrees with the VM

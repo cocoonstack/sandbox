@@ -78,7 +78,7 @@ func (m *Manager) replicable(sb *types.Sandbox) bool {
 }
 
 func (m *Manager) replicate(ctx context.Context, sb *types.Sandbox) error {
-	if err := m.diskErr(); err != nil {
+	if err := m.pressure.diskErr(); err != nil {
 		return fmt.Errorf("replicate %s: %w", sb.ID, err)
 	}
 	sb.Transition.Lock()

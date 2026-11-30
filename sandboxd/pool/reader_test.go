@@ -731,7 +731,7 @@ func TestReaderRefusesWhileTheDiskIsLow(t *testing.T) {
 	sb := mustClaim(t, m, testKey)
 	hibernateClaim(t, m, sb)
 	seedReaderVMs(m, testKey, "sbx-reader-1")
-	m.diskLow.Store(true)
+	m.pressure.diskLow.Store(true)
 
 	if _, _, err := m.DialReader(t.Context(), sb.ID, sb.Token); !errors.Is(err, ErrNoReader) || !errors.Is(err, ErrQuota) {
 		t.Errorf("DialReader on a full disk = %v, want ErrNoReader wrapping ErrQuota", err)
