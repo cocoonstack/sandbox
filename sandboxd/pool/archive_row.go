@@ -241,30 +241,6 @@ func (m *Manager) reputArchive(ctx context.Context, sb *types.Sandbox) {
 	_, _ = m.commitIfLive(ctx, sb, func() { sb.ArchiveEpoch = epoch })
 }
 
-func (m *Manager) releaseRowed(ctx context.Context, id string, sb *types.Sandbox) error {
-	if err := m.lockTransition(sb); err != nil {
-		return err
-	}
-	defer sb.Transition.Unlock()
-	if err := m.resolveIntent(context.WithoutCancel(ctx), sb); err != nil {
-		return err
-	}
-	replica := m.replicaOf(sb)
-	consumed, err := m.consumeArchive(ctx, sb)
-	if err != nil {
-		return err
-	}
-	if err = m.releaseResolved(ctx, id, sb); err != nil {
-		return err
-	}
-	ctx = context.WithoutCancel(ctx)
-	m.dropTombstone(ctx, id, consumed)
-	if replica != "" {
-		m.deleteOrphanArchiveCk(ctx, replica)
-	}
-	return nil
-}
-
 func (m *Manager) consumeArchive(ctx context.Context, sb *types.Sandbox) (int64, error) {
 	m.mu.Lock()
 	rowed, epoch := m.archiveRowed(sb) || m.replicaRowed(sb), sb.ArchiveEpoch
