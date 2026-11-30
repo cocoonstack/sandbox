@@ -9,7 +9,7 @@ Answer every row in one line: "handled at …" or "not needed because …".
 ### 1a. Waiters on `sb.Transition`
 
 An id that another record holds answers `ErrReplaced` (503, retry); `Release` follows the id to that record. An id that nothing holds answers `ErrUnknownSandbox` (404). A background pass skips silently.
-`held.go` holds the one rule: `heldErrLocked` gives a call that answer, and `holdsLocked` tells a pass whether its record is still the claimed one. No other file compares a record with `m.claimed`; `held_test.go` enforces it.
+`held.go` holds the one rule: `heldErrLocked` gives a call that answer, and `holdsLocked` tells a pass whether its record is still the claimed one. No other file compares a record with `m.claimed`. `held_test.go` rejects an inline compare (`m.claimed[x] == y` or `!=`) in any other file; a compare through a local alias passes it.
 
 | site | what it answers when the record was replaced | what a new verb must check |
 |---|---|---|
