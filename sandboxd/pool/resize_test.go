@@ -568,6 +568,7 @@ func TestCallsOnARecordAResizeReplacedAnswerTheRetry(t *testing.T) {
 		call func(m *Manager, sb *types.Sandbox) error
 	}{
 		{"release", func(m *Manager, sb *types.Sandbox) error { return m.releaseResolved(t.Context(), sb.ID, sb) }},
+		{"rowed release", func(m *Manager, sb *types.Sandbox) error { return m.releaseRowed(t.Context(), sb.ID, sb) }},
 		{"tun plan", func(m *Manager, sb *types.Sandbox) error {
 			_, err := m.planTun(sb, true, nil, nil)
 			return err
@@ -595,6 +596,35 @@ func TestCallsOnARecordAResizeReplacedAnswerTheRetry(t *testing.T) {
 				t.Errorf("claim after the call is held %v by the old record %v, want the resized record kept", ok, next == sb)
 			}
 		})
+	}
+}
+
+func TestAReleaseThatMeetsAResizeReleasesTheResizedClaim(t *testing.T) {
+	c := newFailoverCluster(t)
+	m := c.node(t, "a", t.TempDir(), keepAnHour)
+	if err := m.SetPools(t.Context(), []config.PoolSpec{{PoolKey: xlargeKey}}); err != nil {
+		t.Fatalf("add the xlarge pool: %v", err)
+	}
+	sb := mustClaim(t, m, testKey)
+	hibernateClaim(t, m, sb)
+	released := make(chan error, 1)
+	fakeOf(m).resizeHook = func() {
+		go func() { released <- m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}) }()
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if err := m.Resize(t.Context(), sb.ID, types.SizeXLarge); err != nil {
+		t.Fatalf("resize: %v", err)
+	}
+
+	if err := <-released; err != nil {
+		t.Errorf("release that met the resize = %v, want nil", err)
+	}
+	if _, ok := m.byID(sb.ID); ok {
+		t.Error("the resized claim is still claimed after its release")
+	}
+	if events := usageEventsOf(t, m, sb.ID); strings.Count(events, "release") != 1 {
+		t.Errorf("events %s, want one release", events)
 	}
 }
 

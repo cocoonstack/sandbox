@@ -2,6 +2,7 @@ package pool
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -13,14 +14,19 @@ import (
 
 // Release destroys a claimed sandbox after authorizing cred.
 func (m *Manager) Release(ctx context.Context, id string, cred Cred) error {
-	sb, ok := m.resolve(id, cred)
-	if !ok {
-		return ErrUnknownSandbox
-	}
+	release := m.releaseResolved
 	if m.archives != nil {
-		return m.releaseRowed(ctx, id, sb)
+		release = m.releaseRowed
 	}
-	return m.releaseResolved(ctx, id, sb)
+	for {
+		sb, ok := m.resolve(id, cred)
+		if !ok {
+			return ErrUnknownSandbox
+		}
+		if err := release(ctx, id, sb); !errors.Is(err, ErrReplaced) {
+			return err
+		}
+	}
 }
 
 func (m *Manager) releaseRowed(ctx context.Context, id string, sb *types.Sandbox) error {
