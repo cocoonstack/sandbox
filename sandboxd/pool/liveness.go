@@ -215,10 +215,7 @@ func (m *Manager) recoverVMM(ctx context.Context, sb *types.Sandbox) {
 
 func (m *Manager) restartOrFailLocked(ctx context.Context, sb *types.Sandbox, found, volumes bool, now time.Time) {
 	m.recordExit(ctx, sb)
-	reason := coldBootBlocker(sb, found, volumes)
-	if reason != "" && found {
-		reason = "vmm exited; " + reason
-	}
+	reason := exitBlocker(sb, found, volumes)
 	if reason == "" && m.view.Load().vmmRestart == types.VMMRestartNone {
 		reason = "vmm exited"
 	}
@@ -346,11 +343,7 @@ func (m *Manager) restartFailed(ctx context.Context, sb *types.Sandbox) error {
 	if err != nil {
 		return fmt.Errorf("wake %s: %w", sb.ID, err)
 	}
-	reason := coldBootBlocker(sb, found, volumes)
-	if reason != "" && found {
-		reason = "vmm exited; " + reason
-	}
-	if reason != "" {
+	if reason := exitBlocker(sb, found, volumes); reason != "" {
 		return fmt.Errorf("%w: %s", ErrFailed, reason)
 	}
 	if err = m.beginWake(sb, false); err != nil {
@@ -536,4 +529,11 @@ func coldBootBlocker(sb *types.Sandbox, found, volumes bool) string {
 	default:
 		return ""
 	}
+}
+
+func exitBlocker(sb *types.Sandbox, found, volumes bool) (reason string) {
+	if reason = coldBootBlocker(sb, found, volumes); found && reason != "" {
+		reason = "vmm exited; " + reason
+	}
+	return reason
 }
