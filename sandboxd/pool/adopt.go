@@ -152,9 +152,7 @@ func (m *Manager) forgetClaim(ctx context.Context, sb *types.Sandbox) ([]types.V
 	m.dropClaimLocked(sb)
 	js := m.store.del(sb.ID)
 	m.mu.Unlock()
-	if err := m.store.commit(js); err != nil {
-		m.store.recommit(ctx, js)
-	}
+	_ = m.store.commitOrRecommit(ctx, js)
 	return holds, true
 }
 

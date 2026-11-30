@@ -21,9 +21,7 @@ func (m *Manager) clearArchiveIntent(ctx context.Context, sb *types.Sandbox, ck 
 	sb.ArchivePending = ""
 	js := m.store.set(sb)
 	m.mu.Unlock()
-	if err := m.store.commit(js); err != nil {
-		m.store.recommit(ctx, js)
-	}
+	_ = m.store.commitOrRecommit(ctx, js)
 }
 
 func (m *Manager) settleIntent(ctx context.Context, sb *types.Sandbox, pending string, rec archives.Record, ok bool) (moved bool, err error) {

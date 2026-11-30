@@ -180,9 +180,7 @@ func (m *Manager) takeOwnRows(ctx context.Context, held map[string]*types.Sandbo
 	}
 	js := m.store.set(live...)
 	m.mu.Unlock()
-	if err = m.store.commit(js); err != nil {
-		m.store.recommit(ctx, js)
-	}
+	_ = m.store.commitOrRecommit(ctx, js)
 	return taken, nil
 }
 

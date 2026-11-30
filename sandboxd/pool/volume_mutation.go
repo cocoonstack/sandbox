@@ -341,8 +341,7 @@ func (m *Manager) commitVolumeApplied(ctx context.Context, sb *types.Sandbox, ru
 }
 
 func (m *Manager) commitVolumeRun(ctx context.Context, sb *types.Sandbox, run *volumeRun, js claimSnapshot) error {
-	if err := m.store.commit(js); err != nil {
-		m.store.recommit(ctx, js)
+	if err := m.store.commitOrRecommit(ctx, js); err != nil {
 		return fmt.Errorf("persist volumes: %w", err)
 	}
 	m.mu.Lock()

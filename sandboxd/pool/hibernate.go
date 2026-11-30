@@ -387,8 +387,7 @@ func (m *Manager) settlePendingSnap(ctx context.Context, sb *types.Sandbox) (ado
 		}
 		return false, heldErr
 	}
-	if err := m.store.commit(js); err != nil {
-		m.store.recommit(ctx, js)
+	if err := m.store.commitOrRecommit(ctx, js); err != nil {
 		return exists, fmt.Errorf("resolve hibernate intent %s: persist: %w", sb.ID, err)
 	}
 	return exists, nil

@@ -57,8 +57,7 @@ func (m *Manager) Rebooted(ctx context.Context, sb *types.Sandbox, bootID string
 	if !journal {
 		return
 	}
-	if err := m.store.commit(js); err != nil {
-		m.store.recommit(ctx, js)
+	if err := m.store.commitOrRecommit(ctx, js); err != nil {
 		logger.Errorf(ctx, err, "persist the reboot notice of %s", sb.ID)
 	}
 }

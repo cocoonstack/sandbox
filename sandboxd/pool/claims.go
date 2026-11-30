@@ -284,6 +284,14 @@ func (s *claimStore) recommit(ctx context.Context, snap claimSnapshot) {
 	}()
 }
 
+func (s *claimStore) commitOrRecommit(ctx context.Context, snap claimSnapshot) error {
+	err := s.commit(snap)
+	if err != nil {
+		s.recommit(ctx, snap)
+	}
+	return err
+}
+
 func (s *claimStore) setSync(sync bool) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()

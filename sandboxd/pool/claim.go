@@ -408,11 +408,7 @@ func (m *Manager) commitIfLive(ctx context.Context, sb *types.Sandbox, mutate fu
 	if !live {
 		return false, nil
 	}
-	if err := m.store.commit(js); err != nil {
-		m.store.recommit(ctx, js)
-		return true, err
-	}
-	return true, nil
+	return true, m.store.commitOrRecommit(ctx, js)
 }
 
 // admitOptions validates the key and options and admits the claim's volumes, which the caller unreserves until finalize.
