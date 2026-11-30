@@ -119,7 +119,7 @@ func poolSeedHash(specs []config.PoolSpec) string {
 
 func readJSONFile[T any](path, what string) (T, bool, error) {
 	var v T
-	raw, err := os.ReadFile(path)
+	raw, err := os.ReadFile(path) //nolint:gosec // callers pass files under the node's data dir
 	if errors.Is(err, fs.ErrNotExist) {
 		return v, false, nil
 	}
