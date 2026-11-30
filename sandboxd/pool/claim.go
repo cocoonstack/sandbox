@@ -280,6 +280,13 @@ func (m *Manager) dialRunning(ctx context.Context, sb *types.Sandbox, port uint1
 		if !sb.Transition.TryLock() {
 			return nil, ErrPaused
 		}
+		m.mu.Lock()
+		heldErr := m.heldErrLocked(sb)
+		m.mu.Unlock()
+		if heldErr != nil {
+			sb.Transition.Unlock()
+			return nil, heldErr
+		}
 		release = sb.UnholdIdle
 	} else {
 		if err = m.lockServing(sb); err != nil {
