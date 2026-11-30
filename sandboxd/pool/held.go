@@ -15,3 +15,13 @@ func (m *Manager) heldErrLocked(sb *types.Sandbox) error {
 func (m *Manager) holdsLocked(sb *types.Sandbox) bool {
 	return m.claimed[sb.ID] == sb
 }
+
+func (m *Manager) servingErrLocked(sb *types.Sandbox) error {
+	if err := m.heldErrLocked(sb); err != nil {
+		return err
+	}
+	if m.pausedForMoveLocked(sb) {
+		return ErrEvacuating
+	}
+	return nil
+}

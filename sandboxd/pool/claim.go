@@ -138,13 +138,9 @@ func (m *Manager) Renew(ctx context.Context, id string, cred Cred, ttl time.Dura
 		m.mu.Unlock()
 		return time.Time{}, err
 	}
-	if err := m.heldErrLocked(sb); err != nil {
+	if err := m.servingErrLocked(sb); err != nil {
 		m.mu.Unlock()
 		return time.Time{}, err
-	}
-	if m.pausedForMoveLocked(sb) {
-		m.mu.Unlock()
-		return time.Time{}, ErrEvacuating
 	}
 	// An archived claim's Deadline is a retention window, not a lease: a TTL over it schedules a purge
 	if _, archiving := m.archiving[id]; sb.ArchiveCk != "" || archiving {

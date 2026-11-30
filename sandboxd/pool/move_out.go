@@ -423,30 +423,22 @@ func (m *Manager) pausedForMoveLocked(sb *types.Sandbox) bool {
 
 func (m *Manager) lockServing(sb *types.Sandbox) error {
 	m.mu.Lock()
-	heldErr, paused := m.heldErrLocked(sb), m.pausedForMoveLocked(sb)
+	err := m.servingErrLocked(sb)
 	m.mu.Unlock()
-	switch {
-	case heldErr != nil:
-		return heldErr
-	case paused:
-		return ErrEvacuating
+	if err != nil {
+		return err
 	}
 	if sb.Transition.TryLock() {
 		return nil
 	}
 	sb.Transition.Lock()
 	m.mu.Lock()
-	heldErr, paused = m.heldErrLocked(sb), m.pausedForMoveLocked(sb)
+	err = m.servingErrLocked(sb)
 	m.mu.Unlock()
-	switch {
-	case heldErr != nil:
+	if err != nil {
 		sb.Transition.Unlock()
-		return heldErr
-	case paused:
-		sb.Transition.Unlock()
-		return ErrEvacuating
 	}
-	return nil
+	return err
 }
 
 func (m *Manager) lockTransition(sb *types.Sandbox) error {

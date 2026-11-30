@@ -45,13 +45,9 @@ func (m *Manager) writeEnv(ctx context.Context, id, tenant, verb string, next fu
 		defer sb.Transition.Unlock()
 	}
 	m.mu.Lock()
-	if err := m.heldErrLocked(sb); err != nil {
+	if err := m.servingErrLocked(sb); err != nil {
 		m.mu.Unlock()
 		return err
-	}
-	if m.pausedForMoveLocked(sb) {
-		m.mu.Unlock()
-		return ErrEvacuating
 	}
 	prev, sock, failed := sb.Env, sb.VsockSocket, sb.Failed != ""
 	env := next(prev)

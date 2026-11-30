@@ -237,12 +237,8 @@ func (m *Manager) tunRowed(sb *types.Sandbox) bool {
 func (m *Manager) planTun(sb *types.Sandbox, locked bool, enabled *bool, profile *string) (tunPlan, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	heldErr := m.heldErrLocked(sb)
-	switch {
-	case heldErr != nil:
-		return tunPlan{}, heldErr
-	case m.pausedForMoveLocked(sb):
-		return tunPlan{}, ErrEvacuating
+	if err := m.servingErrLocked(sb); err != nil {
+		return tunPlan{}, err
 	}
 	prev := tunState{off: sb.TunOff, profile: sb.TunProfile, addr: sb.TunAddr}
 	next := prev
