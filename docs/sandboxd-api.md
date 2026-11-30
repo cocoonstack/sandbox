@@ -1433,7 +1433,7 @@ reads cocoon's version once, so a cocoon upgraded in place takes a sandboxd rest
 holds the claim, running or not, or on a node that is evacuating or
 starts to while the VM resizes (the claim stays hibernated at its old size and moves),
 `sandbox changed while the call waited; retry` when another resize of the claim ran first, or
-`lease lost; retry` for a replicated claim whose node's lease is overdue at the start or when the claim would take the key; 500 cocoon refused or failed the resize or the claims
+`lease lost; retry` for a replicated claim, or one that would enter a pool that replicates, whose node's lease is overdue at the start or when the claim would take the key; 500 cocoon refused or failed the resize or the claims
 journal could not be written (the claim stays hibernated at its old size), or
 the cold boot failed after the claim took the new key.
 
