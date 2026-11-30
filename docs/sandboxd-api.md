@@ -449,7 +449,9 @@ or sandbox bearer tokens return 401. Another tenant's sandbox and an unknown id
 return 404. Invalid, inaccessible, or non-local entries return 400. Removed
 tenant tokens are rejected at authentication. Root can still repair or remove
 held entries, but admitting a new name for a removed tenant returns 403. A conflicting
-writer or dirty image returns 409.
+writer or dirty image returns 409. A change that meets a
+[resize](#post-v1sandboxesidresize) of the sandbox returns 503
+`sandbox changed while the call waited; retry`.
 
 ## PATCH /v1/sandboxes/{id}/volumes
 
