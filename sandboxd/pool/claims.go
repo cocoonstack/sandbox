@@ -3,9 +3,7 @@ package pool
 import (
 	"context"
 	"encoding/json/v2"
-	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -70,16 +68,12 @@ func newClaimStore(dataDir string, sync bool) *claimStore {
 }
 
 func (s *claimStore) load() (map[string]*types.Sandbox, error) {
-	raw, err := os.ReadFile(s.path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return map[string]*types.Sandbox{}, nil
-	}
+	claims, found, err := readJSONFile[map[string]*types.Sandbox](s.path, "claims")
 	if err != nil {
-		return nil, fmt.Errorf("read claims: %w", err)
+		return nil, err
 	}
-	claims := map[string]*types.Sandbox{}
-	if err := json.Unmarshal(raw, &claims); err != nil {
-		return nil, fmt.Errorf("parse claims: %w", err)
+	if !found {
+		return map[string]*types.Sandbox{}, nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

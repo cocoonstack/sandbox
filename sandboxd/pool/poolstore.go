@@ -33,16 +33,9 @@ func newPoolStore(dataDir string) *poolStore {
 
 // load returns the last applied set, or nil when the node has never applied one.
 func (s *poolStore) load() (*poolset.Set, error) {
-	raw, err := os.ReadFile(s.path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read pools file: %w", err)
-	}
-	var set poolset.Set
-	if err := json.Unmarshal(raw, &set); err != nil {
-		return nil, fmt.Errorf("parse pools file: %w", err)
+	set, found, err := readJSONFile[poolset.Set](s.path, "pools file")
+	if err != nil || !found {
+		return nil, err
 	}
 	return &set, nil
 }
@@ -122,4 +115,19 @@ func poolSeedHash(specs []config.PoolSpec) string {
 	}
 	slices.SortFunc(shaped, func(a, b config.PoolSpec) int { return a.Compare(b.PoolKey) })
 	return utils.DigestHex(shaped)
+}
+
+func readJSONFile[T any](path, what string) (T, bool, error) {
+	var v T
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return v, false, nil
+	}
+	if err != nil {
+		return v, false, fmt.Errorf("read %s: %w", what, err)
+	}
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return v, false, fmt.Errorf("parse %s: %w", what, err)
+	}
+	return v, true, nil
 }

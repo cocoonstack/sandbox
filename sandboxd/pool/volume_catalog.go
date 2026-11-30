@@ -4,10 +4,8 @@ import (
 	"cmp"
 	"context"
 	"encoding/json/v2"
-	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -175,16 +173,9 @@ func (m *Manager) seedVolumes(volumes []config.VolumeSpec) {
 }
 
 func (m *Manager) loadRuntimeVolumes() error {
-	raw, err := os.ReadFile(filepath.Join(m.dataDir, runtimeVolumesFile))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("read runtime volume catalog: %w", err)
-	}
-	var record map[string]types.VolumeRegistration
-	if err = json.Unmarshal(raw, &record); err != nil {
-		return fmt.Errorf("parse runtime volume catalog: %w", err)
+	record, found, err := readJSONFile[map[string]types.VolumeRegistration](filepath.Join(m.dataDir, runtimeVolumesFile), "runtime volume catalog")
+	if err != nil || !found {
+		return err
 	}
 	for name, spec := range record {
 		volume, normalizeErr := m.catalog.normalize(name, spec)
