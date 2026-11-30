@@ -1297,9 +1297,7 @@ is a no-op. silkd serves the address only in images that alias it on `lo`.
 
 204 on success; 400 when the body is not one JSON object within the bound; 404
 unknown id; 409 when the sandbox is failed, hibernated, mid-transition or archived (this
-verb never wakes one) or its image serves no instance metadata; 503
-`sandbox changed while the call waited; retry` when a
-[resize](#post-v1sandboxesidresize) replaced the sandbox while the call was in flight.
+verb never wakes one) or its image serves no instance metadata.
 
 ## PUT /v1/sandboxes/{id}/tun
 

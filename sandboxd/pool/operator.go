@@ -57,12 +57,7 @@ func (m *Manager) SetInstanceMetadata(ctx context.Context, id string, doc []byte
 		return ErrPaused
 	}
 	defer sb.Transition.Unlock()
-	m.mu.Lock()
-	heldErr := m.heldErrLocked(sb)
-	m.mu.Unlock()
 	switch {
-	case heldErr != nil:
-		return heldErr
 	case sb.ArchiveCk != "":
 		return ErrArchived
 	case sb.Failed != "":

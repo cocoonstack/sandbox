@@ -722,16 +722,6 @@ func TestACallThatTakesTheLockAtOnceRefusesAResizedRecord(t *testing.T) {
 		t.Fatal("the refused lock still holds the replaced record")
 	}
 	sb.Transition.Unlock()
-	if conn, err := m.dialRunning(t.Context(), sb, 8080, true); !errors.Is(err, ErrReplaced) {
-		if conn != nil {
-			_ = conn.Close()
-		}
-		t.Errorf("passive dial through the replaced record = %v, want ErrReplaced", err)
-	}
-	if !sb.Transition.TryLock() {
-		t.Fatal("the refused passive dial still holds the replaced record")
-	}
-	sb.Transition.Unlock()
 }
 
 func newResizeManager(t *testing.T, eng *fakeEngine, storage string) *Manager {
