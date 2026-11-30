@@ -64,7 +64,7 @@ they reach its guest, so they share these answers:
   [evacuation](#post-v1drain) has yet to move it, or while a
   [live move](#post-v1sandboxesidmove) pauses it for its final round
 - 503 `sandbox changed while the call waited; retry` when a
-  [resize](#post-v1sandboxesidresize) replaced the claim while the call waited for it
+  [resize](#post-v1sandboxesidresize) replaced the claim while the call was in flight
 - 503 `archive registry down; retry` for an archived claim under
   `archive_failover` while the meta store is down
 - 503 `tenant store down; retry` for an archived claim whose tenant the node has
