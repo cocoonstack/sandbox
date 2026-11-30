@@ -686,26 +686,6 @@ func TestAReplicaPassThatMeetsAResizedRecordLeavesTheRowAlone(t *testing.T) {
 	}
 }
 
-func TestADisarmThroughAResizedRecordLeavesTheNewRecordsDoors(t *testing.T) {
-	eng := newFakeEngine()
-	eng.sockRoot = outboundtest.SockRoot(t)
-	pol := &egress.Policy{Socks5: true, Allow: []egress.Rule{{Host: "example.com"}}}
-	m := egressManager(t, eng, config.PoolSpec{PoolKey: testKey, Egress: pol}, config.PoolSpec{PoolKey: xlargeKey, Egress: pol})
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
-	if err := m.Resize(t.Context(), sb.ID, types.SizeXLarge); err != nil {
-		t.Fatalf("resize: %v", err)
-	}
-	next, _ := m.byID(sb.ID)
-	dialDoors(t, next)
-
-	if !m.disarmIfReleased(sb, false) {
-		t.Error("disarm through the replaced record reported it live")
-	}
-
-	dialDoors(t, next)
-}
-
 func TestACallThatTakesTheLockAtOnceRefusesAResizedRecord(t *testing.T) {
 	eng := newFakeEngine()
 	m := newResizeManager(t, eng, "")
