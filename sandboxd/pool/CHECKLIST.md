@@ -14,17 +14,17 @@ An id that another record holds answers `ErrReplaced` (503, retry). An id that n
 |---|---|---|
 | `lockTransition` (`move_out.go`): `Hibernate`, `Resize`, `exportSource` (checkpoint, archive, replica, `Promote`), `forkSource`, `releaseRowed` | `ErrReplaced`. It returns nil when nothing holds the id, so the caller checks liveness. | Take the old record's lock through `lockTransition`. Refuse a record that left `m.claimed`. |
 | `lockServing` after a wait (`move_out.go`): `wakeOrRead` (`agentSocket`, `dialPort`, `Wake`), `dialRunning`; also `restartFailed` (`liveness.go`), `markMoving` | `ErrReplaced` through `heldErrLocked`. | Hold the old record's `Transition` until the new record is published. |
-| `rewriteArchiveRow` (`failover.go`), from `Renew`, `writeEnv`, `setTun` | `ErrReplaced`, also after the caller's own journal write committed. A write that landed before the copy lives on in the new record. The API documents this 503 for each of the three calls. | Copy the record in the same `m.mu` section that publishes it, as `reshape` does. |
+| `rewriteArchiveRow` (`failover.go`), from `Renew`, `writeEnv`, `setTun`, `SetEgressLimit` | `ErrReplaced`, also after the caller's own journal write committed. A write that landed before the copy lives on in the new record. The API documents this 503 for each of the four calls. | Copy the record in the same `m.mu` section that publishes it, as `reshape` does. |
 | `Renew`, `releaseResolved` (`claim.go`), `writeEnv` (`env.go`), `planTun` and `commitTun` (`tun.go`) | `ErrUnknownSandbox` when the swap lands between the lookup and the `m.mu` check. | Publish in one `m.mu` section. |
 | `idleHibernate` (`hibernate.go`) | `hibernateLocked` stops at `setIfLive` with `ErrUnknownSandbox`, before any engine call. `benignSweepErr` keeps it silent. | Leave no capture intent on the old record, so `settleCapture` does nothing. |
-| `archive` (`archive.go`), `pauseArchive` (`reap.go`), `stageReader` and `attachReaderDisk` (`reader.go`) | `errWokeMeanwhile`, or `errNotSleeping`: the old record names no sleep. | Clear `HibernateSnap` and `ReaderSafe` on the old record under `m.mu`. |
+| `archive` (`archive.go`), `pauseArchive` (`reap.go`), `stageReader` and `attachReaderDisk` (`reader.go`) | `errWokeMeanwhile`, or `errNotSleeping`: the old record names no sleep. `archive` can also answer `ErrReplaced` from `exportSource`. | Clear `HibernateSnap` and `ReaderSafe` on the old record under `m.mu`. |
 | `settleIntents` (`failover.go`), the first lock in `replicate` (`replica.go`), the goroutine of `settleFailedCapture` (`interrupted.go`) | `resolveIntent` or `settleInterrupted` runs with no check of the record. | Settle every intent before the swap: `settleCapture` and `resolveIntent`. |
 | `unrowExpired` (`failover.go`), `retireReplica` and `dropReplica` (`replica.go`) | They consume the registry row, then `commitIfLive` finds the record replaced. The error is silent. | See 1b. |
 | `recoverVMM`, `recoverSilent` (`liveness.go`) | `recoverableLocked` skips the old record. | Keep `m.claimedVMs` on the new record (`addClaimLocked`). |
 | `evacuateClaim`, `handOff` (`drain.go`) | It returns nil, and the evacuation drops the entry with no log. | Refuse while `evacuatingLocked(id)`. |
 | `settleReboot` (`reboot.go`) | `ownsRunLocked` is false. It deletes the gate. | A carried `RebootPending` needs a cold boot or `queueRebootLocked` on the new record. |
 | `beginVolumeRun`, `checkVolumeRunLocked` (`volume_mutation.go`): a volume change begins its run on the record it looked up, then resolves its volumes | `ErrReplaced` through `heldErrLocked`, when the swap lands during that lookup. It does not wait on the lock for this: a hibernated claim answers `ErrPaused` first. | A verb that swaps a record with volumes ends or carries the run. |
-| the final round of `moveOut` (`move_out.go`), `resumeMoves` (`reconcile.go`), `resolveMoveIn` (`move_in.go`) | No check. They rely on `m.moving` and `MoveIn`. | Go through `lockTransition`, which refuses a claim in a move. |
+| the final round of `moveOut` (`move_out.go`), `resumeMoves` (`reconcile.go`) | No check. They rely on `m.moving`. `resolveMoveIn` (`move_in.go`) does check the record. | Go through `lockTransition`, which refuses a claim in a move. |
 | `lockServing` fast path, the passive branch of `dialRunning` (`claim.go`), `SetInstanceMetadata` (`operator.go`) | No check after a successful `TryLock`. They serve through the old record's `VsockSocket`. | Resize holds the old record's lock for the whole verb, so a caller must stall that long. A verb that swaps in a few microseconds makes this reachable: re-check `m.claimed[id]` at these sites. |
 
 ### 1b. Passes that copy pointers out of `m.claimed`
@@ -34,11 +34,11 @@ An id that another record holds answers `ErrReplaced` (503, retry). An id that n
 | `Evacuate` / `runEvacuation`: `pending` | `evacuateClaim` returns nil and `evacuateOne` drops the entry with no log. | No. | Yes: the evacuation ends when `pending` is empty, as if every claim were handed off. |
 | `unfence`: `held` | `takeOwnRows` skips the epoch update for a replaced record. | Yes: `TakeOwned` and `Take` write the registry. | Yes: `lift` serves every replicated claim again. |
 | `replicateOnce` retire list → `retireReplica`; `reapOnce` unrow list → `unrowExpired` | `dropReplica` or `consumeArchive` consumes the row, then `commitIfLive` answers not live. | Yes: registry `Consume`. | No. |
-| `replicateOnce`: due list → `replicate` | `exportSource` answers `ErrReplaced`; the second lock answers `errWokeMeanwhile`. | No: `checkArchiveRow` only reads. | No. |
+| `replicateOnce`: due list → `replicate` | `exportSource` answers `ErrReplaced`; the second lock answers `errWokeMeanwhile`. | Yes, to the store: a swap during the upload leaves a checkpoint that `replicate` then deletes. None to the registry. | No. |
 | `reapOnce`: destroy | It drops the claim from `m.claimed` while it copies, so the swap answers `ErrUnknownSandbox`. | No. | No. |
-| `archiveOnce`, `idleOnce`, `settleIntents`, `reapOnce` archive and pause | See 1a. | No. | No. |
+| `archiveOnce`, `idleOnce`, `settleIntents`, `reapOnce` archive and pause | See 1a. | `archive` uploads a checkpoint before its second lock and deletes it when the record was replaced. None to the registry. | No. |
 | `livenessOnce` / `watchedClaims`, `silentOnce` | `recoverVMM` and `recoverSilent` skip. `silentOnce` probes the old socket first. | No: the probe only reads. | No. |
-| `foldTunBytes` | `setTunBytes` writes the count onto the old record and does not journal it. | No. | No: the next fold writes the new record. |
+| `foldTunBytes` (only from `FlushClaims`, at shutdown) | `setTunBytes` writes the count onto the old record and does not journal it. | No. | No. |
 
 ### 1c. State that keeps the pointer or is keyed by it
 
@@ -49,10 +49,10 @@ An id that another record holds answers `ErrReplaced` (503, retry). An id that n
 | `m.reboots` (keyed by pointer; its timer holds the old record) | `dropClaimLocked` deletes the gate. The timer still fires `settleReboot` on the old record. | The cold boot clears `RebootPending` in `settleColdBootLocked`. |
 | outbound doors: `newClaim`, the proxy holder from `egress.New`, the tun door | `Disarm` closes them. `armProxy` closes the doors at the id before it binds new ones. | Hibernate already ran `Disarm`. `settleColdBootLocked` arms the new record. |
 | boot door (`h.boots`; its goroutine holds the record) | `Disarm`; `armProxy` replaces it. `Rebooted` on a replaced record writes only that record. | Same. |
-| tun door, `tunnet.Claim` closures (`Enabled` keeps the `PolicyKey`, `Touch` the record) | `Disarm` and `armProxy` drop them. | Same. Hibernate folded `TunBytes` before the copy. |
+| tun door, `tunnet.Claim` closures (`Enabled` keeps the `PolicyKey`, `Touch` the record) | `Disarm` and `armProxy` drop them. `dropTun` writes the door's final count onto the record the door holds. | Same. Hibernate folded `TunBytes` before the copy. A swap of a running record loses the bytes counted between the copy and the re-arm. |
 | reader state (`m.readers`, by claim id and source) | `dropStaleReaders` on the reap tick drops a reader whose source the current record does not name. | `next` has no `HibernateSnap`. |
 | `m.moving`, `MoveIn` | Keyed by id or carried in the record; nothing to rebuild. | `lockTransition` refuses a claim in a move. |
-| `m.archiving`, `m.replicas`, `m.silent`, `m.pendingCks` (keyed by id) | They carry over. | `next.ReplicaDue` forces the next replica. |
+| `m.archiving`, `m.replicas`, `m.silent` (keyed by claim id), `m.pendingCks` (keyed by checkpoint id) | They carry over. | `next.ReplicaDue` forces the next replica. |
 
 Resize relies on the claim being hibernated, since hibernate has already disarmed outbound and `settleColdBootLocked` arms the new record, and on refusing volume holds.
 A verb that swaps a running record calls `ArmProxy` for the new record before it releases its lock, ends or carries a volume run, queues a carried `RebootPending`, and decides what the `Hold`s on the old record mean.
@@ -72,7 +72,7 @@ A verb that swaps a running record calls `ArmProxy` for the new record before it
 | `ArchiveRetryAt` | Archive retry backoff. | Drops it. | Carry it, or accept the reset. |
 | `ReplicaDue` | Take a replica on the next pass. | Sets it to `HasReplica()`. | Set it when the row must take the new shape. |
 | `lastActivity` | Idle clock. | `Touch`. | Stamp it. |
-| `open` | Held data-plane connections. | Starts at zero; the cold boot ended the old connections. | Carry or end the holds of a running record. |
+| `open` | Held data-plane connections. | Starts at zero; hibernate ended the old connections. | Carry or end the holds of a running record. |
 | `live` | Env the proxy reads without `m.mu`. | `SetEnv(next.Env)`. | Call `SetEnv`. |
 | `Transition` | Per-record lock. | `next` is locked before it is published. | Publish the new record locked. |
 
@@ -113,7 +113,7 @@ A claim with `PolicySource` set keeps its policy key across a key change, so its
 | `max_running`, `disk_reserve` (`beginWake` for a wake) | `capacityErr` | Yes, for the boot. | `beginWake(sb, false)`. |
 | `memory_limit` | `memoryErr` in `capacityErr` | Yes, when the claim grows. | Not run: `beginWake` passes `false`. |
 | `max_claims`, tenant `max_claims`, cordon | `quotaErr` | No: the claim is the same; `tenantLive` nets zero. | Not run. |
-| tenant removal | Not at claim; `Renew`, `Fork`, an archive wake and a volume change call `tenantRemoved`. | No: the tenant does not change. | Not run; a hibernate wake does not run it either. |
+| tenant removal | Not at claim; `Renew`, `Fork`, an archive wake, a volume change, `AdmitMove` and `readerSource` call `tenantRemoved`. | No: the tenant does not change. | Not run; a hibernate wake does not run it either. |
 | volumes | `resolveVolumes`, `admitVolumes` | Yes, when the claim carries volumes. | Refuses a claim with volume holds. |
 | `on_expire` archivable | `archivable` in `admitOptions` | On a `Net` change, or with volumes. | `Net` does not change; no volumes. |
 | fenced replicating | `fencedReplicating` in `admitOptions` (`Key`) and `finalizeBatch` (`PolicyKey`) | Yes, for the key the claim's policy follows after the change. | `fencedFor` in `Resize` before the cocoon call, and in `reshape`. |
@@ -155,11 +155,11 @@ Accepted:
 - No overlay address is assigned on entering a `tun` pool, and one is kept on leaving: `PUT /tun` assigns it; the API says so.
 - The `resize` event follows the journal commit, so a crash between them loses it: the same order as the `claim` event.
 - `lockServing`'s `TryLock` path, the passive dial in `dialRunning` and `SetInstanceMetadata` do not re-check the record: a caller must stall between its lookup and the lock for the whole resize.
-- `Renew`, `writeEnv`, `planTun`/`commitTun` and `releaseResolved` answer 404 when the swap lands between their lookup and their `m.mu` check: the gap is two in-memory steps.
+- `Renew`, `writeEnv`, `planTun`/`commitTun` and `releaseResolved` answer 404 when the swap lands between their lookup and their `m.mu` check: the gap is in-memory steps, plus one tenant lookup in `Renew` when the tenant cache misses.
 - `RestartLog` and `ArchiveRetryAt` reset: the same as after a sandboxd restart.
 - A journal write that fails while an evacuation or a release lands in the same milliseconds: rerunning the evacuation picks the claim up.
-- The target pool removed by `PUT /v1/pools` during the call: the result equals the two calls in the other order.
-- `retireReplica`/`dropReplica` and `unrowExpired` consume the row through a stale record: `reconcileOwnRow` re-arms the row within the hourly pass, or the next replica does.
+- The target pool removed by `PUT /v1/pools` during the call: the claim takes the key of a pool that is gone, as any claim of a removed pool has; its disk is not grown if the pool's `storage` went before the cocoon call.
+- `retireReplica`/`dropReplica` and `unrowExpired` consume the row through a stale record: the row stays consumed, and no peer can adopt the claim, until the hourly orphan sweep re-arms it (it skips a claim whose lock is held) or the claim's next replica lands, which needs a pool that replicates.
 - cocoon holds the new size after a failure before the journal commit: a wake restores the snapshot's config and disk, and an archive exports that snapshot, so an evacuation or adoption in that state also gets the old size.
 - `memory_limit` is not checked although the target size can add memory: the same as a wake of a hibernated claim, which cannot move to another node.
 - A hibernated claim past its lease in a pool that does not archive is resized, cold-booted and then reaped: the same as a wake of it.
