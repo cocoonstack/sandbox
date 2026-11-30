@@ -456,10 +456,8 @@ func drainUpload(r *bufio.Reader) ([]byte, error) {
 }
 
 func sendChunked(conn net.Conn, data []byte) {
-	for len(data) > 0 {
-		n := min(wire.BulkChunk, len(data))
-		send(conn, &wire.DataResp{Data: data[:n]})
-		data = data[n:]
+	for chunk := range slices.Chunk(data, wire.BulkChunk) {
+		send(conn, &wire.DataResp{Data: chunk})
 	}
 	send(conn, wire.Done{})
 }
