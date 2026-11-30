@@ -23,7 +23,7 @@ An id that another record holds answers `ErrReplaced` (503, retry). An id that n
 | `recoverVMM`, `recoverSilent` (`liveness.go`) | `recoverableLocked` skips the old record. | Keep `m.claimedVMs` on the new record (`addClaimLocked`). |
 | `evacuateClaim`, `handOff` (`drain.go`) | It returns nil, and the evacuation drops the entry with no log. | Refuse while `evacuatingLocked(id)`. |
 | `settleReboot` (`reboot.go`) | `ownsRunLocked` is false. It deletes the gate. | A carried `RebootPending` needs a cold boot or `queueRebootLocked` on the new record. |
-| `stageVolumeTarget`, `beginVolumeRun` (`volume_mutation.go`) | `ErrUnknownSandbox`: `ownsRunLocked` cannot tell a replaced record from a released one. | Answer `ErrReplaced` for a replaced record. |
+| `beginVolumeRun`, `checkVolumeRunLocked` (`volume_mutation.go`): a volume change begins its run on the record it looked up, then resolves its volumes | `ErrReplaced` through `heldErrLocked`, when the swap lands during that lookup. It does not wait on the lock for this: a hibernated claim answers `ErrPaused` first. | A verb that swaps a record with volumes ends or carries the run. |
 | the final round of `moveOut` (`move_out.go`), `resumeMoves` (`reconcile.go`), `resolveMoveIn` (`move_in.go`) | No check. They rely on `m.moving` and `MoveIn`. | Go through `lockTransition`, which refuses a claim in a move. |
 | `lockServing` fast path, the passive branch of `dialRunning` (`claim.go`), `SetInstanceMetadata` (`operator.go`) | No check after a successful `TryLock`. They serve through the old record's `VsockSocket`. | Resize holds the old record's lock for the whole verb, so a caller must stall that long. A verb that swaps in a few microseconds makes this reachable: re-check `m.claimed[id]` at these sites. |
 
@@ -116,7 +116,7 @@ A claim with `PolicySource` set keeps its policy key across a key change, so its
 | tenant removal | Not at claim; `Renew`, `Fork`, an archive wake and a volume change call `tenantRemoved`. | No: the tenant does not change. | Not run; a hibernate wake does not run it either. |
 | volumes | `resolveVolumes`, `admitVolumes` | Yes, when the claim carries volumes. | Refuses a claim with volume holds. |
 | `on_expire` archivable | `archivable` in `admitOptions` | On a `Net` change, or with volumes. | `Net` does not change; no volumes. |
-| fenced replicating | `fencedReplicating` in `admitOptions` (`Key`) and `finalizeBatch` (`PolicyKey`) | Yes, for the target key. | Only the source: `sb.Replicated && m.isFenced()` in `reshape`. |
+| fenced replicating | `fencedReplicating` in `admitOptions` (`Key`) and `finalizeBatch` (`PolicyKey`) | Yes, for the key the claim's policy follows after the change. | `fencedFor` in `Resize` before the cocoon call, and in `reshape`. |
 | evacuation | `capacityErr` refuses while draining | Yes. | `beginWake` and `reshape` refuse `evacuatingLocked`. |
 | lease fence | `fenceWatch` on each served call | Yes. | `fenceWatch` at the start; `reshape` checks again. |
 | cocoon version floor | None per claim. | Each verb checks its own floor. | `CheckResizeSupport`. |
@@ -167,6 +167,4 @@ Accepted:
 - An adopter takes `Layer` and every field but `Key` from the row: a claim made unpooled, resized into a pool and then adopted at its old key has no egress; it fails closed.
 - The old record keeps `StaleSnap`: only a caller on the stalled `TryLock` path can reach it.
 
-Open:
-- A volume `PUT` or `PATCH` that waited for a resize answers 404: `checkVolumeRunLocked` uses `ownsRunLocked`, which cannot tell a replaced record from a released one.
-- `fencedReplicating` is not checked for the target key: a claim that enters a replicating pool on a fenced node is published `Replicated` and answers `ErrLeaseLost` until the fence lifts, where a new claim there is refused.
+Open: none.
