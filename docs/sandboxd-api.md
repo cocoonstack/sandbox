@@ -553,9 +553,9 @@ independent guest processes and sessions continue. See the
 Auth: the sandbox's own token, or the root or operator token for cleanup by id.
 Destroys the VM. 204 on success, 404 for an unknown id or wrong token, 500 when
 the VM survives removal: the claim is already gone and the node retries the
-removal, 503 `archive registry down; retry` for a claim that holds a registry
-row while the meta store is down, or `sandbox changed
-while the call waited; retry` when a [resize](#post-v1sandboxesidresize) of the sandbox ran while the call waited; resend it.
+removal, or 503 `archive registry down; retry` for a claim that holds a registry
+row while the meta store is down. A release that meets a
+[resize](#post-v1sandboxesidresize) of the sandbox releases the resized sandbox.
 Releasing an already-gone sandbox is 404 — the SDK treats it as success.
 
 ## POST /v1/sandboxes/{id}/hibernate
@@ -644,7 +644,7 @@ bearer token; 403 the claim's tenant was removed; 404 unknown id or wrong
 token; 409 archived, or being archived right now; 503 the archive registry is
 down, for a hibernated claim with a replica under `archive_failover`: the node
 already holds the new lease, and a resend replaces the row; 503 `sandbox changed while
-the call waited; retry` when a [resize](#post-v1sandboxesidresize) of the sandbox ran while the call waited (for such a
+the call waited; retry` when a [resize](#post-v1sandboxesidresize) replaced the sandbox while the call was in flight (for such a
 claim the node may already hold the new lease); 503 `tenant store
 down; retry` for a tenant the node has not cached while the meta store is down.
 
@@ -1280,8 +1280,8 @@ field or an `inject` outside the claim's intercepted hosts; 404 unknown id or an
 paused or failed sandbox; 503 the archive registry is down, for an archived
 claim or a hibernated claim with a replica under `archive_failover`: the node
 already holds the new env, and a resend replaces the row; 503 `sandbox changed
-while the call waited; retry` when a [resize](#post-v1sandboxesidresize) of the sandbox ran
-while the call waited (for such a hibernated claim the node may already hold the new env).
+while the call waited; retry` when a [resize](#post-v1sandboxesidresize) replaced the sandbox
+while the call was in flight (for such a hibernated claim the node may already hold the new env).
 
 ## PUT /v1/sandboxes/{id}/instance-metadata
 
@@ -1297,7 +1297,9 @@ is a no-op. silkd serves the address only in images that alias it on `lo`.
 
 204 on success; 400 when the body is not one JSON object within the bound; 404
 unknown id; 409 when the sandbox is failed, hibernated, mid-transition or archived (this
-verb never wakes one) or its image serves no instance metadata.
+verb never wakes one) or its image serves no instance metadata; 503
+`sandbox changed while the call waited; retry` when a
+[resize](#post-v1sandboxesidresize) replaced the sandbox while the call was in flight.
 
 ## PUT /v1/sandboxes/{id}/tun
 
@@ -1336,7 +1338,7 @@ journal could not be written (nothing changed); 503 the archive registry is
 down for an archived claim or one with a replica under `archive_failover`:
 the node already holds the change, and a resend of the same body replaces the
 row; 503 `sandbox changed while the call waited; retry` when a [resize](#post-v1sandboxesidresize)
-of the sandbox ran while the call waited (for a hibernated claim with a replica the node may
+replaced the sandbox while the call was in flight (for a hibernated claim with a replica the node may
 already hold the change).
 
 ## POST /v1/sandboxes/{id}/balloon
@@ -1419,9 +1421,10 @@ size, a wake restores the snapshot with its size and disk, and the same resize c
 sent again. Once it has taken the key, the old memory image can no longer
 run: a cold boot that fails answers 500, and the claim is then one whose VMM
 is down, restarted or failed by the rows of
-[dead VMMs](deploy.md#dead-vmms-and-host-restarts). A call that waited for
+[dead VMMs](deploy.md#dead-vmms-and-host-restarts). A call other than a release that waited for
 the claim while it resized answers 503
-`sandbox changed while the call waited; retry`; send it again. With `archive_failover`, a replica taken before the resize holds
+`sandbox changed while the call waited; retry`; send it again. A release that
+meets the resize releases the resized claim. With `archive_failover`, a replica taken before the resize holds
 the old size until the next one replaces it, and a failover in that window
 brings the claim back, archived, at its old size and key. Its `adopt` usage event
 carries that shape; wake it, hibernate it and send the resize again.

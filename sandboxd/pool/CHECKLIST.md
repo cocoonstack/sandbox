@@ -8,15 +8,15 @@ Answer every row in one line: "handled at …" or "not needed because …".
 
 ### 1a. Waiters on `sb.Transition`
 
-An id that another record holds answers `ErrReplaced` (503, retry). An id that nothing holds answers `ErrUnknownSandbox` (404). A background pass skips silently.
+An id that another record holds answers `ErrReplaced` (503, retry); `Release` follows the id to that record. An id that nothing holds answers `ErrUnknownSandbox` (404). A background pass skips silently.
 `held.go` holds the one rule: `heldErrLocked` gives a call that answer, and `holdsLocked` tells a pass whether its record is still the claimed one. No other file compares a record with `m.claimed`; `held_test.go` enforces it.
 
 | site | what it answers when the record was replaced | what a new verb must check |
 |---|---|---|
-| `lockTransition` (`move_out.go`): `Hibernate`, `Resize`, `exportSource` (checkpoint, archive, replica, `Promote`), `forkSource`, `releaseRowed` | `ErrReplaced`. It returns nil when nothing holds the id, so the caller checks liveness. | Take the old record's lock through `lockTransition`. Refuse a record that left `m.claimed`. |
+| `lockTransition` (`move_out.go`): `Hibernate`, `Resize`, `exportSource` (checkpoint, archive, replica, `Promote`), `forkSource`, `releaseRowed` | `ErrReplaced`. It returns nil when nothing holds the id, so the caller checks liveness. `Release` (`release.go`) takes the `ErrReplaced` of `releaseRowed`, resolves the id again and releases the record that holds it. | Take the old record's lock through `lockTransition`. Refuse a record that left `m.claimed`. |
 | `lockServing` after a wait (`move_out.go`): `wakeOrRead` (`agentSocket`, `dialPort`, `Wake`), `dialRunning`; also `restartFailed` (`liveness.go`), `markMoving` | `ErrReplaced` through `heldErrLocked`. | Hold the old record's `Transition` until the new record is published. |
 | `rewriteArchiveRow` (`archive_row.go`), from `Renew`, `writeEnv`, `setTun`, `SetEgressLimit` | `ErrReplaced`, also after the caller's own journal write committed. A write that landed before the copy lives on in the new record. The API documents this 503 for each of the four calls. | Copy the record in the same `m.mu` section that publishes it, as `reshape` does. |
-| `Renew` (`claim.go`), `releaseResolved` (`release.go`), `writeEnv` (`env.go`), `planTun` and `commitTun` (`tun.go`) | `ErrReplaced` through `heldErrLocked` when the swap lands between the lookup and the `m.mu` check. | Publish in one `m.mu` section. |
+| `Renew` (`claim.go`), `releaseResolved` (`release.go`), `writeEnv` (`env.go`), `planTun` and `commitTun` (`tun.go`) | `ErrReplaced` through `heldErrLocked` when the swap lands between the lookup and the `m.mu` check. `Release` takes the `ErrReplaced` of `releaseResolved`, resolves the id again and releases the record that holds it. | Publish in one `m.mu` section. |
 | `idleHibernate` (`hibernate.go`) | `hibernateLocked` stops at `setIfLive` with `ErrUnknownSandbox`, before any engine call. `benignSweepErr` keeps it silent. | Leave no capture intent on the old record, so `settleCapture` does nothing. |
 | `archive` (`archive.go`), `pauseArchive` (`reap.go`), `stageReader` and `attachReaderDisk` (`reader.go`) | `errWokeMeanwhile`, or `errNotSleeping`: the old record names no sleep. `archive` can also answer `ErrReplaced` from `exportSource`. | Clear `HibernateSnap` and `ReaderSafe` on the old record under `m.mu`. |
 | `settleIntents` (`archive_intent.go`), the first lock in `replicate` (`replica.go`), the goroutine of `settleFailedCapture` (`interrupted.go`) | `resolveIntent` or `settleInterrupted` runs with no check of the record. | Settle every intent before the swap: `settleCapture` and `resolveIntent`. |
