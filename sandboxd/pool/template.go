@@ -238,10 +238,7 @@ func (m *Manager) loadTemplates(ctx context.Context) {
 func (m *Manager) ownedTemplate(ctx context.Context, id, tenant string) error {
 	raw, err := m.tpls.ReadMeta(ctx, id)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return ErrUnknownTemplate
-		}
-		return fmt.Errorf("read template: %w", err)
+		return storeErr(err, ErrUnknownTemplate, "read template")
 	}
 	if tenant != "" {
 		var rec templateRecord

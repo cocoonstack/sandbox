@@ -222,11 +222,8 @@ func (m *Manager) wakeArchived(ctx context.Context, sb *types.Sandbox) (string, 
 	ck := sb.ArchiveCk
 	defer m.recs.lockRec(ck)()
 	dir, _, _, err := m.ckpts.Fetch(ctx, ck)
-	if errors.Is(err, store.ErrNotFound) {
-		return "", ErrUnknownSandbox // record disagrees with the store
-	}
 	if err != nil {
-		return "", fmt.Errorf("wake %s: fetch archive: %w", sb.ID, err)
+		return "", storeErr(err, ErrUnknownSandbox, "wake "+sb.ID+": fetch archive") // record disagrees with the store
 	}
 	built, coldBoot, err := m.cloneArchive(ctx, sb, dir)
 	if err != nil {

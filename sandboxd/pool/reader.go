@@ -17,7 +17,6 @@ import (
 	"github.com/projecteru2/core/log"
 	"golang.org/x/sync/singleflight"
 
-	"github.com/cocoonstack/sandbox/sandboxd/store"
 	"github.com/cocoonstack/sandbox/sandboxd/types"
 )
 
@@ -246,12 +245,8 @@ func (m *Manager) fetchReaderArchive(ctx context.Context, r *reader) error {
 }
 
 func (m *Manager) fetchReaderFile(ctx context.Context, r *reader, name string) error {
-	err := m.ckpts.FetchFile(ctx, r.source, name, filepath.Join(r.dir, name))
-	if errors.Is(err, store.ErrNotFound) {
-		return errNotSleeping
-	}
-	if err != nil {
-		return fmt.Errorf("fetch archive: %w", err)
+	if err := m.ckpts.FetchFile(ctx, r.source, name, filepath.Join(r.dir, name)); err != nil {
+		return storeErr(err, errNotSleeping, "fetch archive")
 	}
 	return nil
 }

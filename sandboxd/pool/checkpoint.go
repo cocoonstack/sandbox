@@ -163,10 +163,7 @@ func (m *Manager) FetchCheckpoint(ctx context.Context, ckptID string) (string, [
 	dir, meta, _, err := m.ckpts.Fetch(ctx, ckptID)
 	if err != nil {
 		unlock()
-		if errors.Is(err, store.ErrNotFound) {
-			return "", nil, nil, ErrUnknownCheckpoint
-		}
-		return "", nil, nil, fmt.Errorf("fetch checkpoint: %w", err)
+		return "", nil, nil, storeErr(err, ErrUnknownCheckpoint, "fetch checkpoint")
 	}
 	// The read lock spans the transfer so a delete cannot pull the export from under it
 	return dir, meta, unlock, nil
@@ -220,11 +217,8 @@ func (m *Manager) claimLoaded(ctx context.Context, ckpt types.Checkpoint, o Clai
 		return nil, ErrUnknownCheckpoint // a wake image, not a branchable checkpoint
 	}
 	dir, _, _, err := m.ckpts.Fetch(ctx, ckpt.ID)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil, ErrUnknownCheckpoint
-	}
 	if err != nil {
-		return nil, fmt.Errorf("fetch checkpoint: %w", err)
+		return nil, storeErr(err, ErrUnknownCheckpoint, "fetch checkpoint")
 	}
 	sb, err := m.provisionAged(ctx, ckpt.Key, dir)
 	if err != nil {
@@ -278,10 +272,7 @@ func (m *Manager) runHeal(ctx context.Context, ckptID string) (types.Checkpoint,
 	validate := func(dir string) error { return validateHealedCheckpoint(dir, ckptID) }
 	if err := m.heals.peers.Pull(ctx, ckptID, staging, validate); err != nil {
 		m.heals.clear(ckptID)
-		if errors.Is(err, store.ErrNotFound) {
-			return types.Checkpoint{}, ErrUnknownCheckpoint
-		}
-		return types.Checkpoint{}, fmt.Errorf("heal checkpoint: %w", err)
+		return types.Checkpoint{}, storeErr(err, ErrUnknownCheckpoint, "heal checkpoint")
 	}
 	if err := syncFiles(staging); err != nil {
 		m.heals.clear(ckptID)
@@ -342,11 +333,8 @@ func (m *Manager) loadCheckpoint(ctx context.Context, ckptID string) (types.Chec
 		return types.Checkpoint{}, ErrUnknownCheckpoint
 	}
 	raw, err := m.ckpts.ReadMeta(ctx, ckptID)
-	if errors.Is(err, store.ErrNotFound) {
-		return types.Checkpoint{}, ErrUnknownCheckpoint
-	}
 	if err != nil {
-		return types.Checkpoint{}, fmt.Errorf("read checkpoint: %w", err)
+		return types.Checkpoint{}, storeErr(err, ErrUnknownCheckpoint, "read checkpoint")
 	}
 	return parseCheckpoint(raw)
 }
@@ -433,6 +421,13 @@ func parseCheckpoint(raw []byte) (types.Checkpoint, error) {
 		return types.Checkpoint{}, ErrUnknownCheckpoint
 	}
 	return ckpt, nil
+}
+
+func storeErr(err, absent error, what string) error {
+	if errors.Is(err, store.ErrNotFound) {
+		return absent
+	}
+	return fmt.Errorf("%s: %w", what, err)
 }
 
 func syncFiles(dir string) error {
