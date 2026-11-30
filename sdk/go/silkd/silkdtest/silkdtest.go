@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"iter"
 	"net"
 	"net/http"
 	"strings"
@@ -67,11 +68,7 @@ func (c *hijackedConn) Read(p []byte) (int, error) { return c.r.Read(p) }
 // serveConn answers info and dispatches the other requests until the peer closes; input frames outside an RPC are dropped as silkd drops them.
 func serveConn(conn net.Conn, r *bufio.Reader, serve func(net.Conn, *bufio.Reader, wire.Request)) {
 	defer func() { _ = conn.Close() }()
-	for {
-		req, err := recvRequest(r)
-		if err != nil {
-			return
-		}
+	for req := range requests(r) {
 		switch req.(type) {
 		case *wire.Stdin, *wire.StdinClose, *wire.Data, *wire.DataEnd:
 			continue
@@ -118,11 +115,7 @@ func serveExec(conn net.Conn, r *bufio.Reader, req *wire.Exec) {
 		send(conn, &wire.Stdout{Data: []byte(strings.Join(req.Argv[1:], " ") + "\n")})
 		send(conn, &wire.Exit{Code: 0})
 	case "cat":
-		for {
-			in, err := recvRequest(r)
-			if err != nil {
-				return
-			}
+		for in := range requests(r) {
 			switch in := in.(type) {
 			case *wire.Stdin:
 				send(conn, &wire.Stdout{Data: in.Data})
@@ -140,6 +133,17 @@ func serveExec(conn net.Conn, r *bufio.Reader, req *wire.Exec) {
 		_, _ = io.Copy(io.Discard, r)
 	default:
 		errFrame(conn, wire.KindNotFound, "silkdtest: no such command "+req.Argv[0])
+	}
+}
+
+func requests(r *bufio.Reader) iter.Seq[wire.Request] {
+	return func(yield func(wire.Request) bool) {
+		for {
+			req, err := recvRequest(r)
+			if err != nil || !yield(req) {
+				return
+			}
+		}
 	}
 }
 

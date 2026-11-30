@@ -389,11 +389,7 @@ func portEcho(conn net.Conn, r *bufio.Reader, port uint16) {
 		return
 	}
 	send(conn, wire.Ready{})
-	for {
-		req, err := recvRequest(r)
-		if err != nil {
-			return
-		}
+	for req := range requests(r) {
 		switch req := req.(type) {
 		case *wire.Data:
 			send(conn, &wire.DataResp{Data: req.Data})
@@ -410,11 +406,7 @@ func portEcho(conn net.Conn, r *bufio.Reader, port uint16) {
 // ptyEcho echoes each stdin chunk as stdout until a chunk contains "exit" (Exit 0) or the client disconnects.
 func ptyEcho(conn net.Conn, r *bufio.Reader) {
 	send(conn, &wire.Started{PID: 9999})
-	for {
-		req, err := recvRequest(r)
-		if err != nil {
-			return
-		}
+	for req := range requests(r) {
 		if in, ok := req.(*wire.Stdin); ok {
 			if strings.Contains(string(in.Data), "exit") {
 				send(conn, &wire.Exit{Code: 0})
