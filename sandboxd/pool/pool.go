@@ -304,7 +304,7 @@ type Manager struct {
 	poolVersion    int64
 	configSeedHash string // config pools' hash, to warn when a file edit is overridden
 
-	sweeps    struct{ idle, liveness, silent, archive, archiveDelete, orphan, held, ckpt, gen atomic.Bool }
+	sweeps    struct{ idle, liveness, silent, archive, archiveDelete, orphan, held, ckpt, gen, replicate, unfence atomic.Bool }
 	balloonOK atomic.Bool
 
 	cocoondSocket string
@@ -321,11 +321,9 @@ type Manager struct {
 	archives     archives.Registry
 	nodeID       string
 	adoptFlights singleflight.Group
-	// fence gates replicated claims while the lease is overdue; replicas belongs to the pass holding replicating.
-	fence       atomic.Pointer[fenceState]
-	unfencing   atomic.Bool
-	replicating atomic.Bool
-	replicas    map[string]time.Time
+	// fence gates replicated claims while the lease is overdue; replicas belongs to the pass holding sweeps.replicate.
+	fence    atomic.Pointer[fenceState]
+	replicas map[string]time.Time
 	// moves is the cluster move registry, nil unless the node can run live moves.
 	moves    moves.Registry
 	movePeer MovePeer

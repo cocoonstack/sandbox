@@ -44,9 +44,9 @@ func (m *Manager) renewLease(ctx context.Context, fence *time.Timer) {
 		return
 	}
 	fence.Reset(leaseWindow - time.Since(start))
-	if m.isFenced() && m.unfencing.CompareAndSwap(false, true) {
+	if m.isFenced() && m.sweeps.unfence.CompareAndSwap(false, true) {
 		go func() {
-			defer m.unfencing.Store(false)
+			defer m.sweeps.unfence.Store(false)
 			m.unfence(ctx, start)
 		}()
 	}

@@ -193,7 +193,7 @@ func TestOverdueClaimsKeepTheirPhasesAfterTheCatchUpRound(t *testing.T) {
 	}
 	a.mu.Unlock()
 	a.replicateOnce(t.Context())
-	waitFor(t, func() bool { return !a.replicating.Load() })
+	waitFor(t, func() bool { return !a.sweeps.replicate.Load() })
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	seen := map[time.Duration]bool{}
@@ -453,7 +453,7 @@ func TestReplicaClaimThatGainsVolumesStopsBeingReplicated(t *testing.T) {
 	a.mu.Unlock()
 
 	a.replicateOnce(t.Context())
-	waitFor(t, func() bool { return !a.replicating.Load() })
+	waitFor(t, func() bool { return !a.sweeps.replicate.Load() })
 	if _, ok, _ := c.reg.Get(t.Context(), sb.ID); ok || a.replicaOf(sb) != "" || ckExists(t, a, ck) || sb.HasReplica() {
 		t.Errorf("row present %v, replica %q, ck kept %v, has replica %v, want the stale row and replica retired", ok, a.replicaOf(sb), ckExists(t, a, ck), sb.HasReplica())
 	}
@@ -476,12 +476,12 @@ func TestReplicaFollowsThePolicyPoolOfAPromotedTemplate(t *testing.T) {
 	}
 
 	a.replicateOnce(t.Context())
-	waitFor(t, func() bool { return !a.replicating.Load() })
+	waitFor(t, func() bool { return !a.sweeps.replicate.Load() })
 	a.mu.Lock()
 	a.replicas[sb.ID] = time.Now().Add(-time.Hour)
 	a.mu.Unlock()
 	a.replicateOnce(t.Context())
-	waitFor(t, func() bool { return !a.replicating.Load() })
+	waitFor(t, func() bool { return !a.sweeps.replicate.Load() })
 	if a.replicaOf(sb) == "" {
 		t.Error("a claim of a template promoted out of a replicating pool was not replicated")
 	}
@@ -833,7 +833,7 @@ func TestReplicaPassRetiresAReplicaWhenThePoolTurnsItOff(t *testing.T) {
 
 	disableReplication(a)
 	a.replicateOnce(t.Context())
-	waitFor(t, func() bool { return !a.replicating.Load() })
+	waitFor(t, func() bool { return !a.sweeps.replicate.Load() })
 	if _, ok, _ := c.reg.Get(t.Context(), sb.ID); ok || a.replicaOf(sb) != "" || ckExists(t, a, ck) {
 		t.Errorf("row present %v, replica %q, ck kept %v, want all gone", ok, a.replicaOf(sb), ckExists(t, a, ck))
 	}

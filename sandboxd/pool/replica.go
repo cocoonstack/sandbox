@@ -15,7 +15,7 @@ import (
 )
 
 func (m *Manager) replicateOnce(ctx context.Context) {
-	if m.archives == nil || m.isFenced() || !m.replicating.CompareAndSwap(false, true) {
+	if m.archives == nil || m.isFenced() || !m.sweeps.replicate.CompareAndSwap(false, true) {
 		return
 	}
 	now, v := time.Now(), m.view.Load()
@@ -53,12 +53,12 @@ func (m *Manager) replicateOnce(ctx context.Context) {
 	m.mu.Unlock()
 	m.replicas = next
 	if len(due)+len(retire) == 0 {
-		m.replicating.Store(false)
+		m.sweeps.replicate.Store(false)
 		return
 	}
 	logger := log.WithFunc("pool.replicateOnce")
 	go func() {
-		defer m.replicating.Store(false)
+		defer m.sweeps.replicate.Store(false)
 		m.runBounded(ctx, len(due)+len(retire), func(ctx context.Context, i int) {
 			if i >= len(due) {
 				m.retireReplica(ctx, retire[i-len(due)])

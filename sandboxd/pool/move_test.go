@@ -580,7 +580,7 @@ func TestMoveAbortedAfterDroppingTheRowPutsItBackOnTheNextRound(t *testing.T) {
 	}
 	mc.p.commitHook = nil
 	mc.s.replicateOnce(t.Context())
-	waitFor(t, func() bool { return !mc.s.replicating.Load() })
+	waitFor(t, func() bool { return !mc.s.sweeps.replicate.Load() })
 	if _, ok, _ := mc.reg.Get(t.Context(), sb.ID); !ok {
 		t.Error("the first sweep after the abort did not put the row back")
 	}
@@ -648,7 +648,7 @@ func TestMoveWhoseRowConsumeReplyIsLostKeepsTheGuestAndItsReplica(t *testing.T) 
 	}
 	mc.s.archives = mc.reg
 	mc.s.replicateOnce(t.Context())
-	waitFor(t, func() bool { return !mc.s.replicating.Load() })
+	waitFor(t, func() bool { return !mc.s.sweeps.replicate.Load() })
 	if rec, ok, _ := mc.reg.Get(t.Context(), sb.ID); !ok || rec.Consumed {
 		t.Fatalf("row %+v %v after the first sweep, want a live row again", rec, ok)
 	}
