@@ -610,7 +610,7 @@ func TestAReleaseThatMeetsAResizeReleasesTheResizedClaim(t *testing.T) {
 	released := make(chan error, 1)
 	fakeOf(m).resizeHook = func() {
 		go func() { released <- m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}) }()
-		time.Sleep(10 * time.Millisecond)
+		waitLockWaiter(t, "pool.(*Manager).releaseRowed")
 	}
 
 	if err := m.Resize(t.Context(), sb.ID, types.SizeXLarge); err != nil {
