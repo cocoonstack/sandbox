@@ -988,6 +988,57 @@ func TestArchiveOnceSkipsInFlight(t *testing.T) {
 	})
 }
 
+func TestAClaimWokenWhileItWaitsForItsArchiveRenews(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		eng := newFakeEngine()
+		m := newTestManager(t, eng, archivePool(keepAnHour))
+		m.maintSem = make(chan struct{}, 1)
+		first, second := mustClaim(t, m, testKey), mustClaim(t, m, testKey)
+		for _, sb := range []*types.Sandbox{first, second} {
+			hibernateClaim(t, m, sb)
+			backdate(m, sb, time.Hour)
+		}
+		stall := &stallingStore{Store: m.ckpts, published: make(chan string, 1), release: make(chan struct{})}
+		m.ckpts = stall
+
+		m.archiveOnce(t.Context())
+		<-stall.published
+		eng.mu.Lock()
+		exported := eng.exports[len(eng.exports)-1]
+		eng.mu.Unlock()
+		m.mu.Lock()
+		if exported != first.HibernateSnap {
+			first, second = second, first
+		}
+		_, marked := m.archiving[second.ID]
+		m.mu.Unlock()
+		if marked {
+			t.Errorf("%s carries the archive mark while it waits for its archive", second.ID)
+		}
+
+		_, _, release, err := m.WakeAgentSocket(t.Context(), second.ID, Cred{Token: second.Token})
+		if err != nil {
+			t.Fatalf("wake the waiting claim: %v", err)
+		}
+		release()
+		if _, err := m.Renew(t.Context(), second.ID, Cred{Token: second.Token}, time.Hour, ""); err != nil {
+			t.Errorf("renew the woken claim: %v, want nil", err)
+		}
+
+		close(stall.release)
+		waitFor(t, func() bool { return !m.sweeps.archive.Load() })
+		m.mu.Lock()
+		firstCk, secondCk, secondSnap, secondVM := first.ArchiveCk, second.ArchiveCk, second.HibernateSnap, second.VMName
+		m.mu.Unlock()
+		if firstCk == "" {
+			t.Error("the held archive did not finish")
+		}
+		if secondCk != "" || secondSnap != "" || secondVM == "" {
+			t.Errorf("woken claim ck=%q snap=%q vm=%q, want it running and not archived", secondCk, secondSnap, secondVM)
+		}
+	})
+}
+
 func TestArchiveWakeEvictsRecLock(t *testing.T) {
 	eng := newFakeEngine()
 	m := newTestManager(t, eng, archivePool(keepAnHour))
