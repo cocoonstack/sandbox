@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -152,8 +153,11 @@ func TestPreviewRelaysAWholeReplyWhenTheGuestAnswersBeforeTheUploadEnds(t *testi
 		t.Fatalf("write the request head: %v", err)
 	}
 	<-answered
-	if _, err = io.WriteString(conn, upload[1<<10:]); err != nil {
-		t.Fatalf("write the rest of the upload: %v", err)
+	for part := range slices.Chunk([]byte(upload[1<<10:]), 5<<10) {
+		time.Sleep(20 * time.Millisecond)
+		if _, err = conn.Write(part); err != nil {
+			t.Fatalf("write the rest of the upload: %v", err)
+		}
 	}
 	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
 	if err != nil {

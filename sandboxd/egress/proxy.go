@@ -437,7 +437,8 @@ func (p *Proxy) relay(w http.ResponseWriter, r *http.Request, ev Event, rule Rul
 	var failed bool
 	defer func() { p.finish(t, !failed || t.sent.Load() > 0) }()
 
-	_ = http.NewResponseController(w).EnableFullDuplex()
+	rc := http.NewResponseController(w)
+	_ = rc.EnableFullDuplex()
 	resp, err := p.transport(route, mitm).RoundTrip(out)
 	var conn net.Conn
 	if got != nil {
@@ -472,10 +473,15 @@ func (p *Proxy) relay(w http.ResponseWriter, r *http.Request, ev Event, rule Rul
 		_, copyErr = io.Copy(w, src)
 	}
 	if copyErr != nil {
-		if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+		if conn, _, err := rc.Hijack(); err == nil {
 			_ = conn.Close()
 		}
+		return
 	}
+	if out.ContentLength < 0 || t.sent.Load() < out.ContentLength {
+		_ = rc.Flush()
+	}
+	_ = r.Body.Close()
 }
 
 func (p *Proxy) transport(route string, mitm bool) *http.Transport {

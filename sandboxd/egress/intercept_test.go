@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -649,8 +650,11 @@ func TestARelayedReplyStaysWholeWhenTheUpstreamAnswersBeforeTheUploadEnds(t *tes
 		t.Fatalf("write the request head: %v", err)
 	}
 	<-answered
-	if _, err := io.WriteString(tc, upload[1<<10:]); err != nil {
-		t.Fatalf("write the rest of the upload: %v", err)
+	for part := range slices.Chunk([]byte(upload[1<<10:]), 5<<10) {
+		time.Sleep(20 * time.Millisecond)
+		if _, err := tc.Write(part); err != nil {
+			t.Fatalf("write the rest of the upload: %v", err)
+		}
 	}
 	resp, err := http.ReadResponse(bufio.NewReader(tc), nil)
 	if err != nil {
@@ -659,6 +663,70 @@ func TestARelayedReplyStaysWholeWhenTheUpstreamAnswersBeforeTheUploadEnds(t *tes
 	defer func() { _ = resp.Body.Close() }()
 	if body, err := io.ReadAll(resp.Body); err != nil || len(body) != len(reply) {
 		t.Errorf("guest read %d of %d reply bytes, err %v; want the whole reply", len(body), len(reply), err)
+	}
+}
+
+func TestAGuestConnectionServesTheNextRequestAfterAnUploadTheUpstreamAnsweredEarly(t *testing.T) {
+	for _, tt := range []struct {
+		name, origin string
+		intercept    bool
+	}{
+		{"forward", "http://example.com", false},
+		{"intercepted", "", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			answered := make(chan struct{}, 1)
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					_, _ = io.WriteString(w, "two")
+					return
+				}
+				rc := http.NewResponseController(w)
+				_ = rc.EnableFullDuplex()
+				w.Header().Set("Content-Length", "3")
+				_, _ = io.WriteString(w, "one")
+				_ = rc.Flush()
+				answered <- struct{}{}
+				_, _ = io.Copy(io.Discard, r.Body)
+			})
+			var conn net.Conn
+			if tt.intercept {
+				upstream := httptest.NewTLSServer(handler)
+				t.Cleanup(upstream.Close)
+				ca := testCA(t)
+				p := New(Policy{Allow: []Rule{{Host: "example.com", Intercept: InterceptAlways}}}, nil, ca, fixedDial(upstream.Listener.Addr().String()), nil, nil)
+				conn = connectTLS(t, serveTrusting(t, p, upstream).Listener.Addr().String(), "example.com:443", "example.com", rootsFor(t, ca))
+			} else {
+				upstream := httptest.NewServer(handler)
+				t.Cleanup(upstream.Close)
+				p := New(Policy{Allow: []Rule{{Host: "example.com"}}}, nil, nil, fixedDial(upstream.Listener.Addr().String()), nil, nil)
+				var err error
+				if conn, err = net.Dial("tcp", serveFront(t, p).Listener.Addr().String()); err != nil {
+					t.Fatalf("dial proxy: %v", err)
+				}
+			}
+			defer func() { _ = conn.Close() }()
+			_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+			br := bufio.NewReader(conn)
+
+			upload := strings.Repeat("u", 16<<10)
+			if _, err := fmt.Fprintf(conn, "POST %s/up HTTP/1.1\r\nHost: example.com\r\nContent-Length: %d\r\n\r\n%s", tt.origin, len(upload), upload[:1<<10]); err != nil {
+				t.Fatalf("write the request head: %v", err)
+			}
+			<-answered
+			if r := readReply(t, br, nil); r.status != http.StatusOK || r.body != "one" || r.err != nil {
+				t.Fatalf("first reply %d %q, read error %v; want 200 one before the upload ends", r.status, r.body, r.err)
+			}
+			if _, err := io.WriteString(conn, upload[1<<10:]); err != nil {
+				t.Fatalf("write the rest of the upload: %v", err)
+			}
+			if _, err := fmt.Fprintf(conn, "GET %s/two HTTP/1.1\r\nHost: example.com\r\n\r\n", tt.origin); err != nil {
+				t.Fatalf("write the next request: %v", err)
+			}
+			if r := readReply(t, br, nil); r.status != http.StatusOK || r.body != "two" || r.err != nil {
+				t.Errorf("next request on the connection got %d %q, read error %v; want 200 two", r.status, r.body, r.err)
+			}
+		})
 	}
 }
 
@@ -869,7 +937,12 @@ func send(t *testing.T, tc *tls.Conn, req *http.Request) echoReply {
 	if err := req.Write(tc); err != nil {
 		t.Fatalf("write request: %v", err)
 	}
-	resp, err := http.ReadResponse(bufio.NewReader(tc), req)
+	return readReply(t, bufio.NewReader(tc), req)
+}
+
+func readReply(t *testing.T, br *bufio.Reader, req *http.Request) echoReply {
+	t.Helper()
+	resp, err := http.ReadResponse(br, req)
 	if err != nil {
 		t.Fatalf("read response: %v", err)
 	}
