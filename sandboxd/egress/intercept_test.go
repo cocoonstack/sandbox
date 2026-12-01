@@ -14,7 +14,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -624,6 +629,189 @@ func TestAnUpstreamDyingMidBodyTruncatesTheInterceptedResponse(t *testing.T) {
 	}
 }
 
+func TestARelayedReplyStaysWholeWhenTheUpstreamAnswersBeforeTheUploadEnds(t *testing.T) {
+	reply := strings.Repeat("r", 256<<10)
+	answered := make(chan struct{})
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		rc := http.NewResponseController(w)
+		_ = rc.EnableFullDuplex()
+		w.Header().Set("Content-Length", strconv.Itoa(len(reply)))
+		w.WriteHeader(http.StatusOK)
+		_ = rc.Flush()
+		close(answered)
+		_, _ = io.WriteString(w, reply)
+	}))
+	defer upstream.Close()
+	ca := testCA(t)
+	p := New(Policy{Allow: []Rule{{Host: "example.com", Intercept: InterceptAlways}}}, nil, ca, fixedDial(upstream.Listener.Addr().String()), nil, nil)
+	tc := connectTLS(t, serveTrusting(t, p, upstream).Listener.Addr().String(), "example.com:443", "example.com", rootsFor(t, ca))
+	defer func() { _ = tc.Close() }()
+	_ = tc.SetDeadline(time.Now().Add(10 * time.Second))
+
+	upload := strings.Repeat("u", 16<<10)
+	if _, err := fmt.Fprintf(tc, "POST /up HTTP/1.1\r\nHost: example.com\r\nContent-Length: %d\r\n\r\n%s", len(upload), upload[:1<<10]); err != nil {
+		t.Fatalf("write the request head: %v", err)
+	}
+	<-answered
+	for part := range slices.Chunk([]byte(upload[1<<10:]), 5<<10) {
+		time.Sleep(20 * time.Millisecond)
+		if _, err := tc.Write(part); err != nil {
+			t.Fatalf("write the rest of the upload: %v", err)
+		}
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(tc), nil)
+	if err != nil {
+		t.Fatalf("read response: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if body, err := io.ReadAll(resp.Body); err != nil || len(body) != len(reply) {
+		t.Errorf("guest read %d of %d reply bytes, err %v; want the whole reply", len(body), len(reply), err)
+	}
+}
+
+func TestAGuestThatStopsItsUploadAtAnEarlyAnswerGetsTheWholeReplyAndAClose(t *testing.T) {
+	scrub := credSecrets{creds: map[string][]Credential{"example.com": {{Name: "K", Query: "api_key", Value: "real", Placeholder: "@K@"}}}}
+	reply := strings.Repeat("n", 8<<10)
+	for _, tt := range []struct {
+		name, target string
+		declared     bool
+		secrets      Secrets
+		guestLength  int64
+	}{
+		{"a chunked reply", "/up", false, nil, -1},
+		{"a scrubbed reply", "/up?api_key=%40K%40", true, scrub, -1},
+		{"a length-delimited reply", "/up", true, nil, int64(len(reply))},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				rc := http.NewResponseController(w)
+				_ = rc.EnableFullDuplex()
+				if tt.declared {
+					w.Header().Set("Content-Length", strconv.Itoa(len(reply)))
+				}
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, reply)
+				_ = rc.Flush()
+			}))
+			t.Cleanup(upstream.Close)
+			ca := testCA(t)
+			p := New(Policy{Allow: []Rule{{Host: "example.com", Intercept: InterceptAlways}}}, tt.secrets, ca, fixedDial(upstream.Listener.Addr().String()), nil, nil)
+			tc := connectTLS(t, serveTrusting(t, p, upstream).Listener.Addr().String(), "example.com:443", "example.com", rootsFor(t, ca))
+			defer func() { _ = tc.Close() }()
+			_ = tc.SetDeadline(time.Now().Add(3 * time.Second))
+
+			upload := strings.Repeat("u", 64<<10)
+			if _, err := fmt.Fprintf(tc, "POST %s HTTP/1.1\r\nHost: example.com\r\nContent-Length: %d\r\n\r\n%s", tt.target, len(upload), upload[:1<<10]); err != nil {
+				t.Fatalf("write the request head: %v", err)
+			}
+			sent := 1 << 10
+			var stop atomic.Bool
+			var wg sync.WaitGroup
+			wg.Go(func() {
+				for ; sent < len(upload) && !stop.Load(); sent += 1 << 10 {
+					time.Sleep(5 * time.Millisecond)
+					if _, err := io.WriteString(tc, upload[sent:sent+1<<10]); err != nil {
+						return
+					}
+				}
+			})
+			br := bufio.NewReader(tc)
+			resp, err := http.ReadResponse(br, nil)
+			stop.Store(true)
+			wg.Wait()
+			if err != nil {
+				t.Fatalf("read response: %v", err)
+			}
+			defer func() { _ = resp.Body.Close() }()
+			if resp.ContentLength != tt.guestLength {
+				t.Errorf("reply length %d, want %d", resp.ContentLength, tt.guestLength)
+			}
+			if body, err := io.ReadAll(resp.Body); err != nil || string(body) != reply || !resp.Close {
+				t.Errorf("a guest that stopped sending read %d of %d reply bytes, err %v, Connection: close %t; want the whole reply and a close", len(body), len(reply), err, resp.Close)
+			}
+			if _, err := io.WriteString(tc, upload[sent:]); err != nil {
+				t.Fatalf("write the rest of the upload: %v", err)
+			}
+			if _, err := br.ReadByte(); !errors.Is(err, io.EOF) && !errors.Is(err, syscall.ECONNRESET) {
+				t.Errorf("after the reply and the rest of the upload the connection gave %v, want it closed", err)
+			}
+		})
+	}
+}
+
+func TestAGuestConnectionServesTheNextRequestAfterAFullySentUpload(t *testing.T) {
+	upload := strings.Repeat("u", 16<<10)
+	for _, tt := range []struct {
+		name, framing, body string
+	}{
+		{"a declared length", fmt.Sprintf("Content-Length: %d", len(upload)), upload},
+		{"a chunked upload", "Transfer-Encoding: chunked", fmt.Sprintf("%x\r\n%s\r\n0\r\n\r\n", len(upload), upload)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				_, _ = fmt.Fprintf(w, "%s %d", r.Method, len(body))
+			}))
+			t.Cleanup(upstream.Close)
+			p := New(Policy{Allow: []Rule{{Host: "example.com"}}}, nil, nil, fixedDial(upstream.Listener.Addr().String()), nil, nil)
+			conn, err := net.Dial("tcp", serveFront(t, p).Listener.Addr().String())
+			if err != nil {
+				t.Fatalf("dial proxy: %v", err)
+			}
+			defer func() { _ = conn.Close() }()
+			_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+			br := bufio.NewReader(conn)
+
+			if _, err = fmt.Fprintf(conn, "POST http://example.com/up HTTP/1.1\r\nHost: example.com\r\n%s\r\n\r\n%s", tt.framing, tt.body); err != nil {
+				t.Fatalf("write the upload: %v", err)
+			}
+			if r := readReply(t, br, nil); r.body != fmt.Sprintf("POST %d", len(upload)) || r.err != nil || r.close {
+				t.Fatalf("upload reply %q, read error %v, Connection: close %t; want the whole upload seen and the connection kept", r.body, r.err, r.close)
+			}
+			if _, err = io.WriteString(conn, "GET http://example.com/next HTTP/1.1\r\nHost: example.com\r\n\r\n"); err != nil {
+				t.Fatalf("write the next request: %v", err)
+			}
+			if r := readReply(t, br, nil); r.status != http.StatusOK || r.body != "GET 0" || r.err != nil {
+				t.Errorf("next request on the connection got %d %q, read error %v; want 200 GET 0", r.status, r.body, r.err)
+			}
+		})
+	}
+}
+
+func TestA502BeforeTheUploadEndsAnnouncesTheClose(t *testing.T) {
+	for _, tt := range []struct {
+		name, target string
+		intercept    bool
+	}{
+		{"forward", "http://example.com/up", false},
+		{"intercepted", "/up", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var conn net.Conn
+			if tt.intercept {
+				ca := testCA(t)
+				p := New(Policy{Allow: []Rule{{Host: "example.com", Intercept: InterceptAlways}}}, nil, ca, fixedDial("127.0.0.1:1"), nil, nil)
+				conn = connectTLS(t, serveFront(t, p).Listener.Addr().String(), "example.com:443", "example.com", rootsFor(t, ca))
+			} else {
+				p := New(Policy{Allow: []Rule{{Host: "example.com"}}}, nil, nil, fixedDial("127.0.0.1:1"), nil, nil)
+				var err error
+				if conn, err = net.Dial("tcp", serveFront(t, p).Listener.Addr().String()); err != nil {
+					t.Fatalf("dial proxy: %v", err)
+				}
+			}
+			defer func() { _ = conn.Close() }()
+			_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+
+			if _, err := fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: example.com\r\nContent-Length: %d\r\n\r\n%s", tt.target, 512<<10, strings.Repeat("u", 1<<10)); err != nil {
+				t.Fatalf("write the request head: %v", err)
+			}
+			if r := readReply(t, bufio.NewReader(conn), nil); r.status != http.StatusBadGateway || !r.close {
+				t.Errorf("reply %d, Connection: close %t; want a 502 that announces the close", r.status, r.close)
+			}
+		})
+	}
+}
+
 func TestInterceptRefusesAnInnerHeaderPastTheCap(t *testing.T) {
 	p, guestRoots, upstream := interceptProxy(t, Rule{Host: "example.com", Intercept: InterceptAlways}, nil)
 	tc := connectTLS(t, serveTrusting(t, p, upstream).Listener.Addr().String(), "example.com:443", "example.com", guestRoots)
@@ -660,6 +848,8 @@ type echoReply struct {
 	status int
 	header http.Header
 	body   string
+	err    error
+	close  bool
 }
 
 // seen's hex report survives the scrub; the query reflected after it does not.
@@ -667,8 +857,8 @@ func (r echoReply) seen(t *testing.T) (echoed, string) {
 	t.Helper()
 	report, reflected, _ := strings.Cut(r.body, "\n")
 	var e echoed
-	if raw, err := hex.DecodeString(report); err != nil || json.Unmarshal(raw, &e) != nil {
-		t.Fatalf("echo report %q", r.body)
+	if raw, err := hex.DecodeString(report); r.err != nil || err != nil || json.Unmarshal(raw, &e) != nil {
+		t.Fatalf("echo report %q, read error %v", r.body, r.err)
 	}
 	return e, reflected
 }
@@ -830,13 +1020,18 @@ func send(t *testing.T, tc *tls.Conn, req *http.Request) echoReply {
 	if err := req.Write(tc); err != nil {
 		t.Fatalf("write request: %v", err)
 	}
-	resp, err := http.ReadResponse(bufio.NewReader(tc), req)
+	return readReply(t, bufio.NewReader(tc), req)
+}
+
+func readReply(t *testing.T, br *bufio.Reader, req *http.Request) echoReply {
+	t.Helper()
+	resp, err := http.ReadResponse(br, req)
 	if err != nil {
 		t.Fatalf("read response: %v", err)
 	}
-	body, _ := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
-	return echoReply{status: resp.StatusCode, header: resp.Header, body: string(body)}
+	return echoReply{status: resp.StatusCode, header: resp.Header, body: string(body), err: err, close: resp.Close}
 }
 
 func chunked(chunks ...string) io.Reader {

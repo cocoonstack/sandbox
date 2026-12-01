@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -245,6 +246,12 @@ func (t *transfer) take() (ev Event, sent, received int64) {
 	return t.ev, sent, received
 }
 
+func (t *transfer) closeIfUploading(h http.Header) {
+	if t.body.r != nil && !t.body.eof.Load() {
+		h.Set("Connection", "close")
+	}
+}
+
 // meter counts what it reads into n and, while its direction is limited, reads one slice at a time and waits for its tokens.
 type meter struct {
 	r  io.Reader
@@ -267,6 +274,15 @@ func (m *meter) Read(b []byte) (int, error) {
 type meteredBody struct {
 	meter
 	io.Closer
+	eof atomic.Bool
+}
+
+func (b *meteredBody) Read(p []byte) (int, error) {
+	n, err := b.meter.Read(p)
+	if errors.Is(err, io.EOF) {
+		b.eof.Store(true)
+	}
+	return n, err
 }
 
 func newBucket(perSecond int64) *rate.Limiter {

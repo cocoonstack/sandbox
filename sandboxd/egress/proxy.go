@@ -432,11 +432,13 @@ func (p *Proxy) relay(w http.ResponseWriter, r *http.Request, ev Event, rule Rul
 	t = p.begin(ev)
 	if out.Body != nil && out.Body != http.NoBody {
 		t.body = meteredBody{r: out.Body, p: p, n: &t.sent, Closer: out.Body}
+		t.body.eof.Store(out.Body != r.Body)
 		out.Body = &t.body
 	}
 	var failed bool
 	defer func() { p.finish(t, !failed || t.sent.Load() > 0) }()
 
+	_ = http.NewResponseController(w).EnableFullDuplex()
 	resp, err := p.transport(route, mitm).RoundTrip(out)
 	var conn net.Conn
 	if got != nil {
@@ -447,6 +449,7 @@ func (p *Proxy) relay(w http.ResponseWriter, r *http.Request, ev Event, rule Rul
 	p.settle(t, ev)
 	if err != nil {
 		failed = true
+		t.closeIfUploading(w.Header())
 		upstreamFailed(w, err)
 		return
 	}
@@ -461,6 +464,7 @@ func (p *Proxy) relay(w http.ResponseWriter, r *http.Request, ev Event, rule Rul
 		defer copyBufs.Put(buf)
 		src = newScrubReader(resp.Body, sc, *buf)
 	}
+	t.closeIfUploading(w.Header())
 	t.resp = meter{r: src, p: p, rx: true, n: &t.received}
 	src = &t.resp
 	w.WriteHeader(resp.StatusCode)
