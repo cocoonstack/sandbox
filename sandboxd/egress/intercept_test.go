@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -624,6 +625,43 @@ func TestAnUpstreamDyingMidBodyTruncatesTheInterceptedResponse(t *testing.T) {
 	}
 }
 
+func TestARelayedReplyStaysWholeWhenTheUpstreamAnswersBeforeTheUploadEnds(t *testing.T) {
+	reply := strings.Repeat("r", 256<<10)
+	answered := make(chan struct{})
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		rc := http.NewResponseController(w)
+		_ = rc.EnableFullDuplex()
+		w.Header().Set("Content-Length", strconv.Itoa(len(reply)))
+		w.WriteHeader(http.StatusOK)
+		_ = rc.Flush()
+		close(answered)
+		_, _ = io.WriteString(w, reply)
+	}))
+	defer upstream.Close()
+	ca := testCA(t)
+	p := New(Policy{Allow: []Rule{{Host: "example.com", Intercept: InterceptAlways}}}, nil, ca, fixedDial(upstream.Listener.Addr().String()), nil, nil)
+	tc := connectTLS(t, serveTrusting(t, p, upstream).Listener.Addr().String(), "example.com:443", "example.com", rootsFor(t, ca))
+	defer func() { _ = tc.Close() }()
+	_ = tc.SetDeadline(time.Now().Add(10 * time.Second))
+
+	upload := strings.Repeat("u", 16<<10)
+	if _, err := fmt.Fprintf(tc, "POST /up HTTP/1.1\r\nHost: example.com\r\nContent-Length: %d\r\n\r\n%s", len(upload), upload[:1<<10]); err != nil {
+		t.Fatalf("write the request head: %v", err)
+	}
+	<-answered
+	if _, err := io.WriteString(tc, upload[1<<10:]); err != nil {
+		t.Fatalf("write the rest of the upload: %v", err)
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(tc), nil)
+	if err != nil {
+		t.Fatalf("read response: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if body, err := io.ReadAll(resp.Body); err != nil || len(body) != len(reply) {
+		t.Errorf("guest read %d of %d reply bytes, err %v; want the whole reply", len(body), len(reply), err)
+	}
+}
+
 func TestInterceptRefusesAnInnerHeaderPastTheCap(t *testing.T) {
 	p, guestRoots, upstream := interceptProxy(t, Rule{Host: "example.com", Intercept: InterceptAlways}, nil)
 	tc := connectTLS(t, serveTrusting(t, p, upstream).Listener.Addr().String(), "example.com:443", "example.com", guestRoots)
@@ -660,6 +698,7 @@ type echoReply struct {
 	status int
 	header http.Header
 	body   string
+	err    error
 }
 
 // seen's hex report survives the scrub; the query reflected after it does not.
@@ -667,8 +706,8 @@ func (r echoReply) seen(t *testing.T) (echoed, string) {
 	t.Helper()
 	report, reflected, _ := strings.Cut(r.body, "\n")
 	var e echoed
-	if raw, err := hex.DecodeString(report); err != nil || json.Unmarshal(raw, &e) != nil {
-		t.Fatalf("echo report %q", r.body)
+	if raw, err := hex.DecodeString(report); r.err != nil || err != nil || json.Unmarshal(raw, &e) != nil {
+		t.Fatalf("echo report %q, read error %v", r.body, r.err)
 	}
 	return e, reflected
 }
@@ -834,9 +873,9 @@ func send(t *testing.T, tc *tls.Conn, req *http.Request) echoReply {
 	if err != nil {
 		t.Fatalf("read response: %v", err)
 	}
-	body, _ := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
-	return echoReply{status: resp.StatusCode, header: resp.Header, body: string(body)}
+	return echoReply{status: resp.StatusCode, header: resp.Header, body: string(body), err: err}
 }
 
 func chunked(chunks ...string) io.Reader {

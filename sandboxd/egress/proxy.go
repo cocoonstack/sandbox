@@ -437,6 +437,7 @@ func (p *Proxy) relay(w http.ResponseWriter, r *http.Request, ev Event, rule Rul
 	var failed bool
 	defer func() { p.finish(t, !failed || t.sent.Load() > 0) }()
 
+	_ = http.NewResponseController(w).EnableFullDuplex()
 	resp, err := p.transport(route, mitm).RoundTrip(out)
 	var conn net.Conn
 	if got != nil {

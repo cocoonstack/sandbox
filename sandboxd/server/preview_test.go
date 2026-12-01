@@ -1,12 +1,14 @@
 package server
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -116,6 +118,50 @@ func TestPreviewAnswersTheStatusOfAFailedDial(t *testing.T) {
 				t.Error("no Retry-After on a 503, want a retry hint")
 			}
 		})
+	}
+}
+
+func TestPreviewRelaysAWholeReplyWhenTheGuestAnswersBeforeTheUploadEnds(t *testing.T) {
+	reply := strings.Repeat("r", 256<<10)
+	answered := make(chan struct{})
+	guest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rc := http.NewResponseController(w)
+		_ = rc.EnableFullDuplex()
+		w.Header().Set("Content-Length", strconv.Itoa(len(reply)))
+		w.WriteHeader(http.StatusOK)
+		_ = rc.Flush()
+		close(answered)
+		_, _ = io.WriteString(w, reply)
+		_, _ = io.Copy(io.Discard, r.Body)
+	}))
+	t.Cleanup(guest.Close)
+	ps := NewPreviewServer("secret", "node:9000", "node:7777", &fakePreviewMgr{
+		dial: func(string, uint16) (net.Conn, error) { return net.Dial("tcp", guest.Listener.Addr().String()) },
+	})
+	ts := httptest.NewServer(ps.Handler())
+	t.Cleanup(ts.Close)
+	conn, err := net.Dial("tcp", ts.Listener.Addr().String())
+	if err != nil {
+		t.Fatalf("dial preview: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+
+	upload := strings.Repeat("u", 16<<10)
+	if _, err = fmt.Fprintf(conn, "POST /p/%s/up HTTP/1.1\r\nHost: preview\r\nContent-Length: %d\r\n\r\n%s", mintToken(ps, "sb_1", 8080, time.Hour), len(upload), upload[:1<<10]); err != nil {
+		t.Fatalf("write the request head: %v", err)
+	}
+	<-answered
+	if _, err = io.WriteString(conn, upload[1<<10:]); err != nil {
+		t.Fatalf("write the rest of the upload: %v", err)
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatalf("read response: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if body, err := io.ReadAll(resp.Body); err != nil || len(body) != len(reply) {
+		t.Errorf("browser read %d of %d reply bytes, err %v; want the whole reply", len(body), len(reply), err)
 	}
 }
 

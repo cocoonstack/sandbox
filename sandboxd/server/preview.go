@@ -92,6 +92,7 @@ func (p *PreviewServer) serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid or expired preview token", http.StatusForbidden)
 		return
 	}
+	_ = http.NewResponseController(w).EnableFullDuplex()
 	// The token names the owner by its advertise address at mint time; holding the claim is what counts
 	if claims.Owner != p.owner {
 		if _, held := p.mgr.Sandbox(claims.ID); !held {
