@@ -908,8 +908,7 @@ run out (see [evacuating a node](cluster.md#evacuating-a-node)). It needs
 background, with bounded concurrency, each claim is hibernated if it runs,
 archived to the checkpoint store if it is not archived, its registry row is
 released, and a peer is asked to adopt it through `GET /v1/sandboxes/{id}/owner`,
-so that peer lists it, and root's `GET /v1/sandboxes/{id}` there returns its token once that
-node has seen it. A claim the root adopted, whose token this node has not seen, is offered with
+so that peer lists it, and root's `GET /v1/sandboxes/{id}` there returns a token for it. A claim the root adopted, whose token this node has not seen, is offered with
 the root token; a peer that does not accept the root on `/owner` refuses it, and the claim stays
 here. Open streams to a
 claim end when it hibernates. Until a peer holds it, a call that would wake the
@@ -1168,7 +1167,10 @@ loop can read a single sandbox without scanning the whole node listing. When
 the caller presents the configured `api_token` or `operator_token` the row also carries `token`,
 the sandbox's own bearer token, so a control plane can hand a returning client
 its data-plane credential without keeping a copy; a node without an
-`api_token` never grants per-sandbox authority and answers without it. The
+`api_token` never grants per-sandbox authority and answers without it. A claim
+the root adopted from the archive came without its token, so the node minted one
+and serves that; the claim answers both until a call presents its own token,
+which then replaces the minted one. The
 row also carries the [advanced network mode](advanced-network.md#host-side)
 state, each field omitted when unset: `tun_addr` (the claim's overlay address),
 `tun_off` (true when the claim is disabled) and `tun_profile` (the exit label;
