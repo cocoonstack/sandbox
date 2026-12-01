@@ -20,6 +20,14 @@ bound to that sandbox's identity by the socket path — no in-band token. The
 proxy evaluates the policy, injects the matched rule's secret host-side, dials
 the origin, and relays the response. An origin that dies mid-response has the
 guest's connection cut, so the client sees a truncated body, never a clean end.
+On a plain HTTP request or an intercepted HTTPS request, a reply sent before
+the proxy has read the guest's request body to its end, an origin's early
+answer or the proxy's own `502` or `429`, carries `Connection: close`. The
+guest gets the whole reply, and the proxy then closes that connection instead
+of reusing it. A guest that still sends its body after that reply may see the
+write fail with a broken pipe or a reset; the reply it already has is whole. A
+request with no body, or one whose body the proxy read to its end before the
+reply, keeps its connection.
 
 The base image sets `http_proxy`/`https_proxy`/`no_proxy` on silkd's unit, and
 silkd forwards exactly those variables into every exec — whenever nothing

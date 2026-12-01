@@ -285,7 +285,9 @@ it while it sleeps write it, so the claim path is unchanged.
   registry write whose reply was lost: a tombstone its archived claim still
   names is re-armed, a live row next to a claim that names another checkpoint
   is an archive that never committed and goes with its export, and a
-  tombstone no claim holds is purged checkpoint first. An archive kept forever (no
+  tombstone no claim holds is purged checkpoint first. A claim that a wake,
+  hibernate or other transition holds at that moment is left to the next
+  hourly pass. An archive kept forever (no
   `archive_delete_after_seconds`) stays until a client adopts and releases it.
   A checkpoint the claims journal may still name is never deleted: after a
   failed journal write its delete waits for the next write that lands, and a
@@ -652,9 +654,12 @@ checkpoint store and keeps each claim's registry row on the latest snapshot:
   gets an `error` frame instead), and `/owner` answers 404 so
   a `Lookup` moves on to the other nodes. Its proxy, SOCKS5 and intercept doors deny those claims, its DNS door
   answers their queries `REFUSED`, the trip ends their open tunnels, and a new claim of a replicating pool meets an
-  [admission refusal](sandboxd-api.md#admission-refusals), which redirects it to a peer. A claim is replicated when its policy
-  pool has `replicate_seconds`, from the moment it is claimed, adopted or
-  loaded, whether or not a round has run, so the fence covers it before its
+  [admission refusal](sandboxd-api.md#admission-refusals), which redirects it to a peer. A resize answers
+  `503 lease lost; retry` for a replicated claim, and for a claim whose policy
+  pool after the resize replicates: the pool its promoted template came from
+  when it has one, else the target pool. A claim is replicated when its policy
+  pool has `replicate_seconds`, from the moment it is claimed, adopted,
+  loaded or resized into that pool, whether or not a round has run, so the fence covers it before its
   first replica; the setting is restart-only so that decision cannot go stale.
   The guest has no NIC on the `none` lane, so it is unreachable except through
   the node, and the node destroys nothing. Claims of pools that do not
