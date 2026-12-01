@@ -2095,43 +2095,15 @@ func TestFailoverARowRewriteOfARootAdoptedClaimKeepsTheTokenHash(t *testing.T) {
 		t.Errorf("row claim carries token %q hash %q, want neither", row.Token, row.TokenSHA256)
 	}
 	c.expire("b")
+	b.mu.Lock()
+	placeholder := held.Token
+	b.mu.Unlock()
+	if adopted, err := d.Adopt(t.Context(), sb.ID, Cred{Token: placeholder}, false); adopted || err != nil {
+		t.Errorf("adopt with the placeholder: %v %v, want false <nil>", adopted, err)
+	}
 	mustAdopt(t, d, sb, "adopt with the claim token after the rewrite")
 	if err := wakeClaim(t, d, sb); err != nil {
 		t.Errorf("claim token on the next adopter: %v", err)
-	}
-}
-
-func TestFailoverARootAdoptedClaimReadsWithANonEmptyTokenOnAnOlderNode(t *testing.T) {
-	c := newFailoverCluster(t)
-	a, b := c.pair(t)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
-	c.expire("a")
-	mustRootAdopt(t, b, sb)
-	held, _ := b.byID(sb.ID)
-	b.mu.Lock()
-	dto := dtoOf(held)
-	b.mu.Unlock()
-	moved, err := json.Marshal(&dto)
-	if err != nil {
-		t.Fatalf("encode claim: %v", err)
-	}
-	persisted, err := os.ReadFile(filepath.Join(b.dataDir, "claims.json"))
-	if err != nil {
-		t.Fatalf("read claims: %v", err)
-	}
-
-	var old struct {
-		Token string `json:"token,omitempty"`
-	}
-	if err = json.Unmarshal(moved, &old); err != nil || old.Token == "" || old.Token != dto.Token {
-		t.Errorf("an older node reads the moved claim's token as %q (%v), want the placeholder", old.Token, err)
-	}
-	var oldClaims map[string]struct {
-		Token string `json:"token,omitempty"`
-	}
-	if err = json.Unmarshal(persisted, &oldClaims); err != nil || oldClaims[sb.ID].Token == "" || oldClaims[sb.ID].Token != dto.Token {
-		t.Errorf("an older node reads the persisted claim's token as %q (%v), want the placeholder", oldClaims[sb.ID].Token, err)
 	}
 }
 

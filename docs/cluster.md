@@ -322,7 +322,11 @@ release and adoption an evacuation uses:
   `disk_reserve`, under `memory_limit` and under `max_running`.
 - When a peer adopts, the owner forgets the claim and the wake answers 404, as
   after an evacuation. The client's `Lookup` finds the peer, which wakes the
-  claim there. The hand-off counts in `sandboxd_wake_handoffs_total`. A preview
+  claim there. A claim the root adopted whose own token has not arrived is
+  handed off as the root, so the peer mints a new token for it: a caller that
+  holds the old minted token finds no node until it reads the token again with
+  root's `GET /v1/sandboxes/{id}` on the peer. The hand-off counts in
+  `sandboxd_wake_handoffs_total`. A preview
   URL minted before the hand-off stops working until it is minted again, as
   after an evacuation.
 - When no peer adopts (no peer, or every peer full, draining or fenced), the owner takes
@@ -373,7 +377,8 @@ released, so the node asks a peer to adopt it and never takes it back; a row ano
 the claim moved already, and the node drops it; a row this node still owns at
 another epoch keeps the claim, which is skipped. A crash between the release and a peer's answer leaves a row no node
 lists: a restart drops the claim, and the next `Lookup` with its token adopts it,
-as does root's `GET /v1/sandboxes/{id}/owner` on a node, which then serves a token for it on root's `GET /v1/sandboxes/{id}`. A
+as does root's `GET /v1/sandboxes/{id}/owner` on a node, which then serves a
+token for it on root's `GET /v1/sandboxes/{id}`. A
 released row past its retention deadline is purged by any
 node's hourly sweep, like the row of a departed owner.
 
@@ -384,7 +389,10 @@ one with its reason. A client that holds a handle gets 404 from this node after
 the move, the same answer as for a released claim, or a connection error once
 the node is retired, and only a `Lookup` tells these apart: the SDKs run it on
 either answer and send the call again to the new owner when nothing of it
-reached the old one. A reader-served connection
+reached the old one. A claim the root adopted whose own token has not arrived
+moves as the root, as in a [wake hand-off](#waking-an-archived-claim-on-a-full-node),
+so a holder of its old minted token reads the token again with root's
+`GET /v1/sandboxes/{id}` on the new owner. A reader-served connection
 gets the retry as an error frame, not a 503, and a preview URL minted before
 the move stops working until it is minted again, except behind a shared
 `preview_advertise`, where it answers when it reaches the new owner. `DELETE /v1/drain` stops the evacuation: claims not yet started

@@ -908,9 +908,10 @@ run out (see [evacuating a node](cluster.md#evacuating-a-node)). It needs
 background, with bounded concurrency, each claim is hibernated if it runs,
 archived to the checkpoint store if it is not archived, its registry row is
 released, and a peer is asked to adopt it through `GET /v1/sandboxes/{id}/owner`,
-so that peer lists it, and root's `GET /v1/sandboxes/{id}` there returns a token for it. A claim the root adopted, whose token this node has not seen, is offered with
-the root token; a peer that does not accept the root on `/owner` refuses it, and the claim stays
-here. Open streams to a
+so that peer lists it, and root's `GET /v1/sandboxes/{id}` there returns a
+token for it. A claim the root adopted, whose token this node has not seen, is
+offered with the root token; a peer that does not accept the root on `/owner`
+refuses it, and the claim stays here. Open streams to a
 claim end when it hibernates. Until a peer holds it, a call that would wake the
 claim answers 503 `sandbox moving to another node; retry` with `Retry-After`;
 after that this node answers 404 and the client looks the claim up again. With
@@ -1172,8 +1173,9 @@ the root adopted from the archive came without its token, so the node minted one
 and serves that; the claim answers both until a call presents its own token,
 which then replaces the minted one. The minted token stays with the claim
 through a live move and a resize. It does not adopt the claim on another node,
-and each adoption by the root, an evacuation hand-off included, mints a new
-one, so read the token again after such an adoption. The
+and each adoption by the root, a hand-off included, mints a new one. A call
+with a minted token that was replaced, by the claim's own token or by a later
+adoption, answers 404 like a call on a released claim; read the token again. The
 row also carries the [advanced network mode](advanced-network.md#host-side)
 state, each field omitted when unset: `tun_addr` (the claim's overlay address),
 `tun_off` (true when the claim is disabled) and `tun_profile` (the exit label;
@@ -1750,7 +1752,8 @@ adopted keeps the row's token hash in place of its token: its own token still
 authorizes it on this node and any later adopter, an empty token never does,
 and the first call with its token remembers it (persisted at the next claims
 commit), after which root's or the operator's `GET /v1/sandboxes/{id}` returns
-it. The hash is never served.
+it; until then that read returns the token the node minted (see
+[`GET /v1/sandboxes/{id}`](#get-v1sandboxesid)). The hash is never served.
 
 ## GET /v1/info
 
