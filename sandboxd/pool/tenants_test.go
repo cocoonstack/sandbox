@@ -130,6 +130,7 @@ func TestRemovedTenantsClaimIsNeitherArchivedNorWokenNorForked(t *testing.T) {
 
 	backdate(m, idle, 5*time.Second)
 	m.archiveOnce(t.Context())
+	waitFor(t, func() bool { return !m.sweeps.archive.Load() })
 	m.mu.Lock()
 	_, marked := m.archiving[idle.ID]
 	ck := idle.ArchiveCk

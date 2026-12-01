@@ -55,25 +55,32 @@ func (m *Manager) archiveOnce(ctx context.Context) {
 	var victims []*types.Sandbox
 	m.mu.Lock()
 	for _, sb := range m.claimed {
-		if sb.HibernateSnap == "" || sb.ArchiveCk != "" || m.tenantGone(sb.Tenant) {
-			continue
+		if m.archiveDueLocked(sb, now) {
+			victims = append(victims, sb)
 		}
-		if _, busy := m.archiving[sb.ID]; busy {
-			continue // a reap-triggered archive is already exporting this one
-		}
-		after := m.archiveAfterFor(sb.Key)
-		if after <= 0 || now.Sub(sb.LastSeen()) < after || now.Before(sb.ArchiveRetryAt) {
-			continue
-		}
-		m.archiving[sb.ID] = struct{}{}
-		victims = append(victims, sb)
 	}
 	m.mu.Unlock()
 	logger := log.WithFunc("pool.archiveOnce")
 	m.sweepBounded(ctx, &m.sweeps.archive, len(victims), func(ctx context.Context, i int) {
 		sb := victims[i]
-		logSweepResult(ctx, logger, m.archive(ctx, sb), "archived "+sb.ID, "archive "+sb.ID)
+		m.mu.Lock()
+		due := m.holdsLocked(sb) && m.archiveDueLocked(sb, time.Now())
+		if due {
+			m.archiving[sb.ID] = struct{}{}
+		}
+		m.mu.Unlock()
+		if due {
+			logSweepResult(ctx, logger, m.archive(ctx, sb), "archived "+sb.ID, "archive "+sb.ID)
+		}
 	})
+}
+
+func (m *Manager) archiveDueLocked(sb *types.Sandbox, now time.Time) bool {
+	if _, busy := m.archiving[sb.ID]; busy || sb.HibernateSnap == "" || sb.ArchiveCk != "" || m.tenantGone(sb.Tenant) {
+		return false
+	}
+	after := m.archiveAfterFor(sb.Key)
+	return after > 0 && now.Sub(sb.LastSeen()) >= after && !now.Before(sb.ArchiveRetryAt)
 }
 
 func (m *Manager) archive(ctx context.Context, sb *types.Sandbox) (err error) {
