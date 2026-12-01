@@ -1170,7 +1170,10 @@ its data-plane credential without keeping a copy; a node without an
 `api_token` never grants per-sandbox authority and answers without it. A claim
 the root adopted from the archive came without its token, so the node minted one
 and serves that; the claim answers both until a call presents its own token,
-which then replaces the minted one. The
+which then replaces the minted one. The minted token stays with the claim
+through a live move and a resize. It does not adopt the claim on another node,
+and each adoption by the root, an evacuation hand-off included, mints a new
+one, so read the token again after such an adoption. The
 row also carries the [advanced network mode](advanced-network.md#host-side)
 state, each field omitted when unset: `tun_addr` (the claim's overlay address),
 `tun_off` (true when the claim is disabled) and `tun_profile` (the exit label;

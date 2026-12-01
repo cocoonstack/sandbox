@@ -2101,7 +2101,7 @@ func TestFailoverARowRewriteOfARootAdoptedClaimKeepsTheTokenHash(t *testing.T) {
 	}
 }
 
-func TestFailoverARootAdoptedClaimReadsAsAnUnknownTokenToAnOlderNode(t *testing.T) {
+func TestFailoverARootAdoptedClaimReadsWithANonEmptyTokenOnAnOlderNode(t *testing.T) {
 	c := newFailoverCluster(t)
 	a, b := c.pair(t)
 	sb := mustClaim(t, a, testKey)
@@ -2124,13 +2124,13 @@ func TestFailoverARootAdoptedClaimReadsAsAnUnknownTokenToAnOlderNode(t *testing.
 	var old struct {
 		Token string `json:"token,omitempty"`
 	}
-	if err = json.Unmarshal(moved, &old); err != nil || old.Token == "" || old.Token == sb.Token {
+	if err = json.Unmarshal(moved, &old); err != nil || old.Token == "" || old.Token != dto.Token {
 		t.Errorf("an older node reads the moved claim's token as %q (%v), want the placeholder", old.Token, err)
 	}
 	var oldClaims map[string]struct {
 		Token string `json:"token,omitempty"`
 	}
-	if err = json.Unmarshal(persisted, &oldClaims); err != nil || oldClaims[sb.ID].Token == "" || oldClaims[sb.ID].Token == sb.Token {
+	if err = json.Unmarshal(persisted, &oldClaims); err != nil || oldClaims[sb.ID].Token == "" || oldClaims[sb.ID].Token != dto.Token {
 		t.Errorf("an older node reads the persisted claim's token as %q (%v), want the placeholder", oldClaims[sb.ID].Token, err)
 	}
 }

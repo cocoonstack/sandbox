@@ -94,12 +94,11 @@ func (m *Manager) authed(id, token string) (*types.Sandbox, bool) {
 	case sb == nil || token == "":
 		return nil, false
 	case subtle.ConstantTimeCompare([]byte(sb.Token), []byte(token)) == 1:
-	// a root-adopted claim answers the placeholder root reads and, until it first arrives, its own token
-	case sb.TokenSHA256 != "" && tokenMatches(token, sb.TokenSHA256):
-		sb.Token, sb.TokenSHA256 = token, ""
-	default:
+		return sb, true
+	case sb.TokenSHA256 == "" || !tokenMatches(token, sb.TokenSHA256):
 		return nil, false
 	}
+	sb.Token, sb.TokenSHA256 = token, ""
 	return sb, true
 }
 
