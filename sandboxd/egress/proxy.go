@@ -449,6 +449,7 @@ func (p *Proxy) relay(w http.ResponseWriter, r *http.Request, ev Event, rule Rul
 	p.settle(t, ev)
 	if err != nil {
 		failed = true
+		t.closeIfUploading(w.Header())
 		upstreamFailed(w, err)
 		return
 	}
@@ -463,9 +464,7 @@ func (p *Proxy) relay(w http.ResponseWriter, r *http.Request, ev Event, rule Rul
 		defer copyBufs.Put(buf)
 		src = newScrubReader(resp.Body, sc, *buf)
 	}
-	if !t.uploaded(out.ContentLength) {
-		w.Header().Set("Connection", "close")
-	}
+	t.closeIfUploading(w.Header())
 	t.resp = meter{r: src, p: p, rx: true, n: &t.received}
 	src = &t.resp
 	w.WriteHeader(resp.StatusCode)

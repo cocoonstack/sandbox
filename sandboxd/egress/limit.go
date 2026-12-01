@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -245,8 +246,10 @@ func (t *transfer) take() (ev Event, sent, received int64) {
 	return t.ev, sent, received
 }
 
-func (t *transfer) uploaded(length int64) bool {
-	return t.body.r == nil || t.body.eof.Load() || length >= 0 && t.sent.Load() >= length
+func (t *transfer) closeIfUploading(h http.Header) {
+	if t.body.r != nil && !t.body.eof.Load() {
+		h.Set("Connection", "close")
+	}
 }
 
 // meter counts what it reads into n and, while its direction is limited, reads one slice at a time and waits for its tokens.

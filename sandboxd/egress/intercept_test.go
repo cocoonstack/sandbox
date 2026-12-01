@@ -778,6 +778,40 @@ func TestAGuestConnectionServesTheNextRequestAfterAFullySentUpload(t *testing.T)
 	}
 }
 
+func TestA502BeforeTheUploadEndsAnnouncesTheClose(t *testing.T) {
+	for _, tt := range []struct {
+		name, target string
+		intercept    bool
+	}{
+		{"forward", "http://example.com/up", false},
+		{"intercepted", "/up", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var conn net.Conn
+			if tt.intercept {
+				ca := testCA(t)
+				p := New(Policy{Allow: []Rule{{Host: "example.com", Intercept: InterceptAlways}}}, nil, ca, fixedDial("127.0.0.1:1"), nil, nil)
+				conn = connectTLS(t, serveFront(t, p).Listener.Addr().String(), "example.com:443", "example.com", rootsFor(t, ca))
+			} else {
+				p := New(Policy{Allow: []Rule{{Host: "example.com"}}}, nil, nil, fixedDial("127.0.0.1:1"), nil, nil)
+				var err error
+				if conn, err = net.Dial("tcp", serveFront(t, p).Listener.Addr().String()); err != nil {
+					t.Fatalf("dial proxy: %v", err)
+				}
+			}
+			defer func() { _ = conn.Close() }()
+			_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+
+			if _, err := fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: example.com\r\nContent-Length: %d\r\n\r\n%s", tt.target, 512<<10, strings.Repeat("u", 1<<10)); err != nil {
+				t.Fatalf("write the request head: %v", err)
+			}
+			if r := readReply(t, bufio.NewReader(conn), nil); r.status != http.StatusBadGateway || !r.close {
+				t.Errorf("reply %d, Connection: close %t; want a 502 that announces the close", r.status, r.close)
+			}
+		})
+	}
+}
+
 func TestInterceptRefusesAnInnerHeaderPastTheCap(t *testing.T) {
 	p, guestRoots, upstream := interceptProxy(t, Rule{Host: "example.com", Intercept: InterceptAlways}, nil)
 	tc := connectTLS(t, serveTrusting(t, p, upstream).Listener.Addr().String(), "example.com:443", "example.com", guestRoots)
