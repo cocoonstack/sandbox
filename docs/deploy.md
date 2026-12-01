@@ -1560,9 +1560,10 @@ exits. The whole mechanism is in sandboxd:
   the sandbox, or forwards over HTTP to the owner node's `advertise_addr`
   otherwise; the guest sees the browser's `Host` either way. A released
   sandbox is gone from the claim map, so its URL stops resolving —
-  revocation is the liveness lookup, not a list. A reply the guest app sends
-  before it has read the whole request body, such as an early refusal of an
-  upload, can reach the browser truncated.
+  revocation is the liveness lookup, not a list.
+- **Early replies**: a reply the guest app sends before it has read the whole
+  request body, such as an early refusal of an upload, can reach the browser
+  truncated.
 - **The public entry point is a commodity dumb proxy.** Because any node
   can accept and forward, front the nodes with whatever terminates TLS and
   round-robins: a cloud HTTPS load balancer with a managed wildcard cert

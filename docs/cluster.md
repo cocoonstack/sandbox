@@ -659,7 +659,7 @@ checkpoint store and keeps each claim's registry row on the latest snapshot:
   pool after the resize replicates: the pool its promoted template came from
   when it has one, else the target pool. A claim is replicated when its policy
   pool has `replicate_seconds`, from the moment it is claimed, adopted,
-  loaded or resized into that pool, whether or not a round has run, so the fence covers it before its
+  loaded or resized into a pool that is its policy pool, whether or not a round has run, so the fence covers it before its
   first replica; the setting is restart-only so that decision cannot go stale.
   The guest has no NIC on the `none` lane, so it is unreachable except through
   the node, and the node destroys nothing. Claims of pools that do not
