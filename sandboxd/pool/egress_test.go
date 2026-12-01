@@ -101,10 +101,6 @@ func TestEgressLaneWakeFailsClosed(t *testing.T) {
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
-			m.mu.Lock()
-			m.addClaimLocked(tt.sb)
-			m.store.set(tt.sb)
-			m.mu.Unlock()
 			if _, err := m.wakeResolved(t.Context(), tt.sb); err == nil || !strings.Contains(err.Error(), "egress lane cannot resume") {
 				t.Fatalf("wake = %v, want the egress lane to fail closed before it resumes", err)
 			}

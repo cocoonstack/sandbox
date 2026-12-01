@@ -26,7 +26,7 @@ An id that another record holds answers `ErrReplaced` (503, retry); `Release` fo
 | `settleReboot` (`reboot.go`) | `ownsRunLocked` is false. It deletes the gate. | A carried `RebootPending` needs a cold boot or `queueRebootLocked` on the new record. |
 | `beginVolumeRun`, `checkVolumeRunLocked`, `commitVolumeRun` (`volume_mutation.go`): a volume change begins its run on the record it looked up, then resolves its volumes | `ErrReplaced` through `heldErrLocked`, when the swap lands during that lookup. It does not wait on the lock for this: a hibernated claim answers `ErrPaused` first. | A verb that swaps a record with volumes ends or carries the run. |
 | the final round of `moveOut` (`move_out.go`), `resumeMoves` (`reconcile.go`) | No check. They rely on `m.moving`. `resolveMoveIn` (`move_in.go`) does check the record. | Go through `lockTransition`, which refuses a claim in a move. |
-| `lockServing` fast path (`move_out.go`), the passive branch of `dialRunning` (`dial.go`), `SetInstanceMetadata` (`operator.go`) | `lockServing` answers `ErrReplaced` through `heldErrLocked`: it checks in the `m.mu` section before its `TryLock`, which keeps the data plane at one `m.mu` acquisition. The passive dial and `SetInstanceMetadata` do not check the record after their `TryLock`; they serve through the old record's `VsockSocket`. A caller of any of the three must stall between its check or lookup and its `TryLock` for the whole swap to reach the old record. | Resize holds the old record's lock for the whole verb, so a caller must stall that long. A verb that swaps in a few microseconds makes these windows reachable: check after the `TryLock` at these sites. |
+| `lockServing` fast path (`move_out.go`), the passive branch of `dialRunning` (`dial.go`), `SetInstanceMetadata` (`operator.go`) | No check after a successful `TryLock`. They serve through the old record's `VsockSocket`. | Resize holds the old record's lock for the whole verb, so a caller must stall that long. A verb that swaps in a few microseconds makes this reachable: check `heldErrLocked` after the `TryLock` at these sites. |
 
 ### 1b. Passes that copy pointers out of `m.claimed`
 
@@ -155,7 +155,7 @@ Accepted:
 - The egress CA is not installed when a claim enters an intercepting pool: nothing a pool bakes at build is applied again; TLS to intercepted hosts fails closed; the API's resize section says so.
 - No overlay address is assigned on entering a `tun` pool, and one is kept on leaving: `PUT /tun` assigns it; the API says so.
 - The `resize` event follows the journal commit, so a crash between them loses it: the same order as the `claim` event.
-- `lockServing` checks the record before its `TryLock`, and the passive dial in `dialRunning` and `SetInstanceMetadata` do not check it: a caller must stall between its check or lookup and its `TryLock` for the whole resize to reach the old record.
+- `lockServing`'s `TryLock` path, the passive dial in `dialRunning` and `SetInstanceMetadata` do not check the record: a caller must stall between its lookup and the lock for the whole resize.
 - `RestartLog` and `ArchiveRetryAt` reset: the same as after a sandboxd restart.
 - A journal write that fails while an evacuation or a release lands in the same milliseconds: rerunning the evacuation picks the claim up.
 - The target pool removed by `PUT /v1/pools` during the call: the claim takes the key of a pool that is gone, as any claim of a removed pool has; its disk is not grown if the pool's `storage` went before the cocoon call.
@@ -164,6 +164,6 @@ Accepted:
 - A hibernated claim past its lease in a pool that does not archive is resized, cold-booted and then reaped: the same as a wake of it.
 - `startRowRetention` reads the retention key from the row, not the checkpoint: it runs only for a row whose local claim is gone.
 - An adopter takes `Layer` and every field but `Key` from the row: a claim made unpooled, resized into a pool and then adopted at its old key has no egress; it fails closed.
-- The old record keeps `StaleSnap`: only a caller in the stalled `lockServing` window above can reach it.
+- The old record keeps `StaleSnap`: only a caller on the stalled `TryLock` path can reach it.
 
 Open: none.

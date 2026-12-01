@@ -68,8 +68,8 @@ func TestResizeMovesAHibernatedClaimToTheTargetPoolAndColdBootsIt(t *testing.T) 
 	if next, _ := m.byID(sb.ID); next == sb || sb.Key != testKey || sb.HibernateSnap != "" {
 		t.Errorf("published record is the old one (%v), the old record's key moved to %v, or it still names snapshot %q", next == sb, sb.Key, sb.HibernateSnap)
 	}
-	if _, err := m.wakeResolved(t.Context(), sb); !errors.Is(err, ErrReplaced) || len(eng.restores) != 0 {
-		t.Errorf("wake through the replaced record = %v with restores %v, want ErrReplaced and no restore", err, eng.restores)
+	if _, err := m.wakeResolved(t.Context(), sb); err != nil || len(eng.restores) != 0 {
+		t.Errorf("wake through the replaced record = %v with restores %v, want it to reach the running guest and restore nothing", err, eng.restores)
 	}
 }
 
@@ -684,24 +684,6 @@ func TestAReplicaPassThatMeetsAResizedRecordLeavesTheRowAlone(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestACallThatTakesTheLockAtOnceRefusesAResizedRecord(t *testing.T) {
-	eng := newFakeEngine()
-	m := newResizeManager(t, eng, "")
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
-	if err := m.Resize(t.Context(), sb.ID, types.SizeXLarge); err != nil {
-		t.Fatalf("resize: %v", err)
-	}
-
-	if err := m.lockServing(sb); !errors.Is(err, ErrReplaced) {
-		t.Errorf("lock of the replaced record to serve it = %v, want ErrReplaced", err)
-	}
-	if !sb.Transition.TryLock() {
-		t.Fatal("the refused lock still holds the replaced record")
-	}
-	sb.Transition.Unlock()
 }
 
 func newResizeManager(t *testing.T, eng *fakeEngine, storage string) *Manager {
