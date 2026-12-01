@@ -42,13 +42,13 @@ func (m *Manager) Resize(ctx context.Context, id string, size types.Size) error 
 	key.Size = size
 	m.mu.Lock()
 	_, pooled := m.activePool(key)
-	live, volumes := m.claimed[id] == sb, m.hasVolumeHolds(sb)
+	heldErr, volumes := m.heldErrLocked(sb), m.hasVolumeHolds(sb)
 	hibernated := sb.HibernateSnap != "" && sb.ArchiveCk == "" && sb.Failed == ""
 	gapErr, fenced := m.injectGapErrLocked(sb, key), m.fencedFor(sb, key)
 	m.mu.Unlock()
 	switch {
-	case !live:
-		return ErrUnknownSandbox
+	case heldErr != nil:
+		return heldErr
 	case fenced:
 		return ErrLeaseLost
 	case !hibernated:
@@ -63,7 +63,7 @@ func (m *Manager) Resize(ctx context.Context, id string, size types.Size) error 
 		return fmt.Errorf("resize %s: %w", id, err)
 	}
 	if reason := coldBootBlocker(sb, found, volumes); reason != "" {
-		return fmt.Errorf("%w: %s", ErrNotResizable, strings.TrimPrefix(reason, "vmm exited; "))
+		return fmt.Errorf("%w: %s", ErrNotResizable, reason)
 	}
 	if err = m.beginWake(sb, false); err != nil {
 		return fmt.Errorf("resize %s: %w", id, err)
@@ -98,11 +98,11 @@ func (m *Manager) reshape(ctx context.Context, sb *types.Sandbox, key types.Pool
 	m.mu.Lock()
 	sb.Waking = false
 	m.store.recount(sb)
-	gapErr := m.injectGapErrLocked(sb, key)
+	heldErr, gapErr := m.heldErrLocked(sb), m.injectGapErrLocked(sb, key)
 	switch {
-	case m.claimed[sb.ID] != sb:
+	case heldErr != nil:
 		m.mu.Unlock()
-		return nil, "", ErrUnknownSandbox
+		return nil, "", heldErr
 	case m.evacuatingLocked(sb.ID):
 		m.mu.Unlock()
 		return nil, "", ErrEvacuating
@@ -137,7 +137,7 @@ func (m *Manager) reshape(ctx context.Context, sb *types.Sandbox, key types.Pool
 	if err := m.store.commit(js); err != nil {
 		m.mu.Lock()
 		var rb claimSnapshot
-		if m.claimed[next.ID] == next {
+		if m.holdsLocked(next) {
 			sb.HibernateSnap, sb.ReaderSafe, sb.Deadline = snap, readerSafe, deadline
 			m.dropClaimLocked(next)
 			m.addClaimLocked(sb)

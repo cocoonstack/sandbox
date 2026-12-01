@@ -215,7 +215,7 @@ func (m *Manager) recoverVMM(ctx context.Context, sb *types.Sandbox) {
 
 func (m *Manager) restartOrFailLocked(ctx context.Context, sb *types.Sandbox, found, volumes bool, now time.Time) {
 	m.recordExit(ctx, sb)
-	reason := coldBootBlocker(sb, found, volumes)
+	reason := exitBlocker(sb, found, volumes)
 	if reason == "" && m.view.Load().vmmRestart == types.VMMRestartNone {
 		reason = "vmm exited"
 	}
@@ -343,7 +343,7 @@ func (m *Manager) restartFailed(ctx context.Context, sb *types.Sandbox) error {
 	if err != nil {
 		return fmt.Errorf("wake %s: %w", sb.ID, err)
 	}
-	if reason := coldBootBlocker(sb, found, volumes); reason != "" {
+	if reason := exitBlocker(sb, found, volumes); reason != "" {
 		return fmt.Errorf("%w: %s", ErrFailed, reason)
 	}
 	if err = m.beginWake(sb, false); err != nil {
@@ -439,7 +439,7 @@ func (m *Manager) finishColdBoots(ctx context.Context, booting []*types.Sandbox)
 func (m *Manager) recordRestart(ctx context.Context, sb *types.Sandbox) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.claimed[sb.ID] == sb {
+	if m.holdsLocked(sb) {
 		sb.ExitRecorded = false
 		m.recordUsage(ctx, usage.Event{Event: "vmm_restart", ID: sb.ID, VMName: sb.VMName, Tenant: sb.Tenant})
 	}
@@ -470,7 +470,7 @@ func (m *Manager) stopRestarted(ctx context.Context, sb *types.Sandbox) {
 		return
 	}
 	m.mu.Lock()
-	if m.claimed[sb.ID] == sb {
+	if m.holdsLocked(sb) {
 		m.recordUsage(ctx, usage.Event{Event: hibernateEvent, ID: sb.ID, VMName: sb.VMName, Tenant: sb.Tenant})
 	}
 	m.mu.Unlock()
@@ -494,7 +494,7 @@ func (m *Manager) failLocked(ctx context.Context, sb *types.Sandbox, reason stri
 }
 
 func (m *Manager) recoverableLocked(sb *types.Sandbox, now time.Time) bool {
-	return m.claimed[sb.ID] == sb && m.vmSettledLocked(sb) && !m.leaseLapsed(sb, now) && (!sb.Replicated || !m.isFenced())
+	return m.holdsLocked(sb) && m.vmSettledLocked(sb) && !m.leaseLapsed(sb, now) && (!sb.Replicated || !m.isFenced())
 }
 
 func (m *Manager) silentRecoverableLocked(sb *types.Sandbox, now time.Time) bool {
@@ -523,10 +523,17 @@ func coldBootBlocker(sb *types.Sandbox, found, volumes bool) string {
 	case !found:
 		return "vm record gone"
 	case sb.Key.Net == types.NetEgress:
-		return "vmm exited; an egress-lane sandbox cannot cold-boot"
+		return "an egress-lane sandbox cannot cold-boot"
 	case volumes:
-		return "vmm exited; volume mounts do not survive a cold boot"
+		return "volume mounts do not survive a cold boot"
 	default:
 		return ""
 	}
+}
+
+func exitBlocker(sb *types.Sandbox, found, volumes bool) (reason string) {
+	if reason = coldBootBlocker(sb, found, volumes); found && reason != "" {
+		reason = "vmm exited; " + reason
+	}
+	return reason
 }

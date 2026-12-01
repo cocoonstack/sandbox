@@ -14,8 +14,10 @@ import (
 	"time"
 
 	"github.com/projecteru2/core/log"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/cocoonstack/sandbox/sandboxd/store"
+	"github.com/cocoonstack/sandbox/sandboxd/store/peer"
 	"github.com/cocoonstack/sandbox/sandboxd/types"
 	"github.com/cocoonstack/sandbox/sandboxd/usage"
 )
@@ -46,7 +48,7 @@ func (m *Manager) Checkpoint(ctx context.Context, id string, cred Cred, name, te
 	if !sb.Key.Capturable() {
 		return types.Checkpoint{}, ErrNoEgressFork
 	}
-	if err := m.diskErr(); err != nil {
+	if err := m.pressure.diskErr(); err != nil {
 		return types.Checkpoint{}, fmt.Errorf("checkpoint %s: %w", sb.ID, err)
 	}
 	// A started capture must finish even if the caller hangs up.
@@ -79,7 +81,7 @@ func (m *Manager) ClaimCheckpoint(ctx context.Context, ckptID string, o ClaimOpt
 
 // ClaimCheckpointHeal claims a checkpoint held only by a peer, pulling it first.
 func (m *Manager) ClaimCheckpointHeal(ctx context.Context, ckptID string, o ClaimOptions) (*types.Sandbox, error) {
-	if m.healer == nil || !store.CheckpointIDRe.MatchString(ckptID) {
+	if m.heals.peers == nil || !store.CheckpointIDRe.MatchString(ckptID) {
 		return nil, ErrUnknownCheckpoint
 	}
 	// Resolving moves a guest memory image, so quota rejects a full node before that cost
@@ -161,10 +163,7 @@ func (m *Manager) FetchCheckpoint(ctx context.Context, ckptID string) (string, [
 	dir, meta, _, err := m.ckpts.Fetch(ctx, ckptID)
 	if err != nil {
 		unlock()
-		if errors.Is(err, store.ErrNotFound) {
-			return "", nil, nil, ErrUnknownCheckpoint
-		}
-		return "", nil, nil, fmt.Errorf("fetch checkpoint: %w", err)
+		return "", nil, nil, storeErr(err, ErrUnknownCheckpoint, "fetch checkpoint")
 	}
 	// The read lock spans the transfer so a delete cannot pull the export from under it
 	return dir, meta, unlock, nil
@@ -218,11 +217,8 @@ func (m *Manager) claimLoaded(ctx context.Context, ckpt types.Checkpoint, o Clai
 		return nil, ErrUnknownCheckpoint // a wake image, not a branchable checkpoint
 	}
 	dir, _, _, err := m.ckpts.Fetch(ctx, ckpt.ID)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil, ErrUnknownCheckpoint
-	}
 	if err != nil {
-		return nil, fmt.Errorf("fetch checkpoint: %w", err)
+		return nil, storeErr(err, ErrUnknownCheckpoint, "fetch checkpoint")
 	}
 	sb, err := m.provisionAged(ctx, ckpt.Key, dir)
 	if err != nil {
@@ -244,7 +240,7 @@ func (m *Manager) healCheckpoint(ctx context.Context, ckptID string) (types.Chec
 	if ckpt, err := m.loadCheckpoint(ctx, ckptID); err == nil {
 		return ckpt, nil
 	}
-	resCh := m.healFlights.DoChan(ckptID, func() (any, error) {
+	resCh := m.heals.flights.DoChan(ckptID, func() (any, error) {
 		return m.runHeal(context.WithoutCancel(ctx), ckptID)
 	})
 	select {
@@ -261,8 +257,8 @@ func (m *Manager) healCheckpoint(ctx context.Context, ckptID string) (types.Chec
 // runHeal stages and pulls without ckptID's record lock: a pull runs up to 30 minutes.
 func (m *Manager) runHeal(ctx context.Context, ckptID string) (types.Checkpoint, error) {
 	select {
-	case m.healSem <- struct{}{}:
-		defer func() { <-m.healSem }()
+	case m.heals.sem <- struct{}{}:
+		defer func() { <-m.heals.sem }()
 	default:
 		return types.Checkpoint{}, ErrHealBusy
 	}
@@ -274,12 +270,9 @@ func (m *Manager) runHeal(ctx context.Context, ckptID string) (types.Checkpoint,
 	}
 	defer func() { _ = os.RemoveAll(staging) }()
 	validate := func(dir string) error { return validateHealedCheckpoint(dir, ckptID) }
-	if err := m.healer.Pull(ctx, ckptID, staging, validate); err != nil {
+	if err := m.heals.peers.Pull(ctx, ckptID, staging, validate); err != nil {
 		m.heals.clear(ckptID)
-		if errors.Is(err, store.ErrNotFound) {
-			return types.Checkpoint{}, ErrUnknownCheckpoint
-		}
-		return types.Checkpoint{}, fmt.Errorf("heal checkpoint: %w", err)
+		return types.Checkpoint{}, storeErr(err, ErrUnknownCheckpoint, "heal checkpoint")
 	}
 	if err := syncFiles(staging); err != nil {
 		m.heals.clear(ckptID)
@@ -340,28 +333,28 @@ func (m *Manager) loadCheckpoint(ctx context.Context, ckptID string) (types.Chec
 		return types.Checkpoint{}, ErrUnknownCheckpoint
 	}
 	raw, err := m.ckpts.ReadMeta(ctx, ckptID)
-	if errors.Is(err, store.ErrNotFound) {
-		return types.Checkpoint{}, ErrUnknownCheckpoint
-	}
 	if err != nil {
-		return types.Checkpoint{}, fmt.Errorf("read checkpoint: %w", err)
+		return types.Checkpoint{}, storeErr(err, ErrUnknownCheckpoint, "read checkpoint")
 	}
 	return parseCheckpoint(raw)
 }
 
-// healVetoes lets a delete veto a heal still staging.
-type healVetoes struct {
+// checkpointHeals runs peer pulls; mu guards pending and aborted, so a delete can veto a heal still staging.
+type checkpointHeals struct {
+	peers            *peer.Healer
+	sem              chan struct{}
+	flights          singleflight.Group
 	mu               sync.Mutex
 	pending, aborted map[string]struct{}
 }
 
-func (h *healVetoes) mark(ckptID string) {
+func (h *checkpointHeals) mark(ckptID string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.pending[ckptID] = struct{}{}
 }
 
-func (h *healVetoes) clear(ckptID string) (aborted bool) {
+func (h *checkpointHeals) clear(ckptID string) (aborted bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	delete(h.pending, ckptID)
@@ -371,7 +364,7 @@ func (h *healVetoes) clear(ckptID string) (aborted bool) {
 }
 
 // veto aborts a pending heal so its publish cannot resurrect a deleted checkpoint.
-func (h *healVetoes) veto(ckptID string) {
+func (h *checkpointHeals) veto(ckptID string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if _, pending := h.pending[ckptID]; pending {
@@ -428,6 +421,13 @@ func parseCheckpoint(raw []byte) (types.Checkpoint, error) {
 		return types.Checkpoint{}, ErrUnknownCheckpoint
 	}
 	return ckpt, nil
+}
+
+func storeErr(err, absent error, what string) error {
+	if errors.Is(err, store.ErrNotFound) {
+		return absent
+	}
+	return fmt.Errorf("%s: %w", what, err)
 }
 
 func syncFiles(dir string) error {

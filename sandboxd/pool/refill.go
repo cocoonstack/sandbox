@@ -173,9 +173,9 @@ func (m *Manager) noteCapacityLocked(now time.Time, reason string) bool {
 
 func (m *Manager) capacityReasonLocked(now time.Time) string {
 	switch {
-	case m.diskLow.Load():
+	case m.pressure.diskLow.Load():
 		return diskLowReason
-	case m.memoryLow.Load():
+	case m.pressure.memoryLow.Load():
 		return memoryLowReason
 	case now.Before(m.atCapacityUntil):
 		return m.atCapacityReason

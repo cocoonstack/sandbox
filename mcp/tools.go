@@ -188,7 +188,7 @@ func toolCreateSandbox(ctx context.Context, s *server, raw jsontext.Value) (stri
 	if err != nil {
 		return "", err
 	}
-	s.trackBox(sb)
+	s.put(s.boxes, sb.ID, sb)
 	return jsonText(map[string]any{"sandbox_id": sb.ID, "deadline": sb.Deadline}), nil
 }
 
@@ -231,11 +231,7 @@ func toolPs(ctx context.Context, s *server, raw jsontext.Value) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	procs, err := sb.Ps(ctx)
-	if err != nil {
-		return "", err
-	}
-	return jsonText(procs), nil
+	return jsonResult(sb.Ps(ctx))
 }
 
 func toolKill(ctx context.Context, s *server, raw jsontext.Value) (string, error) {
@@ -296,11 +292,7 @@ func toolListDir(ctx context.Context, s *server, raw jsontext.Value) (string, er
 	if err != nil {
 		return "", err
 	}
-	entries, err := sb.ListDir(ctx, args.Path)
-	if err != nil {
-		return "", err
-	}
-	return jsonText(entries), nil
+	return jsonResult(sb.ListDir(ctx, args.Path))
 }
 
 func toolFork(ctx context.Context, s *server, raw jsontext.Value) (string, error) {
@@ -314,7 +306,7 @@ func toolFork(ctx context.Context, s *server, raw jsontext.Value) (string, error
 	}
 	ids := make([]string, len(children))
 	for i, c := range children {
-		s.trackBox(c)
+		s.put(s.boxes, c.ID, c)
 		ids[i] = c.ID
 	}
 	return jsonText(map[string]any{"sandbox_ids": ids}), nil
@@ -329,7 +321,7 @@ func toolCheckpoint(ctx context.Context, s *server, raw jsontext.Value) (string,
 	if err != nil {
 		return "", err
 	}
-	s.trackCkpt(ckpt)
+	s.put(s.ckpts, ckpt.ID, ckpt)
 	return jsonText(map[string]any{"checkpoint_id": ckpt.ID, "name": ckpt.Name}), nil
 }
 
@@ -342,7 +334,7 @@ func toolBranchCheckpoint(ctx context.Context, s *server, raw jsontext.Value) (s
 	if err != nil {
 		return "", err
 	}
-	s.trackBox(sb)
+	s.put(s.boxes, sb.ID, sb)
 	return jsonText(map[string]any{"sandbox_id": sb.ID}), nil
 }
 
@@ -366,7 +358,7 @@ func toolDeleteCheckpoint(ctx context.Context, s *server, raw jsontext.Value) (s
 	if err := ckpt.Delete(ctx); err != nil {
 		return "", err
 	}
-	s.dropCkpt(ckpt.ID)
+	s.drop(s.ckpts, ckpt.ID)
 	return "deleted", nil
 }
 
@@ -401,16 +393,12 @@ func toolRelease(_ context.Context, s *server, raw jsontext.Value) (string, erro
 	if err := sb.Close(); err != nil {
 		return "", err
 	}
-	s.dropBox(sb.ID)
+	s.drop(s.boxes, sb.ID)
 	return "released", nil
 }
 
 func toolNodeInfo(ctx context.Context, s *server, _ jsontext.Value) (string, error) {
-	info, err := s.client.Info(ctx)
-	if err != nil {
-		return "", err
-	}
-	return jsonText(info), nil
+	return jsonResult(s.client.Info(ctx))
 }
 
 func parseCommand(s *server, raw jsontext.Value) (cmdArgs, *sandbox.Sandbox, error) {
@@ -438,6 +426,13 @@ func unmarshalInput(raw []byte, v any) error {
 func jsonText(v any) string {
 	out, _ := json.Marshal(v, replyOpts)
 	return string(out)
+}
+
+func jsonResult(v any, err error) (string, error) {
+	if err != nil {
+		return "", err
+	}
+	return jsonText(v), nil
 }
 
 func str(description string) map[string]any {

@@ -389,11 +389,7 @@ func portEcho(conn net.Conn, r *bufio.Reader, port uint16) {
 		return
 	}
 	send(conn, wire.Ready{})
-	for {
-		req, err := recvRequest(r)
-		if err != nil {
-			return
-		}
+	for req := range requests(r) {
 		switch req := req.(type) {
 		case *wire.Data:
 			send(conn, &wire.DataResp{Data: req.Data})
@@ -410,11 +406,7 @@ func portEcho(conn net.Conn, r *bufio.Reader, port uint16) {
 // ptyEcho echoes each stdin chunk as stdout until a chunk contains "exit" (Exit 0) or the client disconnects.
 func ptyEcho(conn net.Conn, r *bufio.Reader) {
 	send(conn, &wire.Started{PID: 9999})
-	for {
-		req, err := recvRequest(r)
-		if err != nil {
-			return
-		}
+	for req := range requests(r) {
 		if in, ok := req.(*wire.Stdin); ok {
 			if strings.Contains(string(in.Data), "exit") {
 				send(conn, &wire.Exit{Code: 0})
@@ -464,10 +456,8 @@ func drainUpload(r *bufio.Reader) ([]byte, error) {
 }
 
 func sendChunked(conn net.Conn, data []byte) {
-	for len(data) > 0 {
-		n := min(wire.BulkChunk, len(data))
-		send(conn, &wire.DataResp{Data: data[:n]})
-		data = data[n:]
+	for chunk := range slices.Chunk(data, wire.BulkChunk) {
+		send(conn, &wire.DataResp{Data: chunk})
 	}
 	send(conn, wire.Done{})
 }

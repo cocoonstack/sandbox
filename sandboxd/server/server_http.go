@@ -62,6 +62,8 @@ var (
 
 type tenantKey struct{}
 
+type bodyVerb[T any] func(ctx context.Context, id string, req T) error
+
 func (s *Server) writeRedirect(w http.ResponseWriter, addrs []string) bool {
 	if len(addrs) == 0 {
 		return false
@@ -182,6 +184,18 @@ func validRequest(w http.ResponseWriter, errs ...error) bool {
 		return false
 	}
 	return true
+}
+
+func handleBodyVerb[T any](op, failMsg string, valid func(T) error, do bodyVerb[T]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		req, ok := decodeBodyStrict[T](w, r)
+		if !ok || (valid != nil && !validRequest(w, valid(req))) {
+			return
+		}
+		id := r.PathValue("id")
+		err := do(r.Context(), id, req)
+		writeResult(w, r, op, id, failMsg, err, noContent(w))
+	}
 }
 
 func metadataFilter(pairs []string) (types.Metadata, error) {

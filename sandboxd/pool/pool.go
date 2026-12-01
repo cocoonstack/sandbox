@@ -280,6 +280,8 @@ type PeerDeleteFunc func(ctx context.Context, id string)
 // PeerAdoptFunc asks the peers to adopt a released claim and reports whether one holds it now; an empty token asks as the root.
 type PeerAdoptFunc func(ctx context.Context, id, token string, room bool) bool
 
+type itemFunc func(ctx context.Context, i int)
+
 type pendingRemoval struct {
 	sandboxID   string
 	tap         string
@@ -304,7 +306,7 @@ type Manager struct {
 	poolVersion    int64
 	configSeedHash string // config pools' hash, to warn when a file edit is overridden
 
-	sweeps    struct{ idle, liveness, silent, archive, archiveDelete, orphan, held, ckpt, gen atomic.Bool }
+	sweeps    struct{ idle, liveness, silent, archive, archiveDelete, orphan, held, ckpt, gen, replicate, unfence atomic.Bool }
 	balloonOK atomic.Bool
 
 	cocoondSocket string
@@ -321,11 +323,9 @@ type Manager struct {
 	archives     archives.Registry
 	nodeID       string
 	adoptFlights singleflight.Group
-	// fence gates replicated claims while the lease is overdue; replicas belongs to the pass holding replicating.
-	fence       atomic.Pointer[fenceState]
-	unfencing   atomic.Bool
-	replicating atomic.Bool
-	replicas    map[string]time.Time
+	// fence gates replicated claims while the lease is overdue; replicas belongs to the pass holding sweeps.replicate.
+	fence    atomic.Pointer[fenceState]
+	replicas map[string]time.Time
 	// moves is the cluster move registry, nil unless the node can run live moves.
 	moves    moves.Registry
 	movePeer MovePeer
@@ -351,10 +351,7 @@ type Manager struct {
 	ckpts      store.Store
 	// A cluster-wide backend makes heal and the delete broadcast no-ops
 	ckptsShared       bool
-	healer            *peer.Healer
-	healSem           chan struct{}
-	healFlights       singleflight.Group
-	heals             healVetoes
+	heals             checkpointHeals
 	peerDelete        PeerDeleteFunc
 	peerAdopt         PeerAdoptFunc
 	handOffQuietUntil atomic.Int64
@@ -394,13 +391,8 @@ type Manager struct {
 	atCapacityUntil  time.Time
 	atCapacityReason string
 
-	diskLow        atomic.Bool
-	diskStatFailed atomic.Bool
-
-	procDir          string
-	memoryLow        atomic.Bool
-	memoryReadFailed atomic.Bool
-	anonBytes        atomic.Int64
+	pressure nodePressure
+	procDir  string
 
 	refillSem   chan struct{}
 	maintSem    chan struct{}
@@ -447,13 +439,12 @@ func NewManager(ctx context.Context, cfg *config.Config, eng Engine, secrets *eg
 		reboots:         map[*types.Sandbox]rebootGate{},
 		ckMarks:         ckMarkers{dir: filepath.Join(cfg.DataDir, archiveDeleteDir)},
 		recs:            recordLocks{held: map[string]*sync.RWMutex{}, refs: map[string]int{}},
-		heals:           healVetoes{pending: map[string]struct{}{}, aborted: map[string]struct{}{}},
+		heals:           checkpointHeals{sem: make(chan struct{}, maxConcurrentHeals), pending: map[string]struct{}{}, aborted: map[string]struct{}{}},
 		refillSem:       make(chan struct{}, refill),
 		goldenDumps:     make(chan struct{}, 1),
 		maintSem:        make(chan struct{}, max(1, refill-max(1, refill/4))),
 		probeSem:        make(chan struct{}, refill),
 		refillKick:      make(chan struct{}, 1),
-		healSem:         make(chan struct{}, maxConcurrentHeals),
 	}
 	m.store.dropHostEnv = cfg.HostEnvMemoryOnly
 	m.seedVolumes(cfg.Volumes)
@@ -535,8 +526,8 @@ func (m *Manager) Run(ctx context.Context) {
 		go m.keepLease(ctx)
 	}
 	m.livenessOnce(ctx)
-	m.checkDisk(ctx)
-	m.checkMemory(ctx)
+	m.pressure.checkDisk(ctx, m.view.Load())
+	m.pressure.checkMemory(ctx, m.view.Load(), m.procDir)
 	m.refillOnce(ctx)
 	for {
 		select {
@@ -546,8 +537,8 @@ func (m *Manager) Run(ctx context.Context) {
 			if m.view.Load().out.Guarded() {
 				m.out.RefreshSelf()
 			}
-			m.checkDisk(ctx)
-			m.checkMemory(ctx)
+			m.pressure.checkDisk(ctx, m.view.Load())
+			m.pressure.checkMemory(ctx, m.view.Load(), m.procDir)
 			m.refillOnce(ctx)
 		case <-m.refillKick:
 			m.refillOnce(ctx)
@@ -622,7 +613,7 @@ func (m *Manager) Info() ([]PoolInfo, Gauges) {
 	}
 	g := Gauges{
 		Claimed: len(m.claimed), Running: m.store.runningCount(), MaxRunning: m.view.Load().maxRunning, Draining: m.draining, Cordoned: m.cordoned,
-		MemoryLow: m.memoryLow.Load(), AnonBytes: int(m.anonBytes.Load()),
+		MemoryLow: m.pressure.memoryLow.Load(), AnonBytes: int(m.pressure.anonBytes.Load()),
 	}
 	if m.evac != nil {
 		g.Evacuating = len(m.evac.pending)
@@ -692,7 +683,7 @@ func (m *Manager) WithPeerHeal(enabled bool, owners peer.Owners, puller peer.Pul
 	if !enabled || owners == nil || m.ckptsShared {
 		return
 	}
-	m.healer = peer.NewHealer(owners, puller)
+	m.heals.peers = peer.NewHealer(owners, puller)
 }
 
 // WithPeerDelete wires the broadcast DeleteCheckpoint makes after a local delete.
@@ -720,7 +711,7 @@ func (m *Manager) sweepStoreGenerations(ctx context.Context) {
 }
 
 // runBounded fans f over n items on the refill semaphore, sharing the node-wide budget but never the share maintSem leaves to refill.
-func (m *Manager) runBounded(ctx context.Context, n int, f func(context.Context, int)) *sync.WaitGroup {
+func (m *Manager) runBounded(ctx context.Context, n int, f itemFunc) *sync.WaitGroup {
 	var wg sync.WaitGroup
 	var next atomic.Int64
 	// One budget of workers queues at most that many waiters, so a long sweep leaves other sweeps their FIFO turn
@@ -734,6 +725,17 @@ func (m *Manager) runBounded(ctx context.Context, n int, f func(context.Context,
 		})
 	}
 	return &wg
+}
+
+func (m *Manager) sweepBounded(ctx context.Context, busy *atomic.Bool, n int, f itemFunc) {
+	if n == 0 {
+		busy.Store(false)
+		return
+	}
+	go func() {
+		defer busy.Store(false)
+		m.runBounded(ctx, n, f).Wait()
+	}()
 }
 
 func (m *Manager) withSlots(ctx context.Context, f func()) bool {

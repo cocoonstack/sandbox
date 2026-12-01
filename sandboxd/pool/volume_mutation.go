@@ -205,8 +205,8 @@ func (m *Manager) beginVolumeRun(ctx context.Context, sb *types.Sandbox) (contex
 
 func (m *Manager) finishVolumeRun(sb *types.Sandbox, run *volumeRun) types.SandboxVolumesResponse {
 	m.mu.Lock()
-	if m.claimed[sb.ID] == sb {
-		m.catalog.releaseVolumes(volumeDifference(run.holds, heldVolumes(sb)))
+	if m.holdsLocked(sb) {
+		m.catalog.addHolders(volumeDifference(run.holds, heldVolumes(sb)), -1)
 	}
 	delete(m.volumeRuns, sb)
 	view := m.volumeView(sb)
@@ -218,7 +218,7 @@ func (m *Manager) finishVolumeRun(sb *types.Sandbox, run *volumeRun) types.Sandb
 
 func (m *Manager) restoreVolumeHolds(sb *types.Sandbox, holds []types.Volume) {
 	if m.volumeRuns[sb] == nil {
-		m.catalog.releaseVolumes(volumeDifference(holds, heldVolumes(sb)))
+		m.catalog.addHolders(volumeDifference(holds, heldVolumes(sb)), -1)
 	}
 }
 
@@ -275,7 +275,7 @@ func (m *Manager) stageVolumeTarget(ctx context.Context, sb *types.Sandbox, run 
 		m.mu.Unlock()
 		return claimSnapshot{}, false, err
 	}
-	m.catalog.adoptVolumes(additions)
+	m.catalog.addHolders(additions, 1)
 	run.holds = append(run.holds, additions...)
 	m.mu.Unlock()
 	cleanErr := m.confirmVolumesClean(resolved)
@@ -285,7 +285,7 @@ func (m *Manager) stageVolumeTarget(ctx context.Context, sb *types.Sandbox, run 
 		return claimSnapshot{}, false, err
 	}
 	if cleanErr != nil {
-		m.catalog.releaseVolumes(additions)
+		m.catalog.addHolders(additions, -1)
 		run.holds = volumeDifference(run.holds, additions)
 		return claimSnapshot{}, false, cleanErr
 	}
@@ -341,26 +341,28 @@ func (m *Manager) commitVolumeApplied(ctx context.Context, sb *types.Sandbox, ru
 }
 
 func (m *Manager) commitVolumeRun(ctx context.Context, sb *types.Sandbox, run *volumeRun, js claimSnapshot) error {
-	if err := m.store.commit(js); err != nil {
-		m.store.recommit(ctx, js)
+	if err := m.store.commitOrRecommit(ctx, js); err != nil {
 		return fmt.Errorf("persist volumes: %w", err)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if !m.ownsRunLocked(sb, run) {
+	if err := m.heldErrLocked(sb); err != nil {
+		return err
+	}
+	if m.volumeRuns[sb] != run {
 		return ErrUnknownSandbox
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	dropped := volumeDifference(run.holds, heldVolumes(sb))
-	m.catalog.releaseVolumes(dropped)
+	m.catalog.addHolders(dropped, -1)
 	run.holds = volumeDifference(run.holds, dropped)
 	return nil
 }
 
 func (m *Manager) ownsRunLocked(sb *types.Sandbox, run *volumeRun) bool {
-	return m.claimed[sb.ID] == sb && m.volumeRuns[sb] == run
+	return m.holdsLocked(sb) && m.volumeRuns[sb] == run
 }
 
 func (m *Manager) hasVolumeHolds(sb *types.Sandbox) bool {

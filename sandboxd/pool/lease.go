@@ -44,9 +44,9 @@ func (m *Manager) renewLease(ctx context.Context, fence *time.Timer) {
 		return
 	}
 	fence.Reset(leaseWindow - time.Since(start))
-	if m.isFenced() && m.unfencing.CompareAndSwap(false, true) {
+	if m.isFenced() && m.sweeps.unfence.CompareAndSwap(false, true) {
 		go func() {
-			defer m.unfencing.Store(false)
+			defer m.sweeps.unfence.Store(false)
 			m.unfence(ctx, start)
 		}()
 	}
@@ -173,16 +173,14 @@ func (m *Manager) takeOwnRows(ctx context.Context, held map[string]*types.Sandbo
 	live := make([]*types.Sandbox, 0, len(taken))
 	m.mu.Lock()
 	for id, epoch := range taken {
-		if sb := held[id]; m.claimed[id] == sb {
+		if sb := held[id]; m.holdsLocked(sb) {
 			sb.ArchiveEpoch = max(sb.ArchiveEpoch, epoch)
 			live = append(live, sb)
 		}
 	}
 	js := m.store.set(live...)
 	m.mu.Unlock()
-	if err = m.store.commit(js); err != nil {
-		m.store.recommit(ctx, js)
-	}
+	_ = m.store.commitOrRecommit(ctx, js)
 	return taken, nil
 }
 

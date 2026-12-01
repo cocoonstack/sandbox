@@ -1,14 +1,13 @@
 package store
 
 import (
-	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
 )
 
-func TestWalkExportVisitsRegularFilesBySlashPath(t *testing.T) {
+func TestExportFilesListsRegularFilesBySlashPath(t *testing.T) {
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, "sub", "deep"), 0o750); err != nil {
 		t.Fatalf("setup: %v", err)
@@ -18,32 +17,32 @@ func TestWalkExportVisitsRegularFilesBySlashPath(t *testing.T) {
 			t.Fatalf("setup: %v", err)
 		}
 	}
+	files, err := ExportFiles(root)
 	var got []string
-	err := WalkExport(root, func(rel, path string, info fs.FileInfo) error {
-		if path != filepath.Join(root, filepath.FromSlash(rel)) || info.Size() != int64(len(rel)) {
-			t.Errorf("entry %q: path %q size %d", rel, path, info.Size())
+	for _, f := range files {
+		if f.Path != filepath.Join(root, filepath.FromSlash(f.Rel)) || f.Size != int64(len(f.Rel)) {
+			t.Errorf("entry %q: path %q size %d", f.Rel, f.Path, f.Size)
 		}
-		got = append(got, rel)
-		return nil
-	})
+		got = append(got, f.Rel)
+	}
 	if want := []string{"a.bin", "sub/b.bin", "sub/deep/c.bin"}; err != nil || !slices.Equal(got, want) {
-		t.Errorf("WalkExport = %v, %v, want %v", got, err, want)
+		t.Errorf("ExportFiles = %v, %v, want %v", got, err, want)
 	}
 }
 
-func TestWalkExportRejectsNonRegularEntries(t *testing.T) {
+func TestExportFilesRejectsNonRegularEntries(t *testing.T) {
 	root := t.TempDir()
 	if err := os.Symlink("/etc/passwd", filepath.Join(root, "link")); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
-	if err := WalkExport(root, func(string, string, fs.FileInfo) error { return nil }); err == nil {
-		t.Error("WalkExport accepted a symlink entry")
+	if _, err := ExportFiles(root); err == nil {
+		t.Error("ExportFiles accepted a symlink entry")
 	}
 	file := filepath.Join(t.TempDir(), "file")
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
-	if err := WalkExport(file, func(string, string, fs.FileInfo) error { return nil }); err == nil {
-		t.Error("WalkExport accepted a file as the export root")
+	if _, err := ExportFiles(file); err == nil {
+		t.Error("ExportFiles accepted a file as the export root")
 	}
 }

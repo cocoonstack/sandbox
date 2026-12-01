@@ -69,18 +69,11 @@ func (m *Manager) archiveOnce(ctx context.Context) {
 		victims = append(victims, sb)
 	}
 	m.mu.Unlock()
-	if len(victims) == 0 {
-		m.sweeps.archive.Store(false)
-		return
-	}
-	go func() {
-		defer m.sweeps.archive.Store(false)
-		logger := log.WithFunc("pool.archiveOnce")
-		m.runBounded(ctx, len(victims), func(ctx context.Context, i int) {
-			sb := victims[i]
-			logSweepResult(ctx, logger, m.archive(ctx, sb), "archived "+sb.ID, "archive "+sb.ID)
-		}).Wait()
-	}()
+	logger := log.WithFunc("pool.archiveOnce")
+	m.sweepBounded(ctx, &m.sweeps.archive, len(victims), func(ctx context.Context, i int) {
+		sb := victims[i]
+		logSweepResult(ctx, logger, m.archive(ctx, sb), "archived "+sb.ID, "archive "+sb.ID)
+	})
 }
 
 func (m *Manager) archive(ctx context.Context, sb *types.Sandbox) (err error) {
@@ -95,7 +88,7 @@ func (m *Manager) archive(ctx context.Context, sb *types.Sandbox) (err error) {
 		m.mu.Unlock()
 	}()
 	m.mu.Lock()
-	ok := m.claimed[sb.ID] == sb && sb.HibernateSnap != "" && sb.ArchiveCk == ""
+	ok := m.holdsLocked(sb) && sb.HibernateSnap != "" && sb.ArchiveCk == ""
 	m.mu.Unlock()
 	if !ok {
 		return errWokeMeanwhile
@@ -128,7 +121,7 @@ func (m *Manager) archive(ctx context.Context, sb *types.Sandbox) (err error) {
 	// The claim must still hold the exact snapshot the export captured, or the ck is stale
 	sb.Transition.Lock()
 	m.mu.Lock()
-	if m.claimed[sb.ID] != sb || sb.HibernateSnap != srcSnap || sb.ArchiveCk != "" {
+	if !m.holdsLocked(sb) || sb.HibernateSnap != srcSnap || sb.ArchiveCk != "" {
 		m.mu.Unlock()
 		sb.Transition.Unlock()
 		m.deleteOrphanArchiveCk(ctx, ck.ID)
@@ -152,7 +145,7 @@ func (m *Manager) archive(ctx context.Context, sb *types.Sandbox) (err error) {
 			return fmt.Errorf("archive %s: registry: %w", sb.ID, err)
 		}
 		m.mu.Lock()
-		if m.claimed[sb.ID] != sb {
+		if !m.holdsLocked(sb) {
 			m.mu.Unlock()
 			sb.Transition.Unlock()
 			m.abandonArchive(ctx, sb, epoch, ck.ID)
@@ -229,11 +222,8 @@ func (m *Manager) wakeArchived(ctx context.Context, sb *types.Sandbox) (string, 
 	ck := sb.ArchiveCk
 	defer m.recs.lockRec(ck)()
 	dir, _, _, err := m.ckpts.Fetch(ctx, ck)
-	if errors.Is(err, store.ErrNotFound) {
-		return "", ErrUnknownSandbox // record disagrees with the store
-	}
 	if err != nil {
-		return "", fmt.Errorf("wake %s: fetch archive: %w", sb.ID, err)
+		return "", storeErr(err, ErrUnknownSandbox, "wake "+sb.ID+": fetch archive") // record disagrees with the store
 	}
 	built, coldBoot, err := m.cloneArchive(ctx, sb, dir)
 	if err != nil {
@@ -330,9 +320,9 @@ func (m *Manager) cloneArchive(ctx context.Context, sb *types.Sandbox, dir strin
 
 func (m *Manager) commitWake(ctx context.Context, sb, built *types.Sandbox) error {
 	m.mu.Lock()
-	if m.claimed[sb.ID] != sb {
+	if err := m.heldErrLocked(sb); err != nil {
 		m.mu.Unlock()
-		return ErrUnknownSandbox
+		return err
 	}
 	ck, deadline, epoch, safe := sb.ArchiveCk, sb.Deadline, sb.ArchiveEpoch, sb.ReaderSafe
 	sb.VsockSocket, sb.ArchiveCk, sb.ArchiveEpoch, sb.ReaderSafe = built.VsockSocket, "", 0, false

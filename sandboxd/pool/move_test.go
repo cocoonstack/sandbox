@@ -131,7 +131,7 @@ func TestMoveRefusedByTheTargetLeavesTheClaimRunningOnTheSource(t *testing.T) {
 			setTenantCaps(t, mc.t, map[string]int{"acme": 1})
 			claimTenant(t, mc.t, "acme")
 		},
-		"memory":      func(_ *testing.T, mc *moveCluster) { mc.t.memoryLow.Store(true) },
+		"memory":      func(_ *testing.T, mc *moveCluster) { mc.t.pressure.memoryLow.Store(true) },
 		"move budget": func(t *testing.T, mc *moveCluster) { reserveMove(t, mc.t, "sb_other", "acme") },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -175,7 +175,7 @@ func TestMoveFailingAtAnyStepKeepsOneOwner(t *testing.T) {
 		"final transfer": {fail: func(_ *testing.T, mc *moveCluster) { mc.p.roundHook = failRound(3) }, want: ErrMoveTarget},
 		"receive":        {fail: func(_ *testing.T, mc *moveCluster) { fakeOf(mc.t).receiveErr = errors.New("restore failed") }},
 		"target memory": {fail: func(_ *testing.T, mc *moveCluster) {
-			mc.p.commitHook = func(int) error { mc.t.memoryLow.Store(true); return nil }
+			mc.p.commitHook = func(int) error { mc.t.pressure.memoryLow.Store(true); return nil }
 		}, want: ErrQuota},
 		"source aborted first": {fail: func(t *testing.T, mc *moveCluster) {
 			mc.p.commitHook = func(int) error { abortRecord(t, mc); return nil }
@@ -580,7 +580,7 @@ func TestMoveAbortedAfterDroppingTheRowPutsItBackOnTheNextRound(t *testing.T) {
 	}
 	mc.p.commitHook = nil
 	mc.s.replicateOnce(t.Context())
-	waitFor(t, func() bool { return !mc.s.replicating.Load() })
+	waitFor(t, func() bool { return !mc.s.sweeps.replicate.Load() })
 	if _, ok, _ := mc.reg.Get(t.Context(), sb.ID); !ok {
 		t.Error("the first sweep after the abort did not put the row back")
 	}
@@ -648,7 +648,7 @@ func TestMoveWhoseRowConsumeReplyIsLostKeepsTheGuestAndItsReplica(t *testing.T) 
 	}
 	mc.s.archives = mc.reg
 	mc.s.replicateOnce(t.Context())
-	waitFor(t, func() bool { return !mc.s.replicating.Load() })
+	waitFor(t, func() bool { return !mc.s.sweeps.replicate.Load() })
 	if rec, ok, _ := mc.reg.Get(t.Context(), sb.ID); !ok || rec.Consumed {
 		t.Fatalf("row %+v %v after the first sweep, want a live row again", rec, ok)
 	}

@@ -171,17 +171,11 @@ func (e *Engine) Stop(ctx context.Context, name string) error {
 
 // ReconcileStaleCreate reclaims a creating-state record via cocoon's free-ops-lock predicate.
 func (e *Engine) ReconcileStaleCreate(ctx context.Context, name string) (StaleCreateOutcome, error) {
-	out, err := e.run(ctx, "vm", "reconcile-stale-create", name, argOutput, formatJSON)
-	if err != nil {
-		return "", err
-	}
-	var res struct {
+	type reply struct {
 		Outcome StaleCreateOutcome `json:"outcome"`
 	}
-	if err := json.Unmarshal(out, &res); err != nil {
-		return "", fmt.Errorf("parse reconcile-stale-create: %w", err)
-	}
-	return res.Outcome, nil
+	res, err := e.runJSON[reply](ctx, "reconcile-stale-create", "vm", "reconcile-stale-create", name, argOutput, formatJSON)
+	return res.Outcome, err
 }
 
 // SnapshotSave snapshots a running VM under snapName.
@@ -216,15 +210,12 @@ func (e *Engine) SnapshotRemove(ctx context.Context, snapName string) error {
 
 // SnapshotList returns the names of all snapshots in cocoon's local DB.
 func (e *Engine) SnapshotList(ctx context.Context) ([]string, error) {
-	out, err := e.run(ctx, "snapshot", "list", "--format", formatJSON)
-	if err != nil {
-		return nil, err
-	}
-	var snaps []struct {
+	type snapshot struct {
 		Name string `json:"name"`
 	}
-	if err := json.Unmarshal(out, &snaps); err != nil {
-		return nil, fmt.Errorf("parse snapshot list: %w", err)
+	snaps, err := e.runJSON[[]snapshot](ctx, "snapshot list", "snapshot", "list", "--format", formatJSON)
+	if err != nil {
+		return nil, err
 	}
 	names := make([]string, 0, len(snaps))
 	for _, s := range snaps {
@@ -237,16 +228,13 @@ func (e *Engine) SnapshotList(ctx context.Context) ([]string, error) {
 
 // ImageIDs maps each locally stored image's name to its content id.
 func (e *Engine) ImageIDs(ctx context.Context) (map[string]string, error) {
-	out, err := e.run(ctx, "image", "list", "--format", formatJSON)
-	if err != nil {
-		return nil, err
-	}
-	var images []struct {
+	type image struct {
 		ID   string `json:"id"`
 		Name string `json:"name"`
 	}
-	if err := json.Unmarshal(out, &images); err != nil {
-		return nil, fmt.Errorf("parse image list: %w", err)
+	images, err := e.runJSON[[]image](ctx, "image list", "image", "list", "--format", formatJSON)
+	if err != nil {
+		return nil, err
 	}
 	ids := make(map[string]string, len(images))
 	for _, img := range images {
@@ -257,15 +245,7 @@ func (e *Engine) ImageIDs(ctx context.Context) (map[string]string, error) {
 
 // List returns cocoon's view of local VMs.
 func (e *Engine) List(ctx context.Context) ([]types.VMRecord, error) {
-	out, err := e.run(ctx, "vm", "list", "--format", formatJSON)
-	if err != nil {
-		return nil, err
-	}
-	var vms []types.VMRecord
-	if err := json.Unmarshal(out, &vms); err != nil {
-		return nil, fmt.Errorf("parse vm list: %w", err)
-	}
-	return vms, nil
+	return e.runJSON[[]types.VMRecord](ctx, "vm list", "vm", "list", "--format", formatJSON)
 }
 
 // Inspect returns cocoon's view of one VM; ok is false when cocoon has no such VM.
@@ -428,6 +408,18 @@ func (e *Engine) netArgs(name string, key types.PoolKey, cold bool) []string {
 
 func (e *Engine) run(ctx context.Context, args ...string) ([]byte, error) {
 	return e.runFor(ctx, cmdTimeout, cmdTermGrace, args...)
+}
+
+func (e *Engine) runJSON[T any](ctx context.Context, what string, args ...string) (T, error) {
+	var v, zero T
+	out, err := e.run(ctx, args...)
+	if err != nil {
+		return zero, err
+	}
+	if err := json.Unmarshal(out, &v); err != nil {
+		return zero, fmt.Errorf("parse %s: %w", what, err)
+	}
+	return v, nil
 }
 
 func (e *Engine) runFor(ctx context.Context, timeout, termGrace time.Duration, args ...string) ([]byte, error) {

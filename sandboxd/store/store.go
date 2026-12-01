@@ -48,6 +48,12 @@ type Record struct {
 	Labels []byte
 }
 
+type ExportFile struct {
+	Path string
+	Rel  string
+	Size int64
+}
+
 // S3Config selects the bucket of the s3 backend; credentials come from the standard AWS chain, never this config.
 type S3Config struct {
 	Bucket                 string `json:"bucket"`
@@ -114,9 +120,10 @@ func ExportGenHash(meta []byte) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-// WalkExport calls fn for every file under a staged export root with its slash-separated path relative to root; any non-regular entry fails the walk.
-func WalkExport(root string, fn func(rel, path string, info fs.FileInfo) error) error {
-	return filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
+// ExportFiles lists every file under a staged export root with its slash-separated path relative to root; any non-regular entry fails the walk.
+func ExportFiles(root string) ([]ExportFile, error) {
+	var files []ExportFile
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
@@ -138,6 +145,8 @@ func WalkExport(root string, fn func(rel, path string, info fs.FileInfo) error) 
 		if !info.Mode().IsRegular() {
 			return fmt.Errorf("export entry %s is not a regular file (%s)", rel, info.Mode().Type())
 		}
-		return fn(rel, path, info)
+		files = append(files, ExportFile{Path: path, Rel: rel, Size: info.Size()})
+		return nil
 	})
+	return files, err
 }

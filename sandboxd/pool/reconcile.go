@@ -81,7 +81,7 @@ func (m *Manager) Reconcile(ctx context.Context) error {
 			continue
 		}
 		m.addClaimLocked(sb)
-		m.catalog.adoptVolumes(heldVolumes(sb))
+		m.catalog.addHolders(heldVolumes(sb), 1)
 		owned[sb.VMName] = true
 		referenced[sb.HibernateSnap] = true
 	}
@@ -279,7 +279,7 @@ func (m *Manager) holdStaleVolumes(ctx context.Context, name string, rec types.V
 		}
 	}
 	m.mu.Lock()
-	m.catalog.adoptVolumes(holds)
+	m.catalog.addHolders(holds, 1)
 	m.mu.Unlock()
 	return holds
 }

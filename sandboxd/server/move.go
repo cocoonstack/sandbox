@@ -159,14 +159,8 @@ func (s *Server) handleMoveRound(w http.ResponseWriter, r *http.Request) {
 	writeResult(w, r, "move round", id, "move round failed", err, noContent(w))
 }
 
-func (s *Server) handleCommitMove(w http.ResponseWriter, r *http.Request) {
-	req, ok := decodeBodyStrict[moveCommitRequest](w, r)
-	if !ok {
-		return
-	}
-	id := r.PathValue("id")
-	err := s.mgr.CommitMove(r.Context(), id, req.Claim, req.Epoch)
-	writeResult(w, r, "commit move", id, "commit move failed", err, noContent(w))
+func (s *Server) commitMove(ctx context.Context, id string, req moveCommitRequest) error {
+	return s.mgr.CommitMove(ctx, id, req.Claim, req.Epoch)
 }
 
 func (s *Server) handleDropMove(w http.ResponseWriter, r *http.Request) {

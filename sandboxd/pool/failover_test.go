@@ -28,6 +28,13 @@ import (
 	"github.com/cocoonstack/sandbox/sandboxd/types"
 )
 
+var testLogs = &logSink{}
+
+func TestMain(m *testing.M) {
+	*log.GetGlobalLogger() = zerolog.New(testLogs)
+	m.Run()
+}
+
 func TestFailoverArchiveWritesTheRow(t *testing.T) {
 	c := newFailoverCluster(t)
 	a := c.node(t, "a", t.TempDir(), keepAnHour)
@@ -2761,13 +2768,17 @@ func tenantCred(*types.Sandbox) Cred {
 }
 
 type logSink struct {
-	mu  sync.Mutex
-	buf strings.Builder
+	mu        sync.Mutex
+	capturing bool
+	buf       strings.Builder
 }
 
 func (l *logSink) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if !l.capturing {
+		return len(p), nil
+	}
 	return l.buf.Write(p)
 }
 
@@ -2777,14 +2788,18 @@ func (l *logSink) String() string {
 	return l.buf.String()
 }
 
+func (l *logSink) capture(on bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.buf.Reset()
+	l.capturing = on
+}
+
 func captureLogs(t *testing.T) *logSink {
 	t.Helper()
-	sink := &logSink{}
-	logger := log.GetGlobalLogger()
-	prev := *logger
-	*logger = zerolog.New(sink)
-	t.Cleanup(func() { *logger = prev })
-	return sink
+	testLogs.capture(true)
+	t.Cleanup(func() { testLogs.capture(false) })
+	return testLogs
 }
 
 func unnamedRow(t *testing.T, c *failoverCluster, m *Manager, sb *types.Sandbox, woke bool) archives.Record {

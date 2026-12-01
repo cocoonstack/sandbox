@@ -83,51 +83,36 @@ func (e *Engine) dialSilkdSession(ctx context.Context, vsockSocket string) (*sil
 	}, nil
 }
 
-// silkdStream dials per request; the node's own calls are too rare to keep a connection.
-func (e *Engine) silkdStream(ctx context.Context, vsockSocket string, req wire.Request, onFrame func(wire.Response) error) error {
-	s, err := e.dialSilkdSession(ctx, vsockSocket)
-	if err != nil {
-		return err
-	}
-	defer s.close()
-	if err := s.send(req); err != nil {
-		return err
-	}
-	for {
-		frame, err := s.recv()
-		if err != nil {
-			return err
-		}
-		switch resp := frame.(type) {
-		case *wire.Done:
-			return nil
-		case *wire.ErrorResp:
-			return frameErr(resp)
-		default:
-			if err := onFrame(resp); err != nil {
-				return err
-			}
-		}
-	}
-}
-
+// silkdCollect dials per request; the node's own calls are too rare to keep a connection.
 func (e *Engine) silkdCollect[F wire.Response, E any](ctx context.Context, vsockSocket string, req wire.Request, limit int, over error, items func(F) []E) ([]E, error) {
-	var out []E
-	err := e.silkdStream(ctx, vsockSocket, req, func(frame wire.Response) error {
-		resp, ok := frame.(F)
-		if !ok {
-			return frameErr(frame)
-		}
-		out = append(out, items(resp)...)
-		if len(out) > limit {
-			return over
-		}
-		return nil
-	})
+	s, err := e.dialSilkdSession(ctx, vsockSocket)
 	if err != nil {
 		return nil, err
 	}
-	return out, nil
+	defer s.close()
+	if err := s.send(req); err != nil {
+		return nil, err
+	}
+	var out []E
+	for {
+		frame, err := s.recv()
+		if err != nil {
+			return nil, err
+		}
+		switch resp := frame.(type) {
+		case *wire.Done:
+			return out, nil
+		case *wire.ErrorResp:
+			return nil, frameErr(resp)
+		case F:
+			out = append(out, items(resp)...)
+			if len(out) > limit {
+				return nil, over
+			}
+		default:
+			return nil, frameErr(frame)
+		}
+	}
 }
 
 func (e *Engine) silkdList(ctx context.Context, vsockSocket, path string) ([]wire.DirEntry, error) {

@@ -364,12 +364,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/stats", s.requireRoot(s.handleAllStats))
 	mux.HandleFunc("PUT /v1/sandboxes/{id}/instance-metadata", s.requireRoot(s.handleInstanceMetadata))
 	mux.HandleFunc("PUT /v1/sandboxes/{id}/tun", s.requireRoot(s.handleSetTun))
-	mux.HandleFunc("PUT /v1/sandboxes/{id}/egress-limit", s.requireRoot(s.handleSetEgressLimit))
+	mux.HandleFunc("PUT /v1/sandboxes/{id}/egress-limit", s.requireRoot(handleBodyVerb("egress limit", "set egress limit failed", types.EgressLimit.Validate, s.mgr.SetEgressLimit)))
 	mux.HandleFunc("POST /v1/sandboxes/{id}/balloon", s.requireRoot(s.handleSetBalloon))
-	mux.HandleFunc("POST /v1/sandboxes/{id}/resize", s.requireRoot(s.handleResize))
+	mux.HandleFunc("POST /v1/sandboxes/{id}/resize", s.requireRoot(handleBodyVerb("resize", "resize failed", nil, s.resize)))
 	mux.HandleFunc("GET /v1/sandboxes/{id}/env", s.requireToken(s.handleGetEnv))
-	mux.HandleFunc("PUT /v1/sandboxes/{id}/env", s.requireToken(s.handleSetEnv))
-	mux.HandleFunc("PATCH /v1/sandboxes/{id}/env", s.requireToken(s.handlePatchEnv))
+	mux.HandleFunc("PUT /v1/sandboxes/{id}/env", s.requireToken(handleBodyVerb("env", "set env failed", validEnv, s.setEnv)))
+	mux.HandleFunc("PATCH /v1/sandboxes/{id}/env", s.requireToken(handleBodyVerb("env", "patch env failed", validEnvPatch, s.patchEnv)))
 	mux.HandleFunc("POST /v1/sandboxes/{id}/fork", s.requireToken(s.handleFork))
 	mux.HandleFunc("POST /v1/sandboxes/{id}/promote", s.requireToken(s.handlePromote))
 	mux.HandleFunc("POST /v1/sandboxes/{id}/preview", s.requireToken(s.handlePreview))
@@ -390,7 +390,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/sandboxes/{id}/move", s.requireRoot(s.handleMove))
 	mux.HandleFunc("POST /v1/moves/{id}", s.requireRoot(s.handleAdmitMove))
 	mux.HandleFunc("PUT /v1/moves/{id}/rounds/{n}", s.requireRoot(s.handleMoveRound))
-	mux.HandleFunc("POST /v1/moves/{id}/commit", s.requireRoot(s.handleCommitMove))
+	mux.HandleFunc("POST /v1/moves/{id}/commit", s.requireRoot(handleBodyVerb("commit move", "commit move failed", nil, s.commitMove)))
 	mux.HandleFunc("DELETE /v1/moves/{id}", s.requireRoot(s.handleDropMove))
 	mux.HandleFunc("POST /v1/drain", s.requireRoot(s.handleDrain))
 	mux.HandleFunc("DELETE /v1/drain", s.requireRoot(s.handleUndrain))
@@ -662,24 +662,12 @@ func (s *Server) handleGetEnv(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) handleSetEnv(w http.ResponseWriter, r *http.Request) {
-	req, ok := decodeBodyStrict[SandboxEnv](w, r)
-	if !ok || !validRequest(w, req.Env.Validate()) {
-		return
-	}
-	id := r.PathValue("id")
-	err := s.mgr.SetEnv(r.Context(), id, req.Env, tenantFrom(r.Context()))
-	writeResult(w, r, "env", id, "set env failed", err, noContent(w))
+func (s *Server) setEnv(ctx context.Context, id string, req SandboxEnv) error {
+	return s.mgr.SetEnv(ctx, id, req.Env, tenantFrom(ctx))
 }
 
-func (s *Server) handlePatchEnv(w http.ResponseWriter, r *http.Request) {
-	req, ok := decodeBodyStrict[SandboxEnvPatch](w, r)
-	if !ok || !validRequest(w, req.Env.Validate()) {
-		return
-	}
-	id := r.PathValue("id")
-	err := s.mgr.PatchEnv(r.Context(), id, req.Env, tenantFrom(r.Context()))
-	writeResult(w, r, "env", id, "patch env failed", err, noContent(w))
+func (s *Server) patchEnv(ctx context.Context, id string, req SandboxEnvPatch) error {
+	return s.mgr.PatchEnv(ctx, id, req.Env, tenantFrom(ctx))
 }
 
 func (s *Server) handleSetTun(w http.ResponseWriter, r *http.Request) {
@@ -696,16 +684,6 @@ func (s *Server) handleSetTun(w http.ResponseWriter, r *http.Request) {
 	writeResult(w, r, "tun", id, "set tun failed", err, noContent(w))
 }
 
-func (s *Server) handleSetEgressLimit(w http.ResponseWriter, r *http.Request) {
-	req, ok := decodeBodyStrict[types.EgressLimit](w, r)
-	if !ok || !validRequest(w, req.Validate()) {
-		return
-	}
-	id := r.PathValue("id")
-	err := s.mgr.SetEgressLimit(r.Context(), id, req)
-	writeResult(w, r, "egress limit", id, "set egress limit failed", err, noContent(w))
-}
-
 func (s *Server) handleSetBalloon(w http.ResponseWriter, r *http.Request) {
 	req, ok := decodeBodyStrict[BalloonRequest](w, r)
 	if !ok {
@@ -716,14 +694,8 @@ func (s *Server) handleSetBalloon(w http.ResponseWriter, r *http.Request) {
 	writeResult(w, r, "balloon", id, "balloon failed", err, func() { writeJSON(w, http.StatusOK, b) })
 }
 
-func (s *Server) handleResize(w http.ResponseWriter, r *http.Request) {
-	req, ok := decodeBodyStrict[ResizeRequest](w, r)
-	if !ok {
-		return
-	}
-	id := r.PathValue("id")
-	err := s.mgr.Resize(r.Context(), id, req.Size)
-	writeResult(w, r, "resize", id, "resize failed", err, noContent(w))
+func (s *Server) resize(ctx context.Context, id string, req ResizeRequest) error {
+	return s.mgr.Resize(ctx, id, req.Size)
 }
 
 func (s *Server) handleSandboxVerb(verb string, do func(ctx context.Context, id string, cred pool.Cred) error) http.HandlerFunc {
@@ -1110,4 +1082,12 @@ func tokenMatches(want, got string) bool {
 
 func templateKey(q url.Values) types.PoolKey {
 	return types.PoolKey{Template: q.Get("template"), Net: types.NetShape(q.Get("net")), Size: types.Size(q.Get("size"))}.Defaulted()
+}
+
+func validEnv(req SandboxEnv) error {
+	return req.Env.Validate()
+}
+
+func validEnvPatch(req SandboxEnvPatch) error {
+	return req.Env.Validate()
 }

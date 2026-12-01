@@ -152,7 +152,7 @@ func (m *Manager) beginMove(ctx context.Context, sb *types.Sandbox, to string) (
 		return 0, err
 	}
 	m.mu.Lock()
-	settled := m.claimed[sb.ID] == sb && !sb.MoveIn && sb.MoveOut == nil
+	settled := m.holdsLocked(sb) && !sb.MoveIn && sb.MoveOut == nil
 	m.mu.Unlock()
 	if !ok || rec.State != moves.Committed || !settled {
 		return 0, moves.ErrLost
@@ -360,7 +360,7 @@ func (m *Manager) settleMoveOut(ctx context.Context, sb *types.Sandbox, mv *outM
 func (m *Manager) abortMoveOut(ctx context.Context, sb *types.Sandbox, mv *outMove, aborted int64) error {
 	logger := log.WithFunc("pool.abortMoveOut")
 	m.mu.Lock()
-	vm, live := sb.VMName, m.claimed[sb.ID] == sb
+	vm, live := sb.VMName, m.holdsLocked(sb)
 	if live && (mv.final || sb.ReplicaCk == "" && !sb.ReplicaAt.IsZero()) {
 		sb.ReplicaDue = true
 	}
@@ -433,27 +433,12 @@ func (m *Manager) lockServing(sb *types.Sandbox) error {
 	}
 	sb.Transition.Lock()
 	m.mu.Lock()
-	heldErr, paused := m.heldErrLocked(sb), m.pausedForMoveLocked(sb)
+	err := m.servingErrLocked(sb)
 	m.mu.Unlock()
-	switch {
-	case heldErr != nil:
+	if err != nil {
 		sb.Transition.Unlock()
-		return heldErr
-	case paused:
-		sb.Transition.Unlock()
-		return ErrEvacuating
 	}
-	return nil
-}
-
-func (m *Manager) heldErrLocked(sb *types.Sandbox) error {
-	switch cur := m.claimed[sb.ID]; {
-	case cur == nil:
-		return ErrUnknownSandbox
-	case cur != sb:
-		return ErrReplaced
-	}
-	return nil
+	return err
 }
 
 func (m *Manager) lockTransition(sb *types.Sandbox) error {
@@ -465,12 +450,12 @@ func (m *Manager) lockTransition(sb *types.Sandbox) error {
 	}
 	sb.Transition.Lock()
 	m.mu.Lock()
-	cur, moving := m.claimed[sb.ID], m.midMoveLocked(sb)
+	heldErr, moving := m.heldErrLocked(sb), m.midMoveLocked(sb)
 	m.mu.Unlock()
 	switch {
-	case cur != nil && cur != sb:
+	case errors.Is(heldErr, ErrReplaced):
 		sb.Transition.Unlock()
-		return ErrReplaced
+		return heldErr
 	case moving:
 		sb.Transition.Unlock()
 		return ErrEvacuating

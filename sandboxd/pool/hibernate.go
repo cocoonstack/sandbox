@@ -93,7 +93,7 @@ func (m *Manager) hibernateLocked(ctx context.Context, sb *types.Sandbox) error 
 		}
 		return nil
 	}
-	if err := m.diskErr(); err != nil {
+	if err := m.pressure.diskErr(); err != nil {
 		return fmt.Errorf("hibernate %s: %w", sb.ID, err)
 	}
 	// A started transition must finish, or the record disagrees with the VM
@@ -292,19 +292,12 @@ func (m *Manager) idleOnce(ctx context.Context) {
 		victims = append(victims, sb)
 	}
 	m.mu.Unlock()
-	if len(victims) == 0 {
-		m.sweeps.idle.Store(false)
-		return
-	}
+	logger := log.WithFunc("pool.idleOnce")
 	// Hibernates are seconds-long engine snapshots, so fan out off the housekeeping loop
-	go func() {
-		defer m.sweeps.idle.Store(false)
-		logger := log.WithFunc("pool.idleOnce")
-		m.runBounded(ctx, len(victims), func(ctx context.Context, i int) {
-			sb := victims[i]
-			logSweepResult(ctx, logger, m.idleHibernate(ctx, sb, now), "idle-hibernated "+sb.ID, "idle-hibernate "+sb.ID)
-		}).Wait()
-	}()
+	m.sweepBounded(ctx, &m.sweeps.idle, len(victims), func(ctx context.Context, i int) {
+		sb := victims[i]
+		logSweepResult(ctx, logger, m.idleHibernate(ctx, sb, now), "idle-hibernated "+sb.ID, "idle-hibernate "+sb.ID)
+	})
 }
 
 func (m *Manager) idleHibernate(ctx context.Context, sb *types.Sandbox, sweepStart time.Time) error {
@@ -370,11 +363,11 @@ func (m *Manager) settlePendingSnap(ctx context.Context, sb *types.Sandbox) (ado
 		return false, fmt.Errorf("resolve hibernate intent %s: %w", sb.ID, err)
 	}
 	m.mu.Lock()
-	live := m.claimed[sb.ID] == sb
+	heldErr := m.heldErrLocked(sb)
 	pending := sb.PendingSnap
 	exists := slices.Contains(snaps, pending)
 	var js claimSnapshot
-	if live {
+	if heldErr == nil {
 		if exists {
 			sb.HibernateSnap = pending
 			m.forgetHostEnvLocked(sb)
@@ -387,15 +380,14 @@ func (m *Manager) settlePendingSnap(ctx context.Context, sb *types.Sandbox) (ado
 		js = m.store.set(sb)
 	}
 	m.mu.Unlock()
-	if !live {
+	if heldErr != nil {
 		// Release captured an empty HibernateSnap, so a completed hibernate's snapshot is an orphan
 		if exists {
 			m.dropSnap(ctx, pending)
 		}
-		return false, ErrUnknownSandbox
+		return false, heldErr
 	}
-	if err := m.store.commit(js); err != nil {
-		m.store.recommit(ctx, js)
+	if err := m.store.commitOrRecommit(ctx, js); err != nil {
 		return exists, fmt.Errorf("resolve hibernate intent %s: persist: %w", sb.ID, err)
 	}
 	return exists, nil

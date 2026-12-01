@@ -15,7 +15,7 @@ import (
 )
 
 func (m *Manager) replicateOnce(ctx context.Context) {
-	if m.archives == nil || m.isFenced() || !m.replicating.CompareAndSwap(false, true) {
+	if m.archives == nil || m.isFenced() || !m.sweeps.replicate.CompareAndSwap(false, true) {
 		return
 	}
 	now, v := time.Now(), m.view.Load()
@@ -52,24 +52,17 @@ func (m *Manager) replicateOnce(ctx context.Context) {
 	}
 	m.mu.Unlock()
 	m.replicas = next
-	if len(due)+len(retire) == 0 {
-		m.replicating.Store(false)
-		return
-	}
 	logger := log.WithFunc("pool.replicateOnce")
-	go func() {
-		defer m.replicating.Store(false)
-		m.runBounded(ctx, len(due)+len(retire), func(ctx context.Context, i int) {
-			if i >= len(due) {
-				m.retireReplica(ctx, retire[i-len(due)])
-				return
-			}
-			sb := due[i]
-			if err := m.replicate(ctx, sb); err != nil && !benignSweepErr(err) {
-				logger.Warnf(ctx, "replicate %s, retrying next interval: %v", sb.ID, err)
-			}
-		}).Wait()
-	}()
+	m.sweepBounded(ctx, &m.sweeps.replicate, len(due)+len(retire), func(ctx context.Context, i int) {
+		if i >= len(due) {
+			m.retireReplica(ctx, retire[i-len(due)])
+			return
+		}
+		sb := due[i]
+		if err := m.replicate(ctx, sb); err != nil && !benignSweepErr(err) {
+			logger.Warnf(ctx, "replicate %s, retrying next interval: %v", sb.ID, err)
+		}
+	})
 }
 
 // replicable excludes a claim that is paused, mid-move, archived or archiving, failed, or whose tenant was removed; callers hold m.mu.
@@ -78,7 +71,7 @@ func (m *Manager) replicable(sb *types.Sandbox) bool {
 }
 
 func (m *Manager) replicate(ctx context.Context, sb *types.Sandbox) error {
-	if err := m.diskErr(); err != nil {
+	if err := m.pressure.diskErr(); err != nil {
 		return fmt.Errorf("replicate %s: %w", sb.ID, err)
 	}
 	sb.Transition.Lock()
@@ -116,7 +109,7 @@ func (m *Manager) replicate(ctx context.Context, sb *types.Sandbox) error {
 	var intent claimSnapshot
 	var refusal error
 	switch {
-	case m.claimed[sb.ID] != sb || sb.ArchiveCk != "" || sb.ArchivePending != "" || m.midMoveLocked(sb):
+	case !m.holdsLocked(sb) || sb.ArchiveCk != "" || sb.ArchivePending != "" || m.midMoveLocked(sb):
 		refusal = errWokeMeanwhile
 	case m.hasVolumeHolds(sb):
 		refusal = ErrVolumeCapture
@@ -233,6 +226,12 @@ func (m *Manager) clearReplicaIntent(ctx context.Context, sb *types.Sandbox, ck 
 func (m *Manager) retireReplica(ctx context.Context, sb *types.Sandbox) {
 	sb.Transition.Lock()
 	defer sb.Transition.Unlock()
+	m.mu.Lock()
+	held := m.holdsLocked(sb)
+	m.mu.Unlock()
+	if !held {
+		return
+	}
 	if err := m.dropReplica(ctx, sb); err != nil && !benignSweepErr(err) {
 		log.WithFunc("pool.retireReplica").Warnf(ctx, "stop replicating %s: %v", sb.ID, err)
 	}

@@ -333,7 +333,7 @@ func TestVolumeHoldsRejectCaptureBeforeTrim(t *testing.T) {
 					t.Fatalf("beginVolumeRun: %v", err)
 				}
 				m.mu.Lock()
-				m.catalog.adoptVolumes(held)
+				m.catalog.addHolders(held, 1)
 				run.holds = held
 				m.mu.Unlock()
 				defer m.finishVolumeRun(sb, run)

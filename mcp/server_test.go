@@ -181,7 +181,7 @@ func TestCloseBoxesWaitsForEveryReleaseOnce(t *testing.T) {
 		t.Fatalf("server: %v", err)
 	}
 	for _, id := range []string{"sb_a", "sb_b", "sb_c"} {
-		srv.trackBox(srv.client.Attach(addr, id, "tok"))
+		srv.put(srv.boxes, id, srv.client.Attach(addr, id, "tok"))
 	}
 	var wg sync.WaitGroup
 	called := make(chan struct{}, 2)

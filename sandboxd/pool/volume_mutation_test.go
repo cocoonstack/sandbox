@@ -1012,7 +1012,7 @@ func beginAdmittedVolumeRun(t *testing.T, m *Manager, sb *types.Sandbox) *volume
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	transient := []types.Volume{{Name: "data", Mount: "/volumes/data"}}
-	m.catalog.adoptVolumes(transient)
+	m.catalog.addHolders(transient, 1)
 	run.holds = append(run.holds, transient...)
 	return run
 }

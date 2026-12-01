@@ -64,12 +64,6 @@ var (
 	}}
 )
 
-type publishFile struct {
-	path string
-	rel  string
-	size int64
-}
-
 type manifest struct {
 	Lineage string         `json:"lineage"`
 	Files   []manifestFile `json:"files"`
@@ -427,13 +421,13 @@ func (s *Store) prepare(ctx context.Context, staging, id, lineage string, digest
 		return "", nil, fmt.Errorf("staging has no %s: %w", store.MetaFile, err)
 	}
 	gen := store.ExportGen(metaRaw)
-	files, err := publishFiles(staging)
+	files, err := store.ExportFiles(filepath.Join(staging, store.ExportDir))
 	if err != nil {
 		return "", nil, err
 	}
 	man := manifest{Lineage: lineage, Files: make([]manifestFile, len(files))}
 	for i, file := range files {
-		man.Files[i] = manifestFile{Path: file.rel, Size: file.size}
+		man.Files[i] = manifestFile{Path: file.Rel, Size: file.Size}
 	}
 	if err = validateManifest(man); err != nil {
 		return "", nil, err
@@ -722,14 +716,14 @@ type chunkUploader struct {
 	have map[string]struct{}
 }
 
-func (u *chunkUploader) scan(ctx context.Context, file publishFile) (store.DigestFile, manifestFile, error) {
-	f, err := os.Open(file.path)
+func (u *chunkUploader) scan(ctx context.Context, file store.ExportFile) (store.DigestFile, manifestFile, error) {
+	f, err := os.Open(file.Path)
 	if err != nil {
 		return store.DigestFile{}, manifestFile{}, err
 	}
 	defer func() { _ = f.Close() }()
-	entry := manifestFile{Path: file.rel, Size: file.size}
-	digest, err := store.ScanFile(f, file.rel, file.size, getChunkBuf, func(c store.Chunk) error {
+	entry := manifestFile{Path: file.Rel, Size: file.Size}
+	digest, err := store.ScanFile(f, file.Rel, file.Size, getChunkBuf, func(c store.Chunk) error {
 		entry.Chunks = append(entry.Chunks, manifestChunk{Index: c.Index, SHA256: c.SHA256})
 		return u.upload(ctx, c)
 	})
@@ -781,15 +775,6 @@ type cutRetryer struct{ aws.RetryerV2 }
 
 func (r cutRetryer) IsErrorRetryable(err error) bool {
 	return errors.Is(err, io.ErrUnexpectedEOF) || r.RetryerV2.IsErrorRetryable(err)
-}
-
-func publishFiles(staging string) ([]publishFile, error) {
-	var files []publishFile
-	err := store.WalkExport(filepath.Join(staging, store.ExportDir), func(rel, abs string, info fs.FileInfo) error {
-		files = append(files, publishFile{path: abs, rel: rel, size: info.Size()})
-		return nil
-	})
-	return files, err
 }
 
 func validateManifest(man manifest) error {

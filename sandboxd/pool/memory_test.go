@@ -44,7 +44,7 @@ func TestMemoryLimitCrossings(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			m := memoryManager(t, tt.limit)
 			observeSignals(t, m, tt.anon, tt.swap, tt.cache, tt.psi)
-			if got := m.memoryLow.Load(); got != tt.low {
+			if got := m.pressure.memoryLow.Load(); got != tt.low {
 				t.Errorf("memory low %v, want %v", got, tt.low)
 			}
 			if _, g := m.Info(); tt.limit.Anon != "" && int64(g.AnonBytes) != tt.anon+tt.swap-tt.cache {
@@ -102,7 +102,7 @@ func TestMemoryOverLimitStillArchives(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		m := newTestManager(t, newFakeEngine(), archivePool(keepAnHour))
 		sb := mustClaim(t, m, testKey)
-		m.memoryLow.Store(true)
+		m.pressure.memoryLow.Store(true)
 
 		backdate(m, sb, 5*time.Second)
 		sweepIdle(t, m)
@@ -148,18 +148,18 @@ func TestMemoryOverLimitParksRefill(t *testing.T) {
 func TestAnUnreadableSignalDoesNotHoldTheNodeLow(t *testing.T) {
 	m := memoryManager(t, config.MemoryLimit{Anon: "300G", PSISomeAvg10: 40})
 	observeAnon(t, m, 301*units.GiB)
-	if !m.memoryLow.Load() || !m.memoryReadFailed.Load() {
-		t.Errorf("anon over with no PSI: low %v, failed %v, want both set", m.memoryLow.Load(), m.memoryReadFailed.Load())
+	if !m.pressure.memoryLow.Load() || !m.pressure.memoryReadFailed.Load() {
+		t.Errorf("anon over with no PSI: low %v, failed %v, want both set", m.pressure.memoryLow.Load(), m.pressure.memoryReadFailed.Load())
 	}
 
 	observeAnon(t, m, 299*units.GiB)
-	if m.memoryLow.Load() {
+	if m.pressure.memoryLow.Load() {
 		t.Error("anon under with no PSI left the node low")
 	}
 
 	observeSignals(t, m, 299*units.GiB, 0, 0, "0.00")
-	if m.memoryLow.Load() || m.memoryReadFailed.Load() {
-		t.Errorf("after the read recovered: low %v, failed %v, want both clear", m.memoryLow.Load(), m.memoryReadFailed.Load())
+	if m.pressure.memoryLow.Load() || m.pressure.memoryReadFailed.Load() {
+		t.Errorf("after the read recovered: low %v, failed %v, want both clear", m.pressure.memoryLow.Load(), m.pressure.memoryReadFailed.Load())
 	}
 }
 
@@ -168,7 +168,7 @@ func TestRemovingTheMemoryLimitClearsTheState(t *testing.T) {
 	observeAnon(t, m, 301*units.GiB)
 
 	editView(m, func(v *configView) { v.memoryAnon = 0 })
-	m.checkMemory(t.Context())
+	m.pressure.checkMemory(t.Context(), m.view.Load(), m.procDir)
 	if _, g := m.Info(); g.MemoryLow || g.AnonBytes != 0 {
 		t.Errorf("gauges %+v, want no memory state with the limit off", g)
 	}
@@ -196,8 +196,8 @@ func TestAnArchivedWakeOnASqueezedOwnerMovesToAPeerWithRoom(t *testing.T) {
 	free := c.node(t, "c", t.TempDir(), keepAnHour)
 	sb := mustClaim(t, a, testKey)
 	mustArchive(t, a, sb)
-	a.memoryLow.Store(true)
-	b.memoryLow.Store(true)
+	a.pressure.memoryLow.Store(true)
+	b.pressure.memoryLow.Store(true)
 	if err := wakeClaim(t, a, sb); !errors.Is(err, ErrUnknownSandbox) {
 		t.Fatalf("wake on a squeezed owner: %v, want ErrUnknownSandbox once a peer took it", err)
 	}
@@ -221,8 +221,8 @@ func TestAnArchivedWakeNoPeerAdoptsRunsOnTheSqueezedOwner(t *testing.T) {
 	sb, second := mustClaim(t, a, testKey), mustClaim(t, a, testKey)
 	mustArchive(t, a, sb)
 	mustArchive(t, a, second)
-	a.memoryLow.Store(true)
-	b.memoryLow.Store(true)
+	a.pressure.memoryLow.Store(true)
+	b.pressure.memoryLow.Store(true)
 	if err := wakeClaim(t, a, sb); err != nil {
 		t.Fatalf("wake with every node squeezed: %v, want it woken on the owner", err)
 	}
@@ -243,8 +243,8 @@ func TestAFallbackWakeCountsOnlyOnceItWakes(t *testing.T) {
 	a, b := c.pair(t)
 	sb := mustClaim(t, a, testKey)
 	mustArchive(t, a, sb)
-	a.memoryLow.Store(true)
-	b.memoryLow.Store(true)
+	a.pressure.memoryLow.Store(true)
+	b.pressure.memoryLow.Store(true)
 	failing := &failingFetchStore{Store: a.ckpts}
 	failing.fail.Store(true)
 	a.ckpts = failing
@@ -270,7 +270,7 @@ func TestASqueezedNodeAdoptsForRecoveryButNotForAWake(t *testing.T) {
 	mustArchive(t, a, sb)
 	c.expire("a")
 	a.Drain(t.Context())
-	b.memoryLow.Store(true)
+	b.pressure.memoryLow.Store(true)
 	if adopted, err := b.Adopt(t.Context(), sb.ID, Cred{Token: sb.Token}, true); err != nil || adopted {
 		t.Fatalf("adopt for a wake on a squeezed node: %v %v, want refused", adopted, err)
 	}
@@ -282,7 +282,7 @@ func TestASqueezedNodeStillWakesWhatCannotMove(t *testing.T) {
 	a := c.node(t, "a", t.TempDir(), keepAnHour)
 	slept := mustClaim(t, a, testKey)
 	hibernateClaim(t, a, slept)
-	a.memoryLow.Store(true)
+	a.pressure.memoryLow.Store(true)
 	if err := wakeClaim(t, a, slept); err != nil {
 		t.Errorf("wake of a hibernated claim on a squeezed node: %v, want it admitted since its snapshot is local", err)
 	}
@@ -292,7 +292,7 @@ func TestASqueezedNodeStillWakesWhatCannotMove(t *testing.T) {
 	n := local.node(t, "n", t.TempDir(), keepAnHour)
 	archived := mustClaim(t, n, testKey)
 	mustArchive(t, n, archived)
-	n.memoryLow.Store(true)
+	n.pressure.memoryLow.Store(true)
 	if err := wakeClaim(t, n, archived); err != nil {
 		t.Errorf("archived wake on a squeezed node without failover: %v, want it admitted since no peer can adopt", err)
 	}
@@ -333,7 +333,7 @@ func observeMeminfo(t *testing.T, m *Manager, anon, swap, cache int64) {
 	if err := os.WriteFile(filepath.Join(m.procDir, "meminfo"), []byte(meminfo), 0o600); err != nil {
 		t.Fatalf("write meminfo: %v", err)
 	}
-	m.checkMemory(t.Context())
+	m.pressure.checkMemory(t.Context(), m.view.Load(), m.procDir)
 }
 
 type failingFetchStore struct {

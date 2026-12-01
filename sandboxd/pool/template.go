@@ -54,7 +54,7 @@ func (m *Manager) Promote(ctx context.Context, id string, cred Cred, template, t
 	if !m.tunState(sb).On {
 		return types.PoolKey{}, "", ErrTunOffPromote
 	}
-	if err := m.diskErr(); err != nil {
+	if err := m.pressure.diskErr(); err != nil {
 		return types.PoolKey{}, "", fmt.Errorf("promote %s: %w", sb.ID, err)
 	}
 	key := types.PoolKey{Template: template, Net: sb.Key.Net, Size: sb.Key.Size}
@@ -102,10 +102,7 @@ func (m *Manager) DeleteTemplate(ctx context.Context, key types.PoolKey, tenant,
 	}
 	id := store.TemplateID(key.Hash())
 	defer m.recs.lockRec(id)()
-	if err := m.ownedTemplate(ctx, id, tenant); err != nil {
-		return err
-	}
-	if err := m.checkTemplateDigest(ctx, id, digest); err != nil {
+	if err := m.ownedTemplate(ctx, id, tenant, digest); err != nil {
 		return err
 	}
 	if err := m.tpls.Delete(ctx, id); err != nil {
@@ -144,11 +141,8 @@ func (m *Manager) SetTemplateLabels(ctx context.Context, key types.PoolKey, labe
 	}
 	id := store.TemplateID(key.Hash())
 	defer m.recs.lockRec(id)()
-	err := m.ownedTemplate(ctx, id, tenant)
+	err := m.ownedTemplate(ctx, id, tenant, digest)
 	if err != nil {
-		return err
-	}
-	if err = m.checkTemplateDigest(ctx, id, digest); err != nil {
 		return err
 	}
 	var payload []byte
@@ -234,14 +228,11 @@ func (m *Manager) loadTemplates(ctx context.Context) {
 	}
 }
 
-// ownedTemplate is ErrUnknownTemplate for a record that is absent or that tenant does not own; root owns every record.
-func (m *Manager) ownedTemplate(ctx context.Context, id, tenant string) error {
+// ownedTemplate is ErrUnknownTemplate for a record that is absent or that tenant does not own, then ErrTemplateReplaced for a digest the record does not hold; root owns every record.
+func (m *Manager) ownedTemplate(ctx context.Context, id, tenant, digest string) error {
 	raw, err := m.tpls.ReadMeta(ctx, id)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return ErrUnknownTemplate
-		}
-		return fmt.Errorf("read template: %w", err)
+		return storeErr(err, ErrUnknownTemplate, "read template")
 	}
 	if tenant != "" {
 		var rec templateRecord
@@ -249,10 +240,6 @@ func (m *Manager) ownedTemplate(ctx context.Context, id, tenant string) error {
 			return ErrUnknownTemplate
 		}
 	}
-	return nil
-}
-
-func (m *Manager) checkTemplateDigest(ctx context.Context, id, digest string) error {
 	if digest == "" {
 		return nil
 	}

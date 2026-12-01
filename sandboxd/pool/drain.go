@@ -83,7 +83,7 @@ func (m *Manager) evacuateOne(ctx context.Context, e *evacuation, sb *types.Sand
 		return
 	}
 	m.mu.Lock()
-	skip := err != nil && m.claimed[sb.ID] == sb
+	skip := err != nil && m.holdsLocked(sb)
 	delete(e.pending, sb.ID)
 	m.mu.Unlock()
 	if skip {
@@ -98,7 +98,7 @@ func (m *Manager) evacuateClaim(ctx context.Context, sb *types.Sandbox) error {
 	m.mu.Lock()
 	_, archiving := m.archiving[sb.ID]
 	busy := archiving || m.midMoveLocked(sb)
-	gone := m.claimed[sb.ID] != sb || !m.evacuatingLocked(sb.ID)
+	gone := !m.holdsLocked(sb) || !m.evacuatingLocked(sb.ID)
 	archived, tenantGone := sb.ArchiveCk != "", m.tenantGone(sb.Tenant)
 	pause := !gone && !tenantGone && !busy && !archived
 	if pause {
@@ -125,7 +125,7 @@ func (m *Manager) evacuateClaim(ctx context.Context, sb *types.Sandbox) error {
 // handOff releases an archived claim's row and asks a peer to adopt it, one that could wake it when room is set; the caller holds Transition.
 func (m *Manager) handOff(ctx context.Context, sb *types.Sandbox, room bool) error {
 	m.mu.Lock()
-	live, archived := m.claimed[sb.ID] == sb && (room || m.evacuatingLocked(sb.ID)), sb.ArchiveCk != ""
+	live, archived := m.holdsLocked(sb) && (room || m.evacuatingLocked(sb.ID)), sb.ArchiveCk != ""
 	epoch, token := sb.ArchiveEpoch, sb.Token
 	if sb.TokenSHA256 != "" {
 		token = ""

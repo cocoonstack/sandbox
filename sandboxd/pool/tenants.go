@@ -42,9 +42,7 @@ func (m *Manager) Tenants(ctx context.Context, after string, limit int) (TenantP
 	}
 	more := len(records) > limit
 	records = records[:min(len(records), limit)]
-	m.mu.Lock()
-	live := maps.Clone(m.tenantLive)
-	m.mu.Unlock()
+	live := m.TenantClaims()
 	page := TenantPage{Tenants: make([]TenantInfo, 0, len(records)), Digest: m.tenants.Digest()}
 	for _, r := range records {
 		page.Tenants = append(page.Tenants, TenantInfo{Name: r.Name, MaxClaims: r.MaxClaims, EgressClass: r.EgressClass, Claims: live[r.Name]})
