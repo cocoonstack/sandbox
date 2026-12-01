@@ -432,6 +432,7 @@ func (p *Proxy) relay(w http.ResponseWriter, r *http.Request, ev Event, rule Rul
 	t = p.begin(ev)
 	if out.Body != nil && out.Body != http.NoBody {
 		t.body = meteredBody{r: out.Body, p: p, n: &t.sent, Closer: out.Body}
+		t.body.eof.Store(out.Body != r.Body)
 		out.Body = &t.body
 	}
 	var failed bool
@@ -454,9 +455,6 @@ func (p *Proxy) relay(w http.ResponseWriter, r *http.Request, ev Event, rule Rul
 	defer func() { _ = resp.Body.Close() }()
 	maps.Copy(w.Header(), resp.Header)
 	stripHop(w.Header())
-	if !t.uploaded(out.ContentLength) {
-		w.Header().Set("Connection", "close")
-	}
 	var src io.Reader = resp.Body
 	if sc != nil {
 		sc.header(w.Header())
@@ -464,6 +462,9 @@ func (p *Proxy) relay(w http.ResponseWriter, r *http.Request, ev Event, rule Rul
 		buf := copyBufs.Get().(*[]byte)
 		defer copyBufs.Put(buf)
 		src = newScrubReader(resp.Body, sc, *buf)
+	}
+	if !t.uploaded(out.ContentLength) {
+		w.Header().Set("Connection", "close")
 	}
 	t.resp = meter{r: src, p: p, rx: true, n: &t.received}
 	src = &t.resp

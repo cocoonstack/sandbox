@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -703,20 +704,19 @@ func TestAGuestThatStopsItsUploadAtAnEarlyAnswerGetsTheWholeReplyAndAClose(t *te
 			if _, err := fmt.Fprintf(tc, "POST %s HTTP/1.1\r\nHost: example.com\r\nContent-Length: %d\r\n\r\n%s", tt.target, len(upload), upload[:1<<10]); err != nil {
 				t.Fatalf("write the request head: %v", err)
 			}
+			sent := 1 << 10
 			var stop atomic.Bool
 			var wg sync.WaitGroup
 			wg.Go(func() {
-				for part := range slices.Chunk([]byte(upload[1<<10:]), 1<<10) {
+				for ; sent < len(upload) && !stop.Load(); sent += 1 << 10 {
 					time.Sleep(5 * time.Millisecond)
-					if stop.Load() {
-						return
-					}
-					if _, err := tc.Write(part); err != nil {
+					if _, err := io.WriteString(tc, upload[sent:sent+1<<10]); err != nil {
 						return
 					}
 				}
 			})
-			resp, err := http.ReadResponse(bufio.NewReader(tc), nil)
+			br := bufio.NewReader(tc)
+			resp, err := http.ReadResponse(br, nil)
 			stop.Store(true)
 			wg.Wait()
 			if err != nil {
@@ -728,6 +728,12 @@ func TestAGuestThatStopsItsUploadAtAnEarlyAnswerGetsTheWholeReplyAndAClose(t *te
 			}
 			if body, err := io.ReadAll(resp.Body); err != nil || string(body) != reply || !resp.Close {
 				t.Errorf("a guest that stopped sending read %d of %d reply bytes, err %v, Connection: close %t; want the whole reply and a close", len(body), len(reply), err, resp.Close)
+			}
+			if _, err := io.WriteString(tc, upload[sent:]); err != nil {
+				t.Fatalf("write the rest of the upload: %v", err)
+			}
+			if _, err := br.ReadByte(); !errors.Is(err, io.EOF) && !errors.Is(err, syscall.ECONNRESET) {
+				t.Errorf("after the reply and the rest of the upload the connection gave %v, want it closed", err)
 			}
 		})
 	}
