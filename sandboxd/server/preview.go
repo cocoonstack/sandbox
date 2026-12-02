@@ -111,7 +111,7 @@ func (p *PreviewServer) serve(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *PreviewServer) proxyLocal(w http.ResponseWriter, r *http.Request, claims previewClaims) {
-	up := duplex(w, r)
+	up := trackUpload(r)
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out.URL.Scheme = "http"
@@ -146,7 +146,7 @@ func (p *PreviewServer) proxyLocal(w http.ResponseWriter, r *http.Request, claim
 
 func (p *PreviewServer) forward(w http.ResponseWriter, r *http.Request, owner string) {
 	target := &url.URL{Scheme: "http", Host: owner}
-	up := duplex(w, r)
+	up := trackUpload(r)
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)
@@ -225,11 +225,10 @@ type uploadBody struct {
 	closed atomic.Bool
 }
 
-func duplex(w http.ResponseWriter, r *http.Request) *uploadBody {
+func trackUpload(r *http.Request) *uploadBody {
 	up := &uploadBody{r: r.Body}
 	up.eof.Store(r.ContentLength == 0)
 	r.Body = up
-	_ = http.NewResponseController(w).EnableFullDuplex()
 	return up
 }
 

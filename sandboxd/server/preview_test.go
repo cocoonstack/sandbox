@@ -248,7 +248,7 @@ func TestPreviewRelaysAWholeReplyWhenTheGuestAnswersBeforeTheUploadEnds(t *testi
 	reply := strings.Repeat("r", 256<<10)
 	for _, tt := range []struct {
 		name  string
-		front func(*testing.T, http.Handler) (string, *httptest.Server)
+		front previewFront
 	}{
 		{"on the owner", newPreviewFront},
 		{"through a forward hop", newForwardingFront},
@@ -268,7 +268,11 @@ func TestPreviewRelaysAWholeReplyWhenTheGuestAnswersBeforeTheUploadEnds(t *testi
 			conn := dialPreview(t, ts, 10*time.Second)
 			upload := strings.Repeat("u", 16<<10)
 			startUpload(t, conn, token, len(upload), upload[:1<<10])
-			<-answered
+			select {
+			case <-answered:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the guest never answered the upload")
+			}
 			for part := range slices.Chunk([]byte(upload[1<<10:]), 5<<10) {
 				time.Sleep(20 * time.Millisecond)
 				if _, err := conn.Write(part); err != nil {
@@ -296,9 +300,12 @@ func TestPreviewGivesAClientThatStopsSendingAtAnEarlyChunkedAnswerTheWholeReply(
 	var stop atomic.Bool
 	var wg sync.WaitGroup
 	wg.Go(func() {
-		for off := 1 << 10; off < len(upload) && !stop.Load(); off += 1 << 10 {
+		for part := range slices.Chunk([]byte(upload[1<<10:]), 1<<10) {
+			if stop.Load() {
+				return
+			}
 			time.Sleep(5 * time.Millisecond)
-			if _, err := io.WriteString(conn, upload[off:off+1<<10]); err != nil {
+			if _, err := conn.Write(part); err != nil {
 				return
 			}
 		}
@@ -365,7 +372,7 @@ func TestPreviewRelaysTheGuestsOwnAnswerToAnExpectContinueUpload(t *testing.T) {
 	} {
 		for _, front := range []struct {
 			name string
-			open func(*testing.T, http.Handler) (string, *httptest.Server)
+			open previewFront
 		}{
 			{"on the owner", newPreviewFront},
 			{"through a forward hop", newForwardingFront},
@@ -559,6 +566,8 @@ func mintToken(ps *PreviewServer, id string, port uint16, ttl time.Duration) str
 	_, token, _ := strings.Cut(ps.Mint(id, port, ttl), "/p/")
 	return strings.TrimSuffix(token, "/")
 }
+
+type previewFront func(*testing.T, http.Handler) (string, *httptest.Server)
 
 func newPreviewFront(t *testing.T, guest http.Handler) (string, *httptest.Server) {
 	t.Helper()

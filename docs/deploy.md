@@ -1565,19 +1565,19 @@ exits. The whole mechanism is in sandboxd:
   other error, before the browser's request body has ended (such as an early
   refusal of an upload) carries `Connection: close`. The browser gets the
   whole reply, and the node then closes that connection instead of reusing
-  it. A request with no body, or one whose body ended before the reply,
-  keeps its connection. A client that stops sending but keeps the connection
-  open holds that connection until the client closes it; when more than
-  256 KiB of a declared `Content-Length` is still unsent, the node closes it
-  after the reply instead. A client that sends its whole body before it
-  reads, with a large body still to send, can lose the reply. Through a
-  forward hop the owner node closes its side after at most 256 KiB more of
-  the upload, so a large upload still to send together with a large reply
-  that is read slowly can still end short. A guest app that closes its
+  it. A request with no body, or one whose body the node had read to its end
+  before the reply, keeps its connection. A client that stops sending but
+  keeps the connection open holds that connection until the client closes
+  it; when more than 256 KiB of a declared `Content-Length` is still unsent,
+  the node closes it after the reply instead. A client that sends its whole
+  body before it reads, with a large body still to send, can lose the reply.
+  Through a forward hop the owner node closes its side after at most 256 KiB
+  more of the upload, so a large upload still to send together with a large
+  reply that is read slowly can still end short. A guest app that closes its
   connection without reading an upload that is still arriving can still cut
   its own large reply. A request with `Expect: 100-continue` that the guest
-  app refuses without reading the body gets that refusal with no
-  `100 Continue`; the node waits up to one second for the guest's
+  app refuses within one second without reading the body gets that refusal
+  with no `100 Continue`; the node waits up to one second for the guest's
   `100 Continue` and then sends the body.
 - **The public entry point is a commodity dumb proxy.** Because any node
   can accept and forward, front the nodes with whatever terminates TLS and
