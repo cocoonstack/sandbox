@@ -1562,8 +1562,14 @@ exits. The whole mechanism is in sandboxd:
   sandbox is gone from the claim map, so its URL stops resolving —
   revocation is the liveness lookup, not a list.
 - **Early replies**: a reply the guest app sends before it has read the whole
-  request body, such as an early refusal of an upload, can reach the browser
-  truncated.
+  request body, such as an early refusal of an upload, is relayed whole
+  whether the client goes on sending or stops. It carries `Connection: close`:
+  the node does not wait for the rest of the upload, stops relaying it when the
+  reply ends, and closes the connection. Two cases can still truncate such a
+  reply: a guest that closes its connection with part of the upload unread,
+  where the reset can overtake the reply; and a client that reads nothing
+  until it has written its whole upload, when the reply does not fit its
+  receive buffer and more than about 256 KiB of the upload is still unsent.
 - **The public entry point is a commodity dumb proxy.** Because any node
   can accept and forward, front the nodes with whatever terminates TLS and
   round-robins: a cloud HTTPS load balancer with a managed wildcard cert

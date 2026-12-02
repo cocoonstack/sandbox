@@ -6,13 +6,17 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/projecteru2/core/log"
@@ -20,8 +24,12 @@ import (
 	"github.com/cocoonstack/sandbox/sandboxd/pool"
 )
 
-// forwardedHeader stops a forward loop when a token's owner no longer names this node.
-const forwardedHeader = "X-Sandbox-Preview-Forwarded"
+const (
+	// forwardedHeader stops a forward loop when a token's owner no longer names this node.
+	forwardedHeader = "X-Sandbox-Preview-Forwarded"
+
+	unreadBodyDrain = 256 << 10
+)
 
 type previewClaims struct {
 	ID    string `json:"id"`
@@ -107,8 +115,10 @@ func (p *PreviewServer) serve(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *PreviewServer) proxyLocal(w http.ResponseWriter, r *http.Request, claims previewClaims) {
+	r, up := trackUpload(w, r)
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
+			up.relay(pr.Out)
 			pr.Out.URL.Scheme = "http"
 			// The synthetic host carries PreviewDial's target
 			pr.Out.URL.Host = fmt.Sprintf("%s:%d", claims.ID, claims.Port)
@@ -122,10 +132,14 @@ func (p *PreviewServer) proxyLocal(w http.ResponseWriter, r *http.Request, claim
 		},
 		ModifyResponse: func(resp *http.Response) error {
 			resp.Header.Del("Service-Worker-Allowed")
+			if resp.StatusCode != http.StatusSwitchingProtocols {
+				up.closeIfUploading(resp.Header)
+			}
 			return nil
 		},
 		Transport: p.transport,
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			up.closeIfUploading(w.Header())
 			if code, msg, ok := mapPoolErr(w, err); ok {
 				http.Error(w, msg, code)
 				return
@@ -139,11 +153,19 @@ func (p *PreviewServer) proxyLocal(w http.ResponseWriter, r *http.Request, claim
 
 func (p *PreviewServer) forward(w http.ResponseWriter, r *http.Request, owner string) {
 	target := &url.URL{Scheme: "http", Host: owner}
+	r, up := trackUpload(w, r)
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
+			up.relay(pr.Out)
 			pr.SetURL(target)
 			pr.Out.Host = pr.In.Host
 			pr.Out.Header.Set(forwardedHeader, p.owner)
+		},
+		ModifyResponse: func(resp *http.Response) error {
+			if resp.StatusCode != http.StatusSwitchingProtocols {
+				up.closeIfUploading(resp.Header)
+			}
+			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			log.WithFunc("server.forward").Errorf(r.Context(), err, "forward to owner %s", owner)
@@ -204,4 +226,103 @@ func (s *Server) handlePreview(w http.ResponseWriter, r *http.Request) {
 		ttl = previewTTL
 	}
 	writeJSON(w, http.StatusOK, PreviewResponse{URL: s.preview.Mint(id, req.Port, ttl)})
+}
+
+type uploadBody struct {
+	src       io.ReadCloser
+	rc        *http.ResponseController
+	noDrain   bool
+	eof, done atomic.Bool
+	mu        sync.Mutex
+	left      int64
+	unwanted  bool
+}
+
+func trackUpload(w http.ResponseWriter, r *http.Request) (*http.Request, *uploadBody) {
+	b := &uploadBody{
+		src:      r.Body,
+		rc:       http.NewResponseController(w),
+		noDrain:  r.Close && r.ContentLength > 0,
+		left:     r.ContentLength,
+		unwanted: r.ProtoAtLeast(1, 1) && r.Header.Get("Expect") != "",
+	}
+	if r.ContentLength == 0 {
+		b.eof.Store(true)
+		return r, b
+	}
+	out := r.WithContext(r.Context())
+	out.Body = b
+	return out, b
+}
+
+func (b *uploadBody) Read(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.done.Load() {
+		return 0, http.ErrBodyReadAfterClose
+	}
+	return b.read(p)
+}
+
+func (b *uploadBody) Close() error {
+	b.done.Store(true)
+	if !b.mu.TryLock() {
+		aborted := !b.eof.Load()
+		if aborted {
+			_ = b.rc.SetReadDeadline(time.Unix(1, 0))
+		}
+		b.mu.Lock()
+		if aborted {
+			_ = b.rc.SetReadDeadline(time.Time{})
+		}
+	}
+	if b.unwanted {
+		_ = b.rc.SetReadDeadline(time.Unix(1, 0))
+	}
+	b.mu.Unlock()
+	return nil
+}
+
+func (b *uploadBody) relay(out *http.Request) {
+	if out.Body != nil {
+		out.Body = transportBody{b}
+	}
+}
+
+func (b *uploadBody) closeIfUploading(h http.Header) {
+	if !b.eof.Load() {
+		h.Set("Connection", "close")
+	}
+}
+
+func (b *uploadBody) read(p []byte) (int, error) {
+	n, err := b.src.Read(p)
+	b.left -= int64(n)
+	if !errors.Is(err, http.ErrBodyReadAfterClose) {
+		b.unwanted = false
+	}
+	if errors.Is(err, io.EOF) {
+		b.eof.Store(true)
+	}
+	return n, err
+}
+
+type transportBody struct{ *uploadBody }
+
+func (b transportBody) Close() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.done.Load() || b.unwanted || b.noDrain || b.left > unreadBodyDrain {
+		return nil
+	}
+	if _, err := io.CopyN(io.Discard, unlocked(b), unreadBodyDrain+1); err == nil && !b.eof.Load() {
+		b.unwanted = true
+	}
+	return nil
+}
+
+type unlocked struct{ *uploadBody }
+
+func (b unlocked) Read(p []byte) (int, error) {
+	return b.read(p)
 }
