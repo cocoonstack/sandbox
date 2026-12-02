@@ -122,7 +122,7 @@ func TestReleaseBeforeReservationDoesNotLeakAdmission(t *testing.T) {
 	if err != nil {
 		t.Fatalf("beginVolumeRun: %v", err)
 	}
-	if err := m.checkVolumeRun(ctx, sb, run); err != nil {
+	if err := m.checkVolumeRun(ctx, sb); err != nil {
 		t.Fatalf("checkVolumeRun: %v", err)
 	}
 	if err := m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
