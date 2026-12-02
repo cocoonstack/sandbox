@@ -499,7 +499,7 @@ func TestAVolumeChangeThatMeetsAResizeAnswersTheRetry(t *testing.T) {
 		t.Fatalf("resize: %v", err)
 	}
 
-	if err := m.checkVolumeRun(t.Context(), sb, run); !errors.Is(err, ErrReplaced) {
+	if err := m.checkVolumeRun(t.Context(), sb); !errors.Is(err, ErrReplaced) {
 		t.Errorf("a volume change that began before the resize = %v, want ErrReplaced", err)
 	}
 	if err := m.commitVolumeRun(t.Context(), sb, run, m.store.mark()); !errors.Is(err, ErrReplaced) {

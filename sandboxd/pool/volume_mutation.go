@@ -85,7 +85,7 @@ func (m *Manager) changeVolumes(ctx context.Context, id, tenant string, change v
 	}
 	failedName := ""
 	defer func() {
-		m.recordVolumeError(sb, run, failedName, err)
+		m.recordVolumeError(sb, failedName, err)
 		view = m.finishVolumeRun(sb, run)
 	}()
 	m.mu.Lock()
@@ -112,7 +112,7 @@ func (m *Manager) changeVolumes(ctx context.Context, id, tenant string, change v
 	if err != nil {
 		return view, err
 	}
-	if err = m.checkVolumeRun(ctx, sb, run); err != nil {
+	if err = m.checkVolumeRun(ctx, sb); err != nil {
 		return view, err
 	}
 	sb.Touch()
@@ -121,7 +121,7 @@ func (m *Manager) changeVolumes(ctx context.Context, id, tenant string, change v
 	m.mu.Unlock()
 	for _, v := range uncertain {
 		failedName = v.Name
-		if err = m.detachVolumeRun(ctx, sb, run, v); err != nil {
+		if err = m.detachVolumeRun(ctx, sb, v); err != nil {
 			return view, err
 		}
 	}
@@ -138,20 +138,20 @@ func (m *Manager) changeVolumes(ctx context.Context, id, tenant string, change v
 	m.mu.Unlock()
 	for _, v := range removals {
 		failedName = v.Name
-		if err = m.detachVolumeRun(ctx, sb, run, v); err != nil {
+		if err = m.detachVolumeRun(ctx, sb, v); err != nil {
 			return view, err
 		}
 		if err = m.commitVolumeApplied(ctx, sb, run, v, false); err != nil {
 			return view, err
 		}
-		m.clearVolumeError(sb, run, v.Name)
+		m.clearVolumeError(sb, v.Name)
 	}
 	m.mu.Lock()
 	pending, catalog := volumeDifference(sb.VolumesWant, sb.Volumes), m.catalog.entries
 	m.mu.Unlock()
 	for _, v := range pending {
 		failedName = v.Name
-		if err = m.checkVolumeRun(ctx, sb, run); err != nil {
+		if err = m.checkVolumeRun(ctx, sb); err != nil {
 			return view, err
 		}
 		repair, resolveErr := m.resolveCatalogEntry(ctx, v, catalog[v.Name])
@@ -164,13 +164,13 @@ func (m *Manager) changeVolumes(ctx context.Context, id, tenant string, change v
 		if err != nil {
 			return view, err
 		}
-		if err = m.checkVolumeRun(ctx, sb, run); err != nil {
+		if err = m.checkVolumeRun(ctx, sb); err != nil {
 			return view, err
 		}
 		if err = m.commitVolumeApplied(ctx, sb, run, v, true); err != nil {
 			return view, err
 		}
-		m.clearVolumeError(sb, run, v.Name)
+		m.clearVolumeError(sb, v.Name)
 	}
 	return view, nil
 }
@@ -222,13 +222,13 @@ func (m *Manager) restoreVolumeHolds(sb *types.Sandbox, holds []types.Volume) {
 	}
 }
 
-func (m *Manager) checkVolumeRun(ctx context.Context, sb *types.Sandbox, run *volumeRun) error {
+func (m *Manager) checkVolumeRun(ctx context.Context, sb *types.Sandbox) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.checkVolumeRunLocked(ctx, sb, run)
+	return m.checkVolumeRunLocked(ctx, sb)
 }
 
-func (m *Manager) checkVolumeRunLocked(ctx context.Context, sb *types.Sandbox, run *volumeRun) error {
+func (m *Manager) checkVolumeRunLocked(ctx context.Context, sb *types.Sandbox) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -236,8 +236,6 @@ func (m *Manager) checkVolumeRunLocked(ctx context.Context, sb *types.Sandbox, r
 		return err
 	}
 	switch {
-	case m.volumeRuns[sb] != run:
-		return ErrUnknownSandbox
 	case m.midMoveLocked(sb):
 		return ErrEvacuating
 	case sb.Failed != "":
@@ -263,7 +261,7 @@ func (m *Manager) stageVolumeTarget(ctx context.Context, sb *types.Sandbox, run 
 	sb.Transition.Lock()
 	defer sb.Transition.Unlock()
 	m.mu.Lock()
-	if err := m.checkVolumeRunLocked(ctx, sb, run); err != nil {
+	if err := m.checkVolumeRunLocked(ctx, sb); err != nil {
 		m.mu.Unlock()
 		return claimSnapshot{}, false, err
 	}
@@ -281,7 +279,7 @@ func (m *Manager) stageVolumeTarget(ctx context.Context, sb *types.Sandbox, run 
 	cleanErr := m.confirmVolumesClean(resolved)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if err := m.checkVolumeRunLocked(ctx, sb, run); err != nil {
+	if err := m.checkVolumeRunLocked(ctx, sb); err != nil {
 		return claimSnapshot{}, false, err
 	}
 	if cleanErr != nil {
@@ -300,9 +298,9 @@ func (m *Manager) stageVolumeTarget(ctx context.Context, sb *types.Sandbox, run 
 	return m.store.set(sb), true, nil
 }
 
-func (m *Manager) detachVolumeRun(ctx context.Context, sb *types.Sandbox, run *volumeRun, v types.Volume) error {
+func (m *Manager) detachVolumeRun(ctx context.Context, sb *types.Sandbox, v types.Volume) error {
 	m.mu.Lock()
-	err := m.checkVolumeRunLocked(ctx, sb, run)
+	err := m.checkVolumeRunLocked(ctx, sb)
 	entry := m.catalog.entries[v.Name]
 	m.mu.Unlock()
 	if err != nil {
@@ -314,7 +312,7 @@ func (m *Manager) detachVolumeRun(ctx context.Context, sb *types.Sandbox, run *v
 	if err != nil {
 		return fmt.Errorf("detach volume %q: %w", v.Name, withCtxErr(detachCtx, err))
 	}
-	if err = m.checkVolumeRun(ctx, sb, run); err != nil {
+	if err = m.checkVolumeRun(ctx, sb); err != nil {
 		return err
 	}
 	if needsUnmount(v) && cleanRW && entry != nil {
@@ -327,7 +325,7 @@ func (m *Manager) detachVolumeRun(ctx context.Context, sb *types.Sandbox, run *v
 
 func (m *Manager) commitVolumeApplied(ctx context.Context, sb *types.Sandbox, run *volumeRun, v types.Volume, attached bool) error {
 	m.mu.Lock()
-	if err := m.checkVolumeRunLocked(ctx, sb, run); err != nil {
+	if err := m.checkVolumeRunLocked(ctx, sb); err != nil {
 		m.mu.Unlock()
 		return err
 	}
@@ -349,9 +347,6 @@ func (m *Manager) commitVolumeRun(ctx context.Context, sb *types.Sandbox, run *v
 	if err := m.heldErrLocked(sb); err != nil {
 		return err
 	}
-	if m.volumeRuns[sb] != run {
-		return ErrUnknownSandbox
-	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -359,10 +354,6 @@ func (m *Manager) commitVolumeRun(ctx context.Context, sb *types.Sandbox, run *v
 	m.catalog.addHolders(dropped, -1)
 	run.holds = volumeDifference(run.holds, dropped)
 	return nil
-}
-
-func (m *Manager) ownsRunLocked(sb *types.Sandbox, run *volumeRun) bool {
-	return m.holdsLocked(sb) && m.volumeRuns[sb] == run
 }
 
 func (m *Manager) hasVolumeHolds(sb *types.Sandbox) bool {
@@ -393,10 +384,10 @@ func (m *Manager) volumeView(sb *types.Sandbox) types.SandboxVolumesResponse {
 	return view
 }
 
-func (m *Manager) recordVolumeError(sb *types.Sandbox, run *volumeRun, name string, err error) {
+func (m *Manager) recordVolumeError(sb *types.Sandbox, name string, err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if !m.ownsRunLocked(sb, run) {
+	if !m.holdsLocked(sb) {
 		return
 	}
 	if err == nil {
@@ -429,10 +420,10 @@ func (m *Manager) recordVolumeError(sb *types.Sandbox, run *volumeRun, name stri
 	m.volumeErrors[sb] = errs
 }
 
-func (m *Manager) clearVolumeError(sb *types.Sandbox, run *volumeRun, name string) {
+func (m *Manager) clearVolumeError(sb *types.Sandbox, name string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.ownsRunLocked(sb, run) {
+	if m.holdsLocked(sb) {
 		delete(m.volumeErrors[sb], name)
 	}
 }

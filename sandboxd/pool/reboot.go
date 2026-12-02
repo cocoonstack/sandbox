@@ -90,7 +90,7 @@ func (m *Manager) settleReboot(ctx context.Context, sb *types.Sandbox) {
 	sb.Transition.Lock()
 	defer sb.Transition.Unlock()
 	m.mu.Lock()
-	live := m.ownsRunLocked(sb, run) && runningShaped(sb) && !sb.ColdBooting && sb.RebootPending
+	live := m.holdsLocked(sb) && runningShaped(sb) && !sb.ColdBooting && sb.RebootPending
 	gate, sock := m.reboots[sb], sb.VsockSocket
 	if live {
 		gate.next, gate.queued = time.Now().Add(rebootSettleGap), false
@@ -160,17 +160,17 @@ func (m *Manager) restoreRebootedGuest(ctx context.Context, sb *types.Sandbox, r
 		}
 	}
 	for _, v := range mounts {
-		if err := m.checkVolumeRun(ctx, sb, run); err != nil {
+		if err := m.checkVolumeRun(ctx, sb); err != nil {
 			return len(mounts), errors.Join(append(errs, err)...)
 		}
 		err := m.eng.MountVolume(ctx, sock, v.Name, v.Mount, v.RW(), true)
 		if err != nil {
-			m.recordVolumeError(sb, run, v.Name, fmt.Errorf("%w: %w", errRemountFailed, err))
+			m.recordVolumeError(sb, v.Name, fmt.Errorf("%w: %w", errRemountFailed, err))
 			dropErr := m.commitVolumeApplied(ctx, sb, run, v, false)
 			errs = append(errs, fmt.Errorf("mount volume %q: %w", v.Name, err), dropErr)
 			continue
 		}
-		m.clearVolumeError(sb, run, v.Name)
+		m.clearVolumeError(sb, v.Name)
 	}
 	return len(mounts), errors.Join(errs...)
 }
