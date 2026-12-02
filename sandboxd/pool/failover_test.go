@@ -1992,8 +1992,8 @@ func TestFailoverTheRootAdoptsWithoutTheToken(t *testing.T) {
 			if len(placeholder) != 32 || placeholder == sb.Token || sum != tenants.TokenSHA256(sb.Token) {
 				t.Errorf("adopted claim token %q hash %q, want a random placeholder and the row's hash", placeholder, sum)
 			}
-			if _, err := b.AgentSocket(sb.ID, Cred{Token: placeholder}); !errors.Is(err, ErrUnknownSandbox) {
-				t.Errorf("agent socket with the placeholder: %v, want ErrUnknownSandbox", err)
+			if _, err := b.AgentSocket(sb.ID, Cred{Token: placeholder}); err != nil {
+				t.Errorf("agent socket with the placeholder: %v, want served", err)
 			}
 			if adopted, err := b.Adopt(t.Context(), sb.ID, Cred{Token: sb.Token}, room); err != nil || !adopted {
 				t.Errorf("claim token lookup of the root-adopted claim: %v %v, want held", adopted, err)
@@ -2002,7 +2002,7 @@ func TestFailoverTheRootAdoptsWithoutTheToken(t *testing.T) {
 	}
 }
 
-func TestFailoverARootAdoptedClaimAnswersOnlyItsOwnToken(t *testing.T) {
+func TestFailoverARootAdoptedClaimAnswersItsOwnTokenAndThePlaceholderRootReads(t *testing.T) {
 	c := newFailoverCluster(t)
 	a, b := c.pair(t)
 	sb := mustClaim(t, a, testKey)
@@ -2014,7 +2014,7 @@ func TestFailoverARootAdoptedClaimAnswersOnlyItsOwnToken(t *testing.T) {
 	placeholder := held.Token
 	b.mu.Unlock()
 
-	for _, cred := range []Cred{{}, {Token: "wrong"}, {Token: sum}, {Token: placeholder}, {Token: "tenant-token"}} {
+	for _, cred := range []Cred{{}, {Token: "wrong"}, {Token: sum}, {Token: "tenant-token"}} {
 		if _, err := b.AgentSocket(sb.ID, cred); !errors.Is(err, ErrUnknownSandbox) {
 			t.Errorf("agent socket with %q: %v, want ErrUnknownSandbox", cred.Token, err)
 		}
@@ -2027,7 +2027,16 @@ func TestFailoverARootAdoptedClaimAnswersOnlyItsOwnToken(t *testing.T) {
 		t.Fatalf("root wake of the root-adopted claim: %v", err)
 	}
 	done()
+	_, _, done, err = b.WakeAgentSocket(t.Context(), sb.ID, Cred{Token: placeholder})
+	if err != nil {
+		t.Fatalf("placeholder wake of the root-adopted claim: %v", err)
+	}
+	done()
 	summary, _ := b.Sandbox(sb.ID)
+	if summary.Token != placeholder {
+		t.Errorf("root read of the root-adopted claim serves token %q, want the placeholder %q", summary.Token, placeholder)
+	}
+	summary.Token = ""
 	ckpt, err := b.Checkpoint(t.Context(), sb.ID, Cred{Operator: true}, "", "")
 	if err != nil {
 		t.Fatalf("root checkpoint: %v", err)
@@ -2045,6 +2054,12 @@ func TestFailoverARootAdoptedClaimAnswersOnlyItsOwnToken(t *testing.T) {
 	}
 
 	restarted := c.restartReconciled(t, b)
+	if _, err := restarted.AgentSocket(sb.ID, Cred{Token: placeholder}); err != nil {
+		t.Errorf("agent socket with the placeholder after a restart: %v, want served", err)
+	}
+	if summary, _ := restarted.Sandbox(sb.ID); summary.Token != placeholder {
+		t.Errorf("root read after a restart serves token %q, want the placeholder %q", summary.Token, placeholder)
+	}
 	if err := wakeClaim(t, restarted, sb); err != nil {
 		t.Fatalf("claim token after a restart: %v", err)
 	}
@@ -2054,6 +2069,9 @@ func TestFailoverARootAdoptedClaimAnswersOnlyItsOwnToken(t *testing.T) {
 	restarted.mu.Unlock()
 	if summary, _ := restarted.Sandbox(sb.ID); token != sb.Token || kept != "" || summary.Token != sb.Token {
 		t.Errorf("after the first match token %q hash %q root read %q, want the claim token learned", token, kept, summary.Token)
+	}
+	if _, err := restarted.AgentSocket(sb.ID, Cred{Token: placeholder}); !errors.Is(err, ErrUnknownSandbox) {
+		t.Errorf("agent socket with the placeholder after the claim token: %v, want ErrUnknownSandbox", err)
 	}
 }
 
@@ -2077,43 +2095,15 @@ func TestFailoverARowRewriteOfARootAdoptedClaimKeepsTheTokenHash(t *testing.T) {
 		t.Errorf("row claim carries token %q hash %q, want neither", row.Token, row.TokenSHA256)
 	}
 	c.expire("b")
+	b.mu.Lock()
+	placeholder := held.Token
+	b.mu.Unlock()
+	if adopted, err := d.Adopt(t.Context(), sb.ID, Cred{Token: placeholder}, false); adopted || err != nil {
+		t.Errorf("adopt with the placeholder: %v %v, want false <nil>", adopted, err)
+	}
 	mustAdopt(t, d, sb, "adopt with the claim token after the rewrite")
 	if err := wakeClaim(t, d, sb); err != nil {
 		t.Errorf("claim token on the next adopter: %v", err)
-	}
-}
-
-func TestFailoverARootAdoptedClaimReadsAsAnUnknownTokenToAnOlderNode(t *testing.T) {
-	c := newFailoverCluster(t)
-	a, b := c.pair(t)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
-	c.expire("a")
-	mustRootAdopt(t, b, sb)
-	held, _ := b.byID(sb.ID)
-	b.mu.Lock()
-	dto := dtoOf(held)
-	b.mu.Unlock()
-	moved, err := json.Marshal(&dto)
-	if err != nil {
-		t.Fatalf("encode claim: %v", err)
-	}
-	persisted, err := os.ReadFile(filepath.Join(b.dataDir, "claims.json"))
-	if err != nil {
-		t.Fatalf("read claims: %v", err)
-	}
-
-	var old struct {
-		Token string `json:"token,omitempty"`
-	}
-	if err = json.Unmarshal(moved, &old); err != nil || old.Token == "" || old.Token == sb.Token {
-		t.Errorf("an older node reads the moved claim's token as %q (%v), want a placeholder no caller holds", old.Token, err)
-	}
-	var oldClaims map[string]struct {
-		Token string `json:"token,omitempty"`
-	}
-	if err = json.Unmarshal(persisted, &oldClaims); err != nil || oldClaims[sb.ID].Token == "" || oldClaims[sb.ID].Token == sb.Token {
-		t.Errorf("an older node reads the persisted claim's token as %q (%v), want a placeholder no caller holds", oldClaims[sb.ID].Token, err)
 	}
 }
 

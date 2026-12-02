@@ -24,9 +24,6 @@ func (m *Manager) Sandbox(id string) (SandboxSummary, bool) {
 	}
 	out := summarize(sb)
 	out.Token, out.TunAddr, out.TunOff, out.TunProfile, out.EgressLimit = sb.Token, sb.TunAddr, sb.TunOff, sb.TunProfile, sb.EgressLimit
-	if sb.TokenSHA256 != "" {
-		out.Token = ""
-	}
 	return out, true
 }
 
@@ -96,14 +93,12 @@ func (m *Manager) authed(id, token string) (*types.Sandbox, bool) {
 	switch {
 	case sb == nil || token == "":
 		return nil, false
-	case sb.TokenSHA256 != "":
-		if !tokenMatches(token, sb.TokenSHA256) {
-			return nil, false
-		}
-		sb.Token, sb.TokenSHA256 = token, ""
-	case subtle.ConstantTimeCompare([]byte(sb.Token), []byte(token)) != 1:
+	case subtle.ConstantTimeCompare([]byte(sb.Token), []byte(token)) == 1:
+		return sb, true
+	case sb.TokenSHA256 == "" || !tokenMatches(token, sb.TokenSHA256):
 		return nil, false
 	}
+	sb.Token, sb.TokenSHA256 = token, ""
 	return sb, true
 }
 
