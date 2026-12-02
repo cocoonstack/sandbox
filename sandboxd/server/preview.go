@@ -6,13 +6,16 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/projecteru2/core/log"
@@ -53,7 +56,8 @@ func NewPreviewServer(secret, base, owner string, mgr PreviewManager) *PreviewSe
 	p := &PreviewServer{secret: []byte(secret), base: strings.TrimRight(base, "/"), owner: owner, mgr: mgr}
 	p.transport = &http.Transport{
 		// A pooled guest conn skips PreviewDial, and with it wakeResolved and the Transition lock
-		DisableKeepAlives: true,
+		DisableKeepAlives:     true,
+		ExpectContinueTimeout: time.Second,
 		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
 			id, portStr, err := net.SplitHostPort(addr)
 			if err != nil {
@@ -107,6 +111,7 @@ func (p *PreviewServer) serve(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *PreviewServer) proxyLocal(w http.ResponseWriter, r *http.Request, claims previewClaims) {
+	up := duplex(w, r)
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out.URL.Scheme = "http"
@@ -122,10 +127,12 @@ func (p *PreviewServer) proxyLocal(w http.ResponseWriter, r *http.Request, claim
 		},
 		ModifyResponse: func(resp *http.Response) error {
 			resp.Header.Del("Service-Worker-Allowed")
+			up.closeIfUploading(resp.Header)
 			return nil
 		},
 		Transport: p.transport,
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			up.closeIfUploading(w.Header())
 			if code, msg, ok := mapPoolErr(w, err); ok {
 				http.Error(w, msg, code)
 				return
@@ -139,13 +146,19 @@ func (p *PreviewServer) proxyLocal(w http.ResponseWriter, r *http.Request, claim
 
 func (p *PreviewServer) forward(w http.ResponseWriter, r *http.Request, owner string) {
 	target := &url.URL{Scheme: "http", Host: owner}
+	up := duplex(w, r)
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)
 			pr.Out.Host = pr.In.Host
 			pr.Out.Header.Set(forwardedHeader, p.owner)
 		},
+		ModifyResponse: func(resp *http.Response) error {
+			up.closeIfUploading(resp.Header)
+			return nil
+		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			up.closeIfUploading(w.Header())
 			log.WithFunc("server.forward").Errorf(r.Context(), err, "forward to owner %s", owner)
 			http.Error(w, "owner node unreachable", http.StatusBadGateway)
 		},
@@ -204,4 +217,40 @@ func (s *Server) handlePreview(w http.ResponseWriter, r *http.Request) {
 		ttl = previewTTL
 	}
 	writeJSON(w, http.StatusOK, PreviewResponse{URL: s.preview.Mint(id, req.Port, ttl)})
+}
+
+type uploadBody struct {
+	r      io.Reader
+	eof    atomic.Bool
+	closed atomic.Bool
+}
+
+func duplex(w http.ResponseWriter, r *http.Request) *uploadBody {
+	up := &uploadBody{r: r.Body}
+	up.eof.Store(r.ContentLength == 0)
+	r.Body = up
+	_ = http.NewResponseController(w).EnableFullDuplex()
+	return up
+}
+
+func (b *uploadBody) Read(p []byte) (int, error) {
+	if b.closed.Load() {
+		return 0, http.ErrBodyReadAfterClose
+	}
+	n, err := b.r.Read(p)
+	if errors.Is(err, io.EOF) {
+		b.eof.Store(true)
+	}
+	return n, err
+}
+
+func (b *uploadBody) Close() error {
+	b.closed.Store(true)
+	return nil
+}
+
+func (b *uploadBody) closeIfUploading(h http.Header) {
+	if !b.eof.Load() {
+		h.Set("Connection", "close")
+	}
 }

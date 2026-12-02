@@ -1561,9 +1561,24 @@ exits. The whole mechanism is in sandboxd:
   otherwise; the guest sees the browser's `Host` either way. A released
   sandbox is gone from the claim map, so its URL stops resolving —
   revocation is the liveness lookup, not a list.
-- **Early replies**: a reply the guest app sends before it has read the whole
-  request body, such as an early refusal of an upload, can reach the browser
-  truncated.
+- **Early replies**: a reply the guest app sends, or the node's own `502` or
+  other error, before the browser's request body has ended (such as an early
+  refusal of an upload) carries `Connection: close`. The browser gets the
+  whole reply, and the node then closes that connection instead of reusing
+  it. A request with no body, or one whose body ended before the reply,
+  keeps its connection. A client that stops sending but keeps the connection
+  open holds that connection until the client closes it; when more than
+  256 KiB of a declared `Content-Length` is still unsent, the node closes it
+  after the reply instead. A client that sends its whole body before it
+  reads, with a large body still to send, can lose the reply. Through a
+  forward hop the owner node closes its side after at most 256 KiB more of
+  the upload, so a large upload still to send together with a large reply
+  that is read slowly can still end short. A guest app that closes its
+  connection without reading an upload that is still arriving can still cut
+  its own large reply. A request with `Expect: 100-continue` that the guest
+  app refuses without reading the body gets that refusal with no
+  `100 Continue`; the node waits up to one second for the guest's
+  `100 Continue` and then sends the body.
 - **The public entry point is a commodity dumb proxy.** Because any node
   can accept and forward, front the nodes with whatever terminates TLS and
   round-robins: a cloud HTTPS load balancer with a managed wildcard cert
