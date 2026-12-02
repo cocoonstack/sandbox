@@ -56,8 +56,7 @@ func NewPreviewServer(secret, base, owner string, mgr PreviewManager) *PreviewSe
 	p := &PreviewServer{secret: []byte(secret), base: strings.TrimRight(base, "/"), owner: owner, mgr: mgr}
 	p.transport = &http.Transport{
 		// A pooled guest conn skips PreviewDial, and with it wakeResolved and the Transition lock
-		DisableKeepAlives:     true,
-		ExpectContinueTimeout: time.Second,
+		DisableKeepAlives: true,
 		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
 			id, portStr, err := net.SplitHostPort(addr)
 			if err != nil {

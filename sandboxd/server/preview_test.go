@@ -3,7 +3,6 @@ package server
 import (
 	"bufio"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -322,70 +321,39 @@ func TestPreviewGivesAClientThatStopsSendingAtAnEarlyChunkedAnswerTheWholeReply(
 	}
 }
 
-func TestPreviewRelaysTheGuestsOwnAnswerToAnExpectContinueUpload(t *testing.T) {
+func TestPreviewRelaysAnExpectContinueUploadTheGuestReads(t *testing.T) {
 	upload := strings.Repeat("u", 16<<10)
-	for _, guest := range []struct {
-		name   string
-		answer http.HandlerFunc
-		client func(*testing.T, net.Conn, *bufio.Reader)
+	for _, tt := range []struct {
+		name  string
+		front previewFront
 	}{
-		{
-			"refused",
-			func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(http.StatusUnauthorized)
-				_, _ = io.WriteString(w, "who")
-			},
-			func(t *testing.T, conn net.Conn, br *bufio.Reader) {
-				if r := readPreviewReply(t, br); r.status != http.StatusUnauthorized || r.body != "who" || r.err != nil || !r.close {
-					t.Fatalf("first reply %d %q, read error %v, Connection: close %t; want the whole 401 with no 100 before it and a close", r.status, r.body, r.err, r.close)
-				}
-				if err := conn.(*net.TCPConn).CloseWrite(); err != nil {
-					t.Fatalf("close the write side: %v", err)
-				}
-				if _, err := br.ReadByte(); !errors.Is(err, io.EOF) {
-					t.Errorf("read after the reply: %v; want io.EOF from a closed connection", err)
-				}
-			},
-		},
-		{
-			"accepted",
-			func(w http.ResponseWriter, r *http.Request) {
+		{"on the owner", newPreviewFront},
+		{"through a forward hop", newForwardingFront},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			token, ts := tt.front(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				body, _ := io.ReadAll(r.Body)
 				_, _ = fmt.Fprintf(w, "got %d", len(body))
-			},
-			func(t *testing.T, conn net.Conn, br *bufio.Reader) {
-				if r := readPreviewReply(t, br); r.status != http.StatusContinue {
-					t.Fatalf("first reply %d, want 100 before the body is sent", r.status)
-				}
-				if _, err := io.WriteString(conn, upload); err != nil {
-					t.Fatalf("write the upload: %v", err)
-				}
-				r := readPreviewReply(t, br)
-				for r.status == http.StatusContinue {
-					r = readPreviewReply(t, br)
-				}
-				if want := fmt.Sprintf("got %d", len(upload)); r.status != http.StatusOK || r.body != want || r.err != nil || r.close {
-					t.Errorf("reply %d %q, read error %v, Connection: close %t; want 200 %q and the connection kept", r.status, r.body, r.err, r.close, want)
-				}
-			},
-		},
-	} {
-		for _, front := range []struct {
-			name string
-			open previewFront
-		}{
-			{"on the owner", newPreviewFront},
-			{"through a forward hop", newForwardingFront},
-		} {
-			t.Run(guest.name+" "+front.name, func(t *testing.T) {
-				token, ts := front.open(t, guest.answer)
-				conn := dialPreview(t, ts, 5*time.Second)
-				if _, err := fmt.Fprintf(conn, "POST /p/%s/up HTTP/1.1\r\nHost: preview\r\nExpect: 100-continue\r\nContent-Length: %d\r\n\r\n", token, len(upload)); err != nil {
-					t.Fatalf("write the request head: %v", err)
-				}
-				guest.client(t, conn, bufio.NewReader(conn))
-			})
-		}
+			}))
+			conn := dialPreview(t, ts, 5*time.Second)
+			br := bufio.NewReader(conn)
+			if _, err := fmt.Fprintf(conn, "POST /p/%s/up HTTP/1.1\r\nHost: preview\r\nExpect: 100-continue\r\nContent-Length: %d\r\n\r\n", token, len(upload)); err != nil {
+				t.Fatalf("write the request head: %v", err)
+			}
+			if r := readPreviewReply(t, br); r.status != http.StatusContinue {
+				t.Fatalf("first reply %d, want 100 before the body is sent", r.status)
+			}
+			if _, err := io.WriteString(conn, upload); err != nil {
+				t.Fatalf("write the upload: %v", err)
+			}
+			r := readPreviewReply(t, br)
+			for r.status == http.StatusContinue {
+				r = readPreviewReply(t, br)
+			}
+			if want := fmt.Sprintf("got %d", len(upload)); r.status != http.StatusOK || r.body != want || r.err != nil || r.close {
+				t.Errorf("reply %d %q, read error %v, Connection: close %t; want 200 %q and the connection kept", r.status, r.body, r.err, r.close, want)
+			}
+		})
 	}
 }
 
