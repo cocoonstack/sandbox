@@ -509,7 +509,7 @@ func (m *Manager) leaseLapsed(sb *types.Sandbox, now time.Time) bool {
 
 func (m *Manager) vmSettledLocked(sb *types.Sandbox) bool {
 	_, moving := m.moving[sb.ID]
-	return runningShaped(sb) && !m.archivingLocked(sb.ID) && !moving
+	return runningShaped(sb) && !m.archivingLocked(sb) && !moving
 }
 
 // runningShaped reports whether sb's VM should be up; callers hold m.mu or sb.Transition.

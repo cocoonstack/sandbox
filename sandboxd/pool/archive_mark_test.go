@@ -171,6 +171,73 @@ func TestAWakeOfAClaimWhoseArchiveJobIsTearingDownIsNotArchiving(t *testing.T) {
 	})
 }
 
+func TestAReapPauseOfAClaimAWakeTookStaysArchiving(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := newTestManager(t, newFakeEngine(), archivePool(keepAnHour))
+		sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{TTL: time.Hour, OnExpire: types.ExpireArchive})
+		if err != nil {
+			t.Fatalf("claim: %v", err)
+		}
+		m.mu.Lock()
+		m.archiving[sb.ID] = false
+		m.mu.Unlock()
+		hibernateClaim(t, m, sb)
+		if err := m.Wake(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
+			t.Fatalf("wake: %v", err)
+		}
+		stall := &stallingStore{Store: m.ckpts, published: make(chan string, 1), release: make(chan struct{})}
+		m.ckpts = stall
+		done := make(chan error, 1)
+		go func() { done <- m.pauseArchive(t.Context(), sb) }()
+		<-stall.published
+
+		if _, err := m.Renew(t.Context(), sb.ID, Cred{Token: sb.Token}, 24*time.Hour, ""); !errors.Is(err, ErrArchived) {
+			t.Errorf("renew mid-export: %v, want ErrArchived", err)
+		}
+
+		close(stall.release)
+		if err := <-done; err != nil {
+			t.Fatalf("pause archive: %v", err)
+		}
+		m.mu.Lock()
+		archived, deadline := sb.ArchiveCk, sb.Deadline
+		m.mu.Unlock()
+		if retention := time.Now().Add(keepAnHour * time.Second); archived == "" || !deadline.Equal(retention) {
+			t.Errorf("after the export ck=%q deadline %v, want archived with the retention deadline %v", archived, deadline, retention)
+		}
+	})
+}
+
+func TestAResizeUndoneDuringAnArchiveExportStaysArchiving(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m, sb, stall, _ := holdArchiveExport(t, newFakeEngine())
+		breakStore(t, m)
+
+		if err := m.Resize(t.Context(), sb.ID, types.SizeXLarge); err == nil {
+			t.Fatal("resize reported success although the journal write failed")
+		}
+		healStore(t, m)
+		if _, err := m.Renew(t.Context(), sb.ID, Cred{Token: sb.Token}, time.Hour, ""); !errors.Is(err, ErrArchived) {
+			t.Errorf("renew after the undone resize: %v, want ErrArchived", err)
+		}
+		m.mu.Lock()
+		blocker := m.moveBlocker(sb)
+		m.mu.Unlock()
+		if blocker != archivedOrArchiving {
+			t.Errorf("move blocker %q, want %q", blocker, archivedOrArchiving)
+		}
+
+		close(stall.release)
+		waitFor(t, func() bool { return !m.sweeps.archive.Load() })
+		m.mu.Lock()
+		archived := sb.ArchiveCk
+		m.mu.Unlock()
+		if archived == "" {
+			t.Error("the held export did not archive the claim the undone resize left hibernated")
+		}
+	})
+}
+
 func holdArchiveExport(t *testing.T, eng *fakeEngine) (*Manager, *types.Sandbox, *stallingStore, string) {
 	t.Helper()
 	m, sb := newArchiveDueClaim(t, eng)

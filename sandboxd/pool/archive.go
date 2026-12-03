@@ -83,9 +83,9 @@ func (m *Manager) archiveDueLocked(sb *types.Sandbox, now time.Time) bool {
 	return after > 0 && now.Sub(sb.LastSeen()) >= after && !now.Before(sb.ArchiveRetryAt)
 }
 
-func (m *Manager) archivingLocked(id string) bool {
-	taken, marked := m.archiving[id]
-	return marked && !taken
+func (m *Manager) archivingLocked(sb *types.Sandbox) bool {
+	taken, marked := m.archiving[sb.ID]
+	return marked && (!taken || !runningShaped(sb))
 }
 
 func (m *Manager) markArchiveTakenLocked(id string) {
