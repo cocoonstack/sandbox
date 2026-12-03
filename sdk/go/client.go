@@ -410,6 +410,9 @@ func scatter(ctx context.Context, addrs []string, probe func(ctx context.Context
 }
 
 func encodeBody(verb string, v any) ([]byte, error) {
+	if v == nil {
+		return nil, nil
+	}
 	body, err := json.Marshal(v)
 	if err != nil {
 		return nil, fmt.Errorf("encode %s: %w", verb, err)

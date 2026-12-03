@@ -59,19 +59,13 @@ func (m *Mem) Replace(ctx context.Context, rec archives.Record, expect int64) (i
 	if expect == 0 {
 		return m.Put(ctx, rec)
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.down {
-		return 0, archives.ErrUnavailable
-	}
-	old, ok := m.rows[rec.ID]
-	if !ok || old.Owner != rec.Owner || old.Epoch != expect || old.Consumed {
-		return 0, archives.ErrLost
-	}
-	m.seq++
-	rec.Epoch, rec.Consumed = m.seq, false
-	m.rows[rec.ID] = rec
-	return rec.Epoch, nil
+	return m.advance(rec.ID, expect, func(old *archives.Record) bool {
+		if old.Owner != rec.Owner {
+			return false
+		}
+		*old, old.Consumed = rec, false
+		return true
+	})
 }
 
 func (m *Mem) Take(_ context.Context, id string, expect int64, owner string) (int64, error) {

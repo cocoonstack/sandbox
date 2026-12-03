@@ -6,7 +6,6 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"os"
 	"time"
 
 	"github.com/cocoonstack/sandbox/e2e/internal/harness"
@@ -24,10 +23,7 @@ func main() {
 		wait     = flag.Duration("wait", 90*time.Second, "max wait for the archive sweep")
 	)
 	flag.Parse()
-	if err := run(*addr, *token, *template, *netShape, *wait); err != nil {
-		fmt.Fprintln(os.Stderr, "lifecycle:", err)
-		os.Exit(1)
-	}
+	harness.Exit("lifecycle", run(*addr, *token, *template, *netShape, *wait))
 }
 
 func run(addr, token, template, netShape string, wait time.Duration) error {

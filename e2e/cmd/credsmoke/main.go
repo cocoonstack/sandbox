@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -56,10 +55,7 @@ func main() {
 		err = run(ctx, *addr, *token, *template, *echo, *secret, *sse)
 	}
 	cancel()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "credsmoke:", err)
-		os.Exit(1)
-	}
+	harness.Exit("credsmoke", err)
 }
 
 func run(ctx context.Context, addr, token, template, echo, secret, sse string) error {

@@ -41,7 +41,6 @@ func (p *agentPool) take() *agentConn {
 	}
 }
 
-// park keeps c for the next call and closes it once idle has passed.
 func (p *agentPool) park(c *agentConn, idle time.Duration) {
 	p.mu.Lock()
 	if len(p.idle) >= keepAliveConns {

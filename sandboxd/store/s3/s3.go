@@ -449,10 +449,7 @@ func (s *Store) prepare(ctx context.Context, staging, id, lineage string, digest
 		})
 	}
 	fileErr := fileGroup.Wait()
-	if err = chunkGroup.Wait(); err == nil {
-		err = fileErr
-	}
-	if err != nil {
+	if err = cmp.Or(chunkGroup.Wait(), fileErr); err != nil {
 		return "", nil, err
 	}
 	manifestRaw, err := json.Marshal(man)

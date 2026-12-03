@@ -82,16 +82,12 @@ func (s *Sandbox) PatchVolumes(ctx context.Context, patch VolumePatch) (SandboxV
 }
 
 func (s *Sandbox) requestVolumes(ctx context.Context, method string, request any, verb string) (SandboxVolumesResponse, error) {
-	var body []byte
-	if request != nil {
-		encoded, err := encodeBody(verb, request)
-		if err != nil {
-			return SandboxVolumesResponse{}, err
-		}
-		body = encoded
+	body, err := encodeBody(verb, request)
+	if err != nil {
+		return SandboxVolumesResponse{}, err
 	}
 	var out SandboxVolumesResponse
-	err := s.retryMoved(ctx, func() (err error) {
+	err = s.retryMoved(ctx, func() (err error) {
 		addr := s.Owner()
 		out, err = s.volumesAt(ctx, method, addr, body, verb)
 		return markGone(err, s.ID, addr)

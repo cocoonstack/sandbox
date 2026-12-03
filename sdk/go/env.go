@@ -24,18 +24,10 @@ func (s *Sandbox) Env(ctx context.Context) (map[string]EnvVar, error) {
 
 // SetEnv replaces the claim's whole env with the node API token; an empty env clears it.
 func (s *Sandbox) SetEnv(ctx context.Context, env map[string]EnvVar) error {
-	body, err := encodeBody("set env", envBody{Env: env})
-	if err != nil {
-		return err
-	}
-	return s.ownerNoContent(ctx, http.MethodPut, "/env", body, s.c.apiToken, "set env")
+	return s.ownerNoContent(ctx, http.MethodPut, "/env", envBody{Env: env}, s.c.apiToken, "set env")
 }
 
 // PatchEnv sets each entry of patch, removes each nil one and keeps the rest as stored, host-only values included.
 func (s *Sandbox) PatchEnv(ctx context.Context, patch map[string]*EnvVar) error {
-	body, err := encodeBody("patch env", envPatchBody{Env: patch})
-	if err != nil {
-		return err
-	}
-	return s.ownerNoContent(ctx, http.MethodPatch, "/env", body, s.c.apiToken, "patch env")
+	return s.ownerNoContent(ctx, http.MethodPatch, "/env", envPatchBody{Env: patch}, s.c.apiToken, "patch env")
 }

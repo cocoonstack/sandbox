@@ -6,7 +6,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -21,10 +20,7 @@ func main() {
 	template := flag.String("template", "rt:24.04", "template ref pooled only on the peer")
 	flag.Parse()
 
-	if err := run(*addr, *peer, *token, *template); err != nil {
-		fmt.Fprintln(os.Stderr, "meshsmoke:", err)
-		os.Exit(1)
-	}
+	harness.Exit("meshsmoke", run(*addr, *peer, *token, *template))
 	fmt.Println("MESHSMOKE PASS")
 }
 

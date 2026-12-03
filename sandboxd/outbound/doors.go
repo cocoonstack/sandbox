@@ -43,6 +43,9 @@ type doors struct {
 }
 
 func (d *doors) close() {
+	if d == nil {
+		return
+	}
 	if d.srv != nil {
 		_ = d.srv.Close()
 		d.proxy.Close()

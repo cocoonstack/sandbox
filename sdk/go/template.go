@@ -60,11 +60,7 @@ type promoteResponse struct {
 
 // Promote publishes the sandbox's current state as a template; the returned handle is bound to the owning node.
 func (s *Sandbox) Promote(ctx context.Context, template string) (*Template, error) {
-	body, err := encodeBody("promote", promoteRequest{Token: s.token, Template: template})
-	if err != nil {
-		return nil, err
-	}
-	pr, addr, err := s.ownerJSON[promoteResponse](ctx, http.MethodPost, "/promote", body, s.c.apiToken, "promote")
+	pr, addr, err := s.ownerJSON[promoteResponse](ctx, http.MethodPost, "/promote", promoteRequest{Token: s.token, Template: template}, s.c.apiToken, "promote")
 	if err != nil {
 		return nil, err
 	}

@@ -250,17 +250,11 @@ func (e *Engine) List(ctx context.Context) ([]types.VMRecord, error) {
 
 // Inspect returns cocoon's view of one VM; ok is false when cocoon has no such VM.
 func (e *Engine) Inspect(ctx context.Context, name string) (rec types.VMRecord, ok bool, err error) {
-	out, err := e.run(ctx, "vm", "inspect", name)
-	if err != nil {
-		if isVMNotFound(err) {
-			return types.VMRecord{}, false, nil
-		}
-		return types.VMRecord{}, false, err
+	rec, err = e.runJSON[types.VMRecord](ctx, "vm inspect", "vm", "inspect", name)
+	if err != nil && isVMNotFound(err) {
+		return types.VMRecord{}, false, nil
 	}
-	if err := json.Unmarshal(out, &rec); err != nil {
-		return types.VMRecord{}, false, fmt.Errorf("parse vm inspect: %w", err)
-	}
-	return rec, true, nil
+	return rec, err == nil, err
 }
 
 // DialSilkd connects to a VM's silkd through the hybrid-vsock UDS.
@@ -411,15 +405,12 @@ func (e *Engine) run(ctx context.Context, args ...string) ([]byte, error) {
 }
 
 func (e *Engine) runJSON[T any](ctx context.Context, what string, args ...string) (T, error) {
-	var v, zero T
 	out, err := e.run(ctx, args...)
 	if err != nil {
+		var zero T
 		return zero, err
 	}
-	if err := json.Unmarshal(out, &v); err != nil {
-		return zero, fmt.Errorf("parse %s: %w", what, err)
-	}
-	return v, nil
+	return decodeJSON[T](out, what)
 }
 
 func (e *Engine) runFor(ctx context.Context, timeout, termGrace time.Duration, args ...string) ([]byte, error) {
@@ -559,6 +550,15 @@ func shardOf(shards []string, name string) string {
 	_, _ = h.Write([]byte(name))
 	// >>1 keeps the index conversion positive even where int is 32-bit.
 	return shards[int(h.Sum32()>>1)%len(shards)]
+}
+
+func decodeJSON[T any](out []byte, what string) (T, error) {
+	var v T
+	if err := json.Unmarshal(out, &v); err != nil {
+		var zero T
+		return zero, fmt.Errorf("parse %s: %w", what, err)
+	}
+	return v, nil
 }
 
 func isVMNotFound(err error) bool {

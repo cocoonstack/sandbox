@@ -83,11 +83,7 @@ func (s *Sandbox) DialPort(ctx context.Context, port uint16) (*PortConn, error) 
 
 // PreviewURL mints a browser URL for a guest HTTP port, valid for ttl clamped to the lease.
 func (s *Sandbox) PreviewURL(ctx context.Context, port uint16, ttl time.Duration) (string, error) {
-	body, err := encodeBody("preview", previewRequest{Token: s.token, Port: port, TTLSeconds: ttlSeconds(ttl)})
-	if err != nil {
-		return "", err
-	}
-	pr, _, err := s.ownerJSON[previewResponse](ctx, http.MethodPost, "/preview", body, s.c.apiToken, "preview")
+	pr, _, err := s.ownerJSON[previewResponse](ctx, http.MethodPost, "/preview", previewRequest{Token: s.token, Port: port, TTLSeconds: ttlSeconds(ttl)}, s.c.apiToken, "preview")
 	if err != nil {
 		return "", err
 	}
@@ -115,18 +111,10 @@ func (s *Sandbox) ProxyPort(ctx context.Context, localAddr string, port uint16) 
 
 func (s *Sandbox) openStream(ctx context.Context, req wire.Request) (*PortConn, error) {
 	var p *PortConn
-	err := s.retryMoved(ctx, func() error {
-		conn, l, err := s.call(ctx, req)
-		if err != nil {
-			return err
-		}
-		if _, err = expect[wire.Ready](ctx, conn); err != nil {
-			return l.done(err)
-		}
+	err := s.open[wire.Ready](ctx, req, func(conn *silkd.Conn, l *lease, _ *wire.Ready) {
 		pr, pw := io.Pipe()
 		p = &PortConn{conn: conn, stop: l.close, out: pr}
 		go p.drain(ctx, pw)
-		return nil
 	})
 	return p, err
 }

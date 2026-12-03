@@ -242,10 +242,7 @@ func (s *Source) Replace(ctx context.Context, records []tenants.TenantRecord) (t
 		}
 		return tx.SendBatch(ctx, &batch).Close()
 	})
-	if err != nil {
-		return tenants.Change{}, err
-	}
-	return c, nil
+	return c, err
 }
 
 func (s *Source) Classes(ctx context.Context) (map[string]int, error) {
@@ -278,7 +275,6 @@ func (s *Source) Close() {
 	s.pool.Close()
 }
 
-// fetch loads one name in the background for Peek, once per name at a time.
 func (s *Source) fetch(name string) {
 	s.mu.Lock()
 	if _, busy := s.inflight[name]; busy {
@@ -301,7 +297,6 @@ func (s *Source) lookupNow(ctx context.Context, name string) (tenants.TenantReco
 	return cas.One(ctx, s.pool, scanRecord, `SELECT name, token_sha256, max_claims, egress_class FROM sandboxd_tenants WHERE name = $1`, name)
 }
 
-// write runs f in one transaction that notifies every node to evict key, then evicts it here at once.
 func (s *Source) write(ctx context.Context, key string, f func(tx pgx.Tx) error) error {
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if err := f(tx); err != nil {

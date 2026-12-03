@@ -7,7 +7,6 @@ import (
 	"flag"
 	"fmt"
 	"net/http"
-	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -29,10 +28,7 @@ func main() {
 	probe := flag.String("probe", "volume-e2e.txt", "non-empty file inside the volume")
 	flag.Parse()
 
-	if err := run(*addr, *token, *template, *volume, *rwVolume, *probe, *live); err != nil {
-		fmt.Fprintln(os.Stderr, "volumesmoke:", err)
-		os.Exit(1)
-	}
+	harness.Exit("volumesmoke", run(*addr, *token, *template, *volume, *rwVolume, *probe, *live))
 }
 
 func run(addr, token, template, volume, rwVolume, probe string, live bool) error {

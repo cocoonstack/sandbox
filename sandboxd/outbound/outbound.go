@@ -39,10 +39,9 @@ type VerdictFunc func(ip netip.Addr, port uint16) (bool, error)
 
 // Options wires a Host to the node: its engine, the live egress view, and where events go.
 type Options struct {
-	Engine Engine
-	View   func() *View
-	Record func(ctx context.Context, id, tenant string, ev egress.Event)
-	// RecordDNS takes one event per guest DNS query.
+	Engine    Engine
+	View      func() *View
+	Record    func(ctx context.Context, id, tenant string, ev egress.Event)
 	RecordDNS func(ctx context.Context, id, tenant string, ev DNSEvent)
 	Transfer  func(ctx context.Context, id, tenant string, ev egress.Event, sent, received int64)
 	CA        *egress.CA
@@ -173,9 +172,7 @@ func (h *Host) ClosePrebound(name string) {
 	delete(h.prebound, name)
 	delete(h.preboots, name)
 	h.mu.Unlock()
-	if d != nil {
-		d.close()
-	}
+	d.close()
 	closeBoot(boot)
 }
 
@@ -193,10 +190,8 @@ func (h *Host) Disarm(id string, removed bool) {
 	t := d.takeTun()
 	h.mu.Unlock()
 	closeBoot(boot)
-	if d != nil {
-		d.close()
-		h.dropTun(t)
-	}
+	d.close()
+	h.dropTun(t)
 	if tap != "" {
 		_ = h.o.Unlock(tap)
 	}
@@ -376,18 +371,14 @@ func (h *Host) armProxy(ctx context.Context, sb *types.Sandbox, bindBoot unixBin
 	stale := displaced.takeTun()
 	h.mu.Unlock()
 	closeBoot(displacedBoot)
-	if displaced != nil {
-		displaced.close()
-		h.dropTun(stale)
-	}
+	displaced.close()
+	h.dropTun(stale)
 	h.armBoot(ctx, sb, boot, bindBoot)
 	v := h.o.View()
 	policy, ok := v.Resolve(sb)
 	if !ok || sb.VsockSocket == "" {
 		h.dropReservation(h.doors, sb.ID)
-		if d != nil {
-			d.close()
-		}
+		d.close()
 		if sb.TunAddr.IsValid() && sb.VsockSocket != "" {
 			h.tunDown(sb.ID, sb.VsockSocket)
 		}

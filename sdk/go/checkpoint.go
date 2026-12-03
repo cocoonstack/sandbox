@@ -78,11 +78,7 @@ func (ck *Checkpoint) claimAt(ctx context.Context, addr string, body []byte) (cl
 
 // Checkpoint captures the sandbox's full state (memory, disk, running processes) without stopping it and returns a handle that branches new sandboxes from that moment.
 func (s *Sandbox) Checkpoint(ctx context.Context, name string) (*Checkpoint, error) {
-	body, err := encodeBody("checkpoint", checkpointRequest{Token: s.token, Name: name})
-	if err != nil {
-		return nil, err
-	}
-	cr, addr, err := s.ownerJSON[checkpointResponse](ctx, http.MethodPost, "/checkpoint", body, s.c.apiToken, "checkpoint")
+	cr, addr, err := s.ownerJSON[checkpointResponse](ctx, http.MethodPost, "/checkpoint", checkpointRequest{Token: s.token, Name: name}, s.c.apiToken, "checkpoint")
 	if err != nil {
 		return nil, err
 	}

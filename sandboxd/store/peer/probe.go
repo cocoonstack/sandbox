@@ -160,24 +160,16 @@ func SignProbe(key []byte, id string) string {
 
 // VerifyProbeMAC checks sig against id's current time bucket and the one on either side.
 func VerifyProbeMAC(key []byte, id, sig string) bool {
-	if sig == "" {
-		return false
-	}
 	now := currentBucket()
-	for _, bucket := range [3]int64{now - 1, now, now + 1} {
-		if hmac.Equal([]byte(sig), []byte(probeMAC(key, id, bucket))) {
-			return true
-		}
-	}
-	return false
+	return sig != "" && slices.ContainsFunc([]int64{now - 1, now, now + 1}, func(bucket int64) bool {
+		return hmac.Equal([]byte(sig), []byte(probeMAC(key, id, bucket)))
+	})
 }
 
 func probeMAC(key []byte, id string, bucket int64) string {
 	mac := hmac.New(sha256.New, key)
 	mac.Write([]byte(id))
-	var buf [8]byte
-	binary.BigEndian.PutUint64(buf[:], uint64(bucket)) //nolint:gosec // unix-seconds bucket, positive for any current clock
-	mac.Write(buf[:])
+	mac.Write(binary.BigEndian.AppendUint64(nil, uint64(bucket))) //nolint:gosec // unix-seconds bucket, positive for any current clock
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 

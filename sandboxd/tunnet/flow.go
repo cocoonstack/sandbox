@@ -256,7 +256,6 @@ func (f *flows) match(p Packet, frame []byte) (*flow, bool) {
 	return fl, fl != nil && fl.allowed
 }
 
-// charge takes packets and bytes from the direction's buckets and the bytes from the quota.
 func (f *flows) charge(d *direction, packets, n int, now time.Time) bool {
 	if !d.admit(now, packets, n) {
 		return false

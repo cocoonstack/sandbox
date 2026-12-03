@@ -6,7 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"os"
 	"time"
 
 	"github.com/cocoonstack/sandbox/e2e/internal/harness"
@@ -21,10 +20,7 @@ func main() {
 	n := flag.Int("n", 5, "transfers to time")
 	push := flag.Bool("push", false, "time fs_write uploads to the guest")
 	flag.Parse()
-	if err := run(*addr, *token, *template, *size, *n, *push); err != nil {
-		fmt.Fprintln(os.Stderr, "pullbench:", err)
-		os.Exit(1)
-	}
+	harness.Exit("pullbench", run(*addr, *token, *template, *size, *n, *push))
 }
 
 func run(addr, token, template string, size, n int, push bool) error {

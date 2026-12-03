@@ -5,10 +5,10 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
+	"github.com/cocoonstack/sandbox/e2e/internal/harness"
 	sandbox "github.com/cocoonstack/sandbox/sdk/go"
 )
 
@@ -25,10 +25,7 @@ func main() {
 	)
 	flag.Parse()
 
-	if err := run(*addr, *token, *template, *size, *n, *ttl, *leak, *proof); err != nil {
-		fmt.Fprintln(os.Stderr, "demo:", err)
-		os.Exit(1)
-	}
+	harness.Exit("demo", run(*addr, *token, *template, *size, *n, *ttl, *leak, *proof))
 }
 
 func run(addr, token, template, size string, n, ttl int, leak, proof bool) error {

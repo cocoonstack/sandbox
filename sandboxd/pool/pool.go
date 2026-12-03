@@ -807,7 +807,6 @@ func hasVolumes(sb *types.Sandbox) bool {
 	return len(sb.Volumes) > 0 || len(sb.VolumesWant) > 0
 }
 
-// logSweepResult reports one background-sweep outcome; benign races stay silent.
 func logSweepResult(ctx context.Context, logger *log.Fields, err error, okMsg, failMsg string) {
 	switch {
 	case err == nil:

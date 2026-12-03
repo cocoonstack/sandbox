@@ -85,18 +85,10 @@ func (c *upstreamConn) ReadFrom(r io.Reader) (int64, error) {
 }
 
 func (c *upstreamConn) WriteTo(w io.Writer) (int64, error) {
-	var n int64
-	if c.reader != nil && c.reader.Buffered() > 0 {
-		buffered, _ := c.reader.Peek(c.reader.Buffered())
-		m, err := w.Write(buffered)
-		n = int64(m)
-		_, _ = c.reader.Discard(m)
-		if err != nil {
-			return n, err
-		}
+	if c.reader != nil {
+		return c.reader.WriteTo(w)
 	}
-	m, err := io.Copy(w, c.Conn)
-	return n + m, err
+	return io.Copy(w, c.Conn)
 }
 
 func (c *upstreamConn) CloseWrite() error {

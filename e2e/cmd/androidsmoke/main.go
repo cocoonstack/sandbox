@@ -7,7 +7,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 	"time"
 
@@ -33,10 +32,7 @@ func main() {
 	template := flag.String("template", "ghcr.io/cocoonstack/sandbox/android:15", "android template ref")
 	flag.Parse()
 
-	if err := run(*addr, *token, *template); err != nil {
-		fmt.Fprintln(os.Stderr, "androidsmoke:", err)
-		os.Exit(1)
-	}
+	harness.Exit("androidsmoke", run(*addr, *token, *template))
 	fmt.Println("ANDROIDSMOKE PASS")
 }
 

@@ -123,13 +123,10 @@ func (s *Sandbox) Token() string {
 func (s *Sandbox) Exec(ctx context.Context, argv ...string) (string, error) {
 	var stdout, stderr strings.Builder
 	code, err := s.Run(ctx, Cmd{Argv: argv, Stdout: &stdout, Stderr: &stderr})
-	if err != nil {
-		return stdout.String(), err
+	if err == nil && code != 0 {
+		err = &ExitError{Code: code, Stderr: stderr.String()}
 	}
-	if code != 0 {
-		return stdout.String(), &ExitError{Code: code, Stderr: stderr.String()}
-	}
-	return stdout.String(), nil
+	return stdout.String(), err
 }
 
 // Run executes cmd in the sandbox, streaming stdio over one relayed silkd connection, and returns the exit code; a ctx that ends first kills the command, except a Session command, which has no pid and runs on.
@@ -147,11 +144,7 @@ func (s *Sandbox) Run(ctx context.Context, cmd Cmd) (int, error) {
 
 // Fork clones the sandbox into count children with their own leases; on error no child survives.
 func (s *Sandbox) Fork(ctx context.Context, count int, ttl time.Duration) ([]*Sandbox, error) {
-	body, err := encodeBody("fork", forkRequest{Token: s.token, Count: count, TTLSeconds: ttlSeconds(ttl)})
-	if err != nil {
-		return nil, err
-	}
-	fr, addr, err := s.ownerJSON[forkResponse](ctx, http.MethodPost, "/fork", body, s.c.apiToken, "fork")
+	fr, addr, err := s.ownerJSON[forkResponse](ctx, http.MethodPost, "/fork", forkRequest{Token: s.token, Count: count, TTLSeconds: ttlSeconds(ttl)}, s.c.apiToken, "fork")
 	if err != nil {
 		return nil, err
 	}
@@ -170,11 +163,7 @@ func (s *Sandbox) Hibernate(ctx context.Context) error {
 
 // Renew resets the lease to ttl from now (zero means the server default) and records the granted deadline in Deadline.
 func (s *Sandbox) Renew(ctx context.Context, ttl time.Duration) (time.Time, error) {
-	body, err := encodeBody("renew", renewRequest{TTLSeconds: ttlSeconds(ttl)})
-	if err != nil {
-		return time.Time{}, err
-	}
-	rr, _, err := s.ownerJSON[renewResponse](ctx, http.MethodPost, "/renew", body, s.token, "renew")
+	rr, _, err := s.ownerJSON[renewResponse](ctx, http.MethodPost, "/renew", renewRequest{TTLSeconds: ttlSeconds(ttl)}, s.token, "renew")
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -304,10 +293,14 @@ func (s *Sandbox) retryMoved(ctx context.Context, rpc func() error) error {
 }
 
 // ownerJSON returns the reply and the address that gave it, which derived handles bind to.
-func (s *Sandbox) ownerJSON[T any](ctx context.Context, method, suffix string, body []byte, bearer, verb string) (T, string, error) {
+func (s *Sandbox) ownerJSON[T any](ctx context.Context, method, suffix string, request any, bearer, verb string) (T, string, error) {
 	var out T
+	body, err := encodeBody(verb, request)
+	if err != nil {
+		return out, "", err
+	}
 	var addr string
-	err := s.retryMoved(ctx, func() (err error) {
+	err = s.retryMoved(ctx, func() (err error) {
 		addr = s.Owner()
 		out, err = s.c.doJSON[T](ctx, method, addr, "/v1/sandboxes/"+s.ID+suffix, bodyReader(body), bearer, verb)
 		return markGone(err, s.ID, addr)
@@ -315,7 +308,11 @@ func (s *Sandbox) ownerJSON[T any](ctx context.Context, method, suffix string, b
 	return out, addr, err
 }
 
-func (s *Sandbox) ownerNoContent(ctx context.Context, method, suffix string, body []byte, bearer, verb string) error {
+func (s *Sandbox) ownerNoContent(ctx context.Context, method, suffix string, request any, bearer, verb string) error {
+	body, err := encodeBody(verb, request)
+	if err != nil {
+		return err
+	}
 	return s.retryMoved(ctx, func() error {
 		addr := s.Owner()
 		return markGone(s.c.doNoContent(ctx, method, addr, "/v1/sandboxes/"+s.ID+suffix, bodyReader(body), bearer, verb), s.ID, addr)

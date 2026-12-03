@@ -3,7 +3,6 @@ package engine
 import (
 	"cmp"
 	"context"
-	"encoding/json/v2"
 	"fmt"
 
 	"github.com/cocoonstack/sandbox/sandboxd/types"
@@ -32,11 +31,7 @@ func (e *Engine) MigrateCapture(ctx context.Context, vmName, series string, fina
 	if err != nil {
 		return types.MigrateRound{}, err
 	}
-	var round types.MigrateRound
-	if err = json.Unmarshal(out, &round); err != nil {
-		return types.MigrateRound{}, fmt.Errorf("parse migrate capture: %w", err)
-	}
-	return round, nil
+	return decodeJSON[types.MigrateRound](out, "migrate capture")
 }
 
 // MigrateReceive restores a transferred series into a VM whose guest stays paused until Start.

@@ -5,7 +5,6 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -34,10 +33,7 @@ func main() {
 	imap := flag.String("imap", "imap.163.com", "IMAPS host the policy allows on port 993, for the non-HTTP leg; empty skips it")
 	flag.Parse()
 
-	if err := run(*addr, *token, *template, *echo, *getOnly, *imap); err != nil {
-		fmt.Fprintln(os.Stderr, "sockssmoke:", err)
-		os.Exit(1)
-	}
+	harness.Exit("sockssmoke", run(*addr, *token, *template, *echo, *getOnly, *imap))
 	fmt.Println("sockssmoke: PASS")
 }
 

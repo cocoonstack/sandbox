@@ -36,6 +36,7 @@ func AssembleDigest(files []DigestFile) (string, error) {
 
 	h := sha256.New()
 	_, _ = h.Write([]byte(digestDomain))
+	var frame []byte
 	for i, file := range files {
 		if file.Path == "" {
 			return "", errors.New("digest file path is empty")
@@ -50,15 +51,11 @@ func AssembleDigest(files []DigestFile) (string, error) {
 			return "", fmt.Errorf("digest file %q has %d chunks, want %d for size %d", file.Path, len(file.Chunks), ChunkCount(file.Size), file.Size)
 		}
 
-		var frame [8]byte
-		_, _ = h.Write([]byte{'f'})
-		binary.BigEndian.PutUint64(frame[:], uint64(len(file.Path)))
-		_, _ = h.Write(frame[:])
-		_, _ = h.Write([]byte(file.Path))
-		binary.BigEndian.PutUint64(frame[:], uint64(file.Size))
-		_, _ = h.Write(frame[:])
-		binary.BigEndian.PutUint64(frame[:], uint64(len(file.Chunks)))
-		_, _ = h.Write(frame[:])
+		frame = binary.BigEndian.AppendUint64(append(frame[:0], 'f'), uint64(len(file.Path)))
+		frame = append(frame, file.Path...)
+		frame = binary.BigEndian.AppendUint64(frame, uint64(file.Size))
+		frame = binary.BigEndian.AppendUint64(frame, uint64(len(file.Chunks)))
+		_, _ = h.Write(frame)
 		for _, chunk := range file.Chunks {
 			_, _ = h.Write(chunk[:])
 		}
