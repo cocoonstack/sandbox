@@ -29,9 +29,7 @@ func TestForwardAllowInjectsSecretAndOverwritesGuestHeader(t *testing.T) {
 
 	policy := Policy{Allow: []Rule{{Host: "api.internal", Secret: "gh"}}}
 	secrets := fakeSecrets{"gh": {"Authorization", "Bearer SECRET"}}
-	events := make(chan Event, 4)
-	p := New(policy, secrets, nil, fixedDial(upstream.Listener.Addr().String()), func(ev Event) { events <- ev }, nil)
-	front := serveFront(t, p)
+	front, events := auditedFront(t, policy, secrets, upstream.Listener.Addr().String())
 
 	resp := proxiedGet(t, front.URL, "http://api.internal/x", func(r *http.Request) { r.Header.Set("Authorization", "Bearer GUEST") })
 	defer func() { _ = resp.Body.Close() }()
@@ -57,9 +55,7 @@ func TestForwardWithoutASecretValueInjectsNothing(t *testing.T) {
 	defer upstream.Close()
 
 	policy := Policy{Allow: []Rule{{Host: "api.internal", Secret: "gw"}}}
-	events := make(chan Event, 4)
-	p := New(policy, fakeSecrets{"gw": {"Authorization", ""}}, nil, fixedDial(upstream.Listener.Addr().String()), func(ev Event) { events <- ev }, nil)
-	front := serveFront(t, p)
+	front, events := auditedFront(t, policy, fakeSecrets{"gw": {"Authorization", ""}}, upstream.Listener.Addr().String())
 
 	resp := proxiedGet(t, front.URL, "http://api.internal/x", func(r *http.Request) { r.Header.Set("Authorization", "Bearer GUEST") })
 	_ = resp.Body.Close()
@@ -287,9 +283,7 @@ func TestAnOriginHeaderPastTheCapIsABadGateway(t *testing.T) {
 
 func TestADeniedForwardIs403AndAuditedAsDeny(t *testing.T) {
 	policy := Policy{Allow: []Rule{{Host: "api.internal"}}}
-	events := make(chan Event, 4)
-	p := New(policy, nil, nil, fixedDial("127.0.0.1:1"), func(ev Event) { events <- ev }, nil)
-	front := serveFront(t, p)
+	front, events := auditedFront(t, policy, nil, "127.0.0.1:1")
 
 	resp := proxiedGet(t, front.URL, "http://blocked.internal/")
 	defer func() { _ = resp.Body.Close() }()
@@ -304,13 +298,9 @@ func TestADeniedForwardIs403AndAuditedAsDeny(t *testing.T) {
 func TestANonASCIIForwardHostIsDeniedBeforeMatching(t *testing.T) {
 	policy := Policy{Allow: []Rule{{Host: "*.api.internal", Secret: "gh"}}}
 	secrets := fakeSecrets{"gh": {"Authorization", "Bearer SECRET"}}
-	events := make(chan Event, 4)
-	p := New(policy, secrets, nil, fixedDial("127.0.0.1:1"), func(ev Event) { events <- ev }, nil)
-	front := serveFront(t, p)
+	front, events := auditedFront(t, policy, secrets, "127.0.0.1:1")
 
-	conn := dialProxy(t, front.Listener.Addr().String(), "GET http://x.ap%C4%B0.internal/ HTTP/1.1\r\nHost: x.api.internal\r\n\r\n")
-	defer func() { _ = conn.Close() }()
-	if status := readStatus(t, bufio.NewReader(conn)); status != "HTTP/1.1 403 Forbidden" {
+	if status := statusOf(t, dialProxy(t, front.Listener.Addr().String(), "GET http://x.ap%C4%B0.internal/ HTTP/1.1\r\nHost: x.api.internal\r\n\r\n")); status != "HTTP/1.1 403 Forbidden" {
 		t.Fatalf("forward to a host that lowercases into the allow-list = %q, want 403", status)
 	}
 	if ev := recvEvent(t, events); ev.Decision != DecisionDeny || ev.Injected != "" {
@@ -321,16 +311,9 @@ func TestANonASCIIForwardHostIsDeniedBeforeMatching(t *testing.T) {
 func TestConnectAllowTunnels(t *testing.T) {
 	echo := echoServer(t)
 	policy := Policy{Allow: []Rule{{Host: "echo.internal"}}}
-	events := make(chan Event, 4)
-	p := New(policy, nil, nil, fixedDial(echo), func(ev Event) { events <- ev }, nil)
-	front := serveFront(t, p)
+	front, events := auditedFront(t, policy, nil, echo)
 
-	conn := dialConnect(t, front.Listener.Addr().String(), "echo.internal:443")
-	defer func() { _ = conn.Close() }()
-	br := bufio.NewReader(conn)
-	if status := readStatus(t, br); status != "HTTP/1.1 200 Connection Established" {
-		t.Fatalf("CONNECT status = %q, want 200 Connection Established", status)
-	}
+	conn, br := openTunnel(t, front, "echo.internal:443")
 	if _, err := io.WriteString(conn, "ping"); err != nil {
 		t.Fatalf("write through tunnel: %v", err)
 	}
@@ -427,11 +410,7 @@ func TestCloseEndsTunnelWhoseUpstreamStaysSilent(t *testing.T) {
 	p := New(Policy{Allow: []Rule{{Host: "quiet.internal"}}}, nil, nil, fixedDial(silentServer(t)), nil, &held)
 	front := serveFront(t, p)
 
-	conn := dialConnect(t, front.Listener.Addr().String(), "quiet.internal:443")
-	defer func() { _ = conn.Close() }()
-	if status := readStatus(t, bufio.NewReader(conn)); status != "HTTP/1.1 200 Connection Established" {
-		t.Fatalf("CONNECT status = %q, want 200 Connection Established", status)
-	}
+	openTunnel(t, front, "quiet.internal:443")
 	if got := held.Load(); got != 1 {
 		t.Fatalf("holds = %d while the tunnel is up, want 1", got)
 	}
@@ -446,9 +425,7 @@ func TestADeniedConnectIs403(t *testing.T) {
 	p := New(policy, nil, nil, fixedDial("127.0.0.1:1"), nil, nil)
 	front := serveFront(t, p)
 
-	conn := dialConnect(t, front.Listener.Addr().String(), "blocked.internal:443")
-	defer func() { _ = conn.Close() }()
-	if status := readStatus(t, bufio.NewReader(conn)); status != "HTTP/1.1 403 Forbidden" {
+	if status := statusOf(t, dialConnect(t, front.Listener.Addr().String(), "blocked.internal:443")); status != "HTTP/1.1 403 Forbidden" {
 		t.Fatalf("denied CONNECT status = %q, want 403 Forbidden", status)
 	}
 }
@@ -461,9 +438,7 @@ func TestAConnectThatLosesToDropTunnelsIsDeniedNotAnswered200(t *testing.T) {
 		var d net.Dialer
 		return d.DialContext(ctx, network, origin)
 	}), nil, nil)
-	conn := dialConnect(t, serveFront(t, p).Listener.Addr().String(), "api.internal:443")
-	defer func() { _ = conn.Close() }()
-	if status := readStatus(t, bufio.NewReader(conn)); !strings.Contains(status, "403") {
+	if status := statusOf(t, dialConnect(t, serveFront(t, p).Listener.Addr().String(), "api.internal:443")); !strings.Contains(status, "403") {
 		t.Errorf("a CONNECT whose dial outlived DropTunnels answered %q, want 403", status)
 	}
 }
@@ -471,13 +446,9 @@ func TestAConnectThatLosesToDropTunnelsIsDeniedNotAnswered200(t *testing.T) {
 func TestPortRuleGatesConnectAndForward(t *testing.T) {
 	echo := echoServer(t)
 	policy := Policy{Allow: []Rule{{Host: "echo.internal", Ports: []uint16{443}}}}
-	events := make(chan Event, 4)
-	p := New(policy, nil, nil, fixedDial(echo), func(ev Event) { events <- ev }, nil)
-	front := serveFront(t, p)
+	front, events := auditedFront(t, policy, nil, echo)
 
-	conn := dialConnect(t, front.Listener.Addr().String(), "echo.internal:8443")
-	defer func() { _ = conn.Close() }()
-	if status := readStatus(t, bufio.NewReader(conn)); status != "HTTP/1.1 403 Forbidden" {
+	if status := statusOf(t, dialConnect(t, front.Listener.Addr().String(), "echo.internal:8443")); status != "HTTP/1.1 403 Forbidden" {
 		t.Errorf("CONNECT to an unlisted port = %q, want 403 Forbidden", status)
 	}
 	if ev := recvEvent(t, events); ev.Port != 8443 || ev.Decision != DecisionDeny {
@@ -496,13 +467,9 @@ func TestPortRuleGatesConnectAndForward(t *testing.T) {
 
 func TestUnparsablePortIsDeniedNotDefaulted(t *testing.T) {
 	policy := Policy{Allow: []Rule{{Host: "echo.internal", Ports: []uint16{443}}}}
-	events := make(chan Event, 4)
-	p := New(policy, nil, nil, fixedDial(echoServer(t)), func(ev Event) { events <- ev }, nil)
-	front := serveFront(t, p)
+	front, events := auditedFront(t, policy, nil, echoServer(t))
 
-	conn := dialConnect(t, front.Listener.Addr().String(), "echo.internal:99999")
-	defer func() { _ = conn.Close() }()
-	if status := readStatus(t, bufio.NewReader(conn)); status != "HTTP/1.1 403 Forbidden" {
+	if status := statusOf(t, dialConnect(t, front.Listener.Addr().String(), "echo.internal:99999")); status != "HTTP/1.1 403 Forbidden" {
 		t.Errorf("CONNECT with an out-of-range port = %q, want 403 Forbidden", status)
 	}
 	if ev := recvEvent(t, events); ev.Port != 0 || ev.Decision != DecisionDeny {
@@ -518,18 +485,14 @@ func TestUnparsablePortIsDeniedNotDefaulted(t *testing.T) {
 		t.Errorf("audit event = %+v, want deny with no port", ev)
 	}
 
-	raw := dialProxy(t, front.Listener.Addr().String(), "CONNECT /x HTTP/1.1\r\nHost: echo.internal:+8443\r\n\r\n")
-	defer func() { _ = raw.Close() }()
-	if status := readStatus(t, bufio.NewReader(raw)); status != "HTTP/1.1 403 Forbidden" {
+	if status := statusOf(t, dialProxy(t, front.Listener.Addr().String(), "CONNECT /x HTTP/1.1\r\nHost: echo.internal:+8443\r\n\r\n")); status != "HTTP/1.1 403 Forbidden" {
 		t.Errorf("path-form CONNECT with a signed port = %q, want 403 (the dialer would have accepted +8443)", status)
 	}
 	if ev := recvEvent(t, events); ev.Port != 0 || ev.Decision != DecisionDeny {
 		t.Errorf("audit event = %+v, want deny with no port", ev)
 	}
 
-	malformed := dialProxy(t, front.Listener.Addr().String(), "CONNECT /x HTTP/1.1\r\nHost: echo.internal:443:8443\r\n\r\n")
-	defer func() { _ = malformed.Close() }()
-	if status := readStatus(t, bufio.NewReader(malformed)); status != "HTTP/1.1 403 Forbidden" {
+	if status := statusOf(t, dialProxy(t, front.Listener.Addr().String(), "CONNECT /x HTTP/1.1\r\nHost: echo.internal:443:8443\r\n\r\n")); status != "HTTP/1.1 403 Forbidden" {
 		t.Errorf("path-form CONNECT with two ports = %q, want 403, not a bare-host default", status)
 	}
 	if ev := recvEvent(t, events); ev.Port != 0 || ev.Decision != DecisionDeny {
@@ -539,9 +502,7 @@ func TestUnparsablePortIsDeniedNotDefaulted(t *testing.T) {
 
 func TestBracketedIPv6AuthorityIsUnwrapped(t *testing.T) {
 	policy := Policy{Allow: []Rule{{Host: "*"}}}
-	events := make(chan Event, 4)
-	p := New(policy, nil, nil, fixedDial(echoServer(t)), func(ev Event) { events <- ev }, nil)
-	front := serveFront(t, p)
+	front, events := auditedFront(t, policy, nil, echoServer(t))
 
 	for _, tt := range []struct {
 		authority string
@@ -572,9 +533,7 @@ func TestBracketedIPv6AuthorityIsUnwrapped(t *testing.T) {
 
 func TestAHostPastTheDNSLimitIsRefusedAndRecordedClipped(t *testing.T) {
 	policy := Policy{Allow: []Rule{{Host: "*"}}}
-	events := make(chan Event, 4)
-	p := New(policy, nil, nil, fixedDial(echoServer(t)), func(ev Event) { events <- ev }, nil)
-	front := serveFront(t, p)
+	front, events := auditedFront(t, policy, nil, echoServer(t))
 
 	for _, tt := range []struct {
 		host   string
@@ -657,11 +616,7 @@ func TestAuditNamesTheConnectionEnds(t *testing.T) {
 		t.Errorf("forward audit ends %v -> %v, want a local port and %s", ev.Local, ev.Remote, upstream.Listener.Addr())
 	}
 
-	conn := dialConnect(t, front.Listener.Addr().String(), "echo.internal:443")
-	defer func() { _ = conn.Close() }()
-	if status := readStatus(t, bufio.NewReader(conn)); status != "HTTP/1.1 200 Connection Established" {
-		t.Fatalf("CONNECT status = %q", status)
-	}
+	openTunnel(t, front, "echo.internal:443")
 	if ev := recvEvent(t, events); ev.Remote.String() != echo || !ev.Local.IsValid() || ev.Local.Port() == 0 {
 		t.Errorf("CONNECT audit ends %v -> %v, want a local port and %s", ev.Local, ev.Remote, echo)
 	}
@@ -693,9 +648,7 @@ func TestARefusedDialAnswersItsStatusAndIsAuditedWithNoTransfer(t *testing.T) {
 			if ev := recvEvent(t, events); ev.Decision != tt.decision {
 				t.Errorf("forward audit %+v, want decision %v", ev, tt.decision)
 			}
-			conn := dialConnect(t, front.Listener.Addr().String(), "echo.internal:443")
-			defer func() { _ = conn.Close() }()
-			if status := readStatus(t, bufio.NewReader(conn)); status != tt.connect {
+			if status := statusOf(t, dialConnect(t, front.Listener.Addr().String(), "echo.internal:443")); status != tt.connect {
 				t.Errorf("CONNECT status %q, want %q", status, tt.connect)
 			}
 			if ev := recvEvent(t, events); ev.Decision != tt.decision {
@@ -875,6 +828,29 @@ func proxiedGet(t *testing.T, proxyURL, target string, edits ...func(*http.Reque
 		t.Fatalf("proxied GET: %v", err)
 	}
 	return resp
+}
+
+func auditedFront(t *testing.T, policy Evaluator, secrets Secrets, target string) (*httptest.Server, <-chan Event) {
+	t.Helper()
+	events := make(chan Event, 4)
+	return serveFront(t, New(policy, secrets, nil, fixedDial(target), func(ev Event) { events <- ev }, nil)), events
+}
+
+func openTunnel(t *testing.T, front *httptest.Server, target string) (net.Conn, *bufio.Reader) {
+	t.Helper()
+	conn := dialConnect(t, front.Listener.Addr().String(), target)
+	t.Cleanup(func() { _ = conn.Close() })
+	br := bufio.NewReader(conn)
+	if status := readStatus(t, br); status != "HTTP/1.1 200 Connection Established" {
+		t.Fatalf("CONNECT status = %q, want 200 Connection Established", status)
+	}
+	return conn, br
+}
+
+func statusOf(t *testing.T, conn net.Conn) string {
+	t.Helper()
+	t.Cleanup(func() { _ = conn.Close() })
+	return readStatus(t, bufio.NewReader(conn))
 }
 
 func readStatus(t *testing.T, br *bufio.Reader) string {

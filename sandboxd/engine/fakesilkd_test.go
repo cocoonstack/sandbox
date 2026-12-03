@@ -64,11 +64,7 @@ type fakeSilkd struct {
 func newFakeSilkd(t *testing.T) (*fakeSilkd, string) {
 	t.Helper()
 	path := sockPath(t)
-	ln, err := net.Listen("unix", path)
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	t.Cleanup(func() { _ = ln.Close() })
+	ln := listenUnix(t, path)
 	f := &fakeSilkd{
 		serial:     make(map[string][]byte),
 		readMisses: make(map[string]int),

@@ -49,11 +49,7 @@ func TestRouteTakesTheClaimThenClassThenPoolUpstream(t *testing.T) {
 }
 
 func TestClaimsOnOnePoolLeaveThroughTheirOwnUpstreams(t *testing.T) {
-	var direct atomic.Int32
-	h := upstreamHost(t, &config.Config{}, func(o *Options) {
-		o.Verdict = func(netip.Addr, uint16) (bool, error) { return false, nil }
-		o.Dial = countDial(&direct)
-	})
+	h, direct := directHost(t, &config.Config{}, false)
 	origin := echoListener(t)
 	up1, up2 := tunnelProxy(t), tunnelProxy(t)
 	claim := func(upstream string) *types.Sandbox {
@@ -86,11 +82,7 @@ func TestATenantClaimUnderAClassDialsItsOwnUpstreamLikeARootClaim(t *testing.T) 
 	origin := echoListener(t)
 	own, classDefault := tunnelProxy(t), tunnelProxy(t)
 	t.Setenv("CLASS_UPSTREAM", "http://"+classDefault.addr)
-	var direct atomic.Int32
-	h := upstreamHost(t, &config.Config{EgressClasses: []config.EgressClass{{Name: "desk", EgressUpstreamEnv: "CLASS_UPSTREAM"}}}, func(o *Options) {
-		o.Verdict = func(netip.Addr, uint16) (bool, error) { return false, nil }
-		o.Dial = countDial(&direct)
-	})
+	h, direct := directHost(t, &config.Config{EgressClasses: []config.EgressClass{{Name: "desk", EgressUpstreamEnv: "CLASS_UPSTREAM"}}}, false)
 	tenantClaim := func(upstream string) *types.Sandbox {
 		sb := &types.Sandbox{ID: "sb_desk", Key: testKey, Tenant: "acme", EgressClass: "desk"}
 		sb.SetEnv(types.Env{"EGRESS_UPSTREAM": {Value: upstream, Guest: hostOnly}})
@@ -147,11 +139,7 @@ func TestAFencedNodeDeniesEgressToItsReplicatedClaimsOnly(t *testing.T) {
 }
 
 func TestInternallyAllowedDestinationDialsDirect(t *testing.T) {
-	var direct atomic.Int32
-	h := upstreamHost(t, &config.Config{}, func(o *Options) {
-		o.Verdict = func(netip.Addr, uint16) (bool, error) { return true, nil }
-		o.Dial = countDial(&direct)
-	})
+	h, direct := directHost(t, &config.Config{}, true)
 	up := tunnelProxy(t)
 	origin := echoListener(t)
 	conn, err := newClaim(h, nil, nil, nil).Dial(t.Context(), "http://"+up.addr, "tcp", origin)
@@ -165,11 +153,7 @@ func TestInternallyAllowedDestinationDialsDirect(t *testing.T) {
 }
 
 func TestDeadOrUnlistedUpstreamNeverFallsBackToDirect(t *testing.T) {
-	var direct atomic.Int32
-	h := upstreamHost(t, &config.Config{}, func(o *Options) {
-		o.Verdict = func(netip.Addr, uint16) (bool, error) { return false, nil }
-		o.Dial = countDial(&direct)
-	})
+	h, direct := directHost(t, &config.Config{}, false)
 	dead := closedPort(t)
 	origin := echoListener(t)
 	for route, want := range map[string]string{
@@ -363,6 +347,15 @@ func upstreamHost(t *testing.T, cfg *config.Config, edit func(*Options)) *Host {
 	t.Helper()
 	cfg.EgressUpstream = &config.EgressUpstreamConfig{ClaimEnv: "EGRESS_UPSTREAM", Allow: []string{"127.0.0.1"}}
 	return newHost(t, &fakeEngine{}, cfg, edit)
+}
+
+func directHost(t *testing.T, cfg *config.Config, internal bool) (*Host, *atomic.Int32) {
+	t.Helper()
+	direct := new(atomic.Int32)
+	return upstreamHost(t, cfg, func(o *Options) {
+		o.Verdict = func(netip.Addr, uint16) (bool, error) { return internal, nil }
+		o.Dial = countDial(direct)
+	}), direct
 }
 
 func countDial(n *atomic.Int32) egress.DialFunc {

@@ -67,12 +67,7 @@ func TestUpstreamAllow(t *testing.T) {
 func TestDialUpstreamThroughHTTPConnect(t *testing.T) {
 	const greeting = "SSH-2.0-test\r\n"
 	addr, seen := fakeConnectProxy(t, http.StatusOK, greeting)
-	u := mustUpstream(t, "http://alice:pw@"+addr)
-	conn, err := DialUpstream(t.Context(), u, "203.0.113.9:443", plainDial)
-	if err != nil {
-		t.Fatalf("DialUpstream: %v", err)
-	}
-	defer func() { _ = conn.Close() }()
+	conn := dialUpstreamVia(t, "http://alice:pw@"+addr, "203.0.113.9:443")
 	buf := make([]byte, len(greeting))
 	if _, err := io.ReadFull(conn, buf); err != nil || string(buf) != greeting {
 		t.Fatalf("greeting %q, %v", buf, err)
@@ -94,12 +89,7 @@ func TestDialUpstreamThroughHTTPConnect(t *testing.T) {
 func TestUpstreamTunnelKeepsTheZeroCopyPathAndBufferedBytes(t *testing.T) {
 	const greeting = "220 ready\r\n"
 	addr, _ := fakeConnectProxy(t, http.StatusOK, greeting)
-	u := mustUpstream(t, "http://"+addr)
-	conn, err := DialUpstream(t.Context(), u, "203.0.113.9:25", plainDial)
-	if err != nil {
-		t.Fatalf("DialUpstream: %v", err)
-	}
-	defer func() { _ = conn.Close() }()
+	conn := dialUpstreamVia(t, "http://"+addr, "203.0.113.9:25")
 	rf, okFrom := conn.(io.ReaderFrom)
 	wt, okTo := conn.(io.WriterTo)
 	if !okFrom || !okTo {
@@ -128,12 +118,7 @@ func TestDialUpstreamRefusedNamesNoCredentials(t *testing.T) {
 
 func TestDialUpstreamThroughSOCKS5WithAuth(t *testing.T) {
 	addr, seen := fakeSOCKS5(t)
-	u := mustUpstream(t, "socks5://bob:hunter2@"+addr)
-	conn, err := DialUpstream(t.Context(), u, "203.0.113.9:443", plainDial)
-	if err != nil {
-		t.Fatalf("DialUpstream: %v", err)
-	}
-	defer func() { _ = conn.Close() }()
+	conn := dialUpstreamVia(t, "socks5://bob:hunter2@"+addr, "203.0.113.9:443")
 	assertEcho(t, conn)
 	if got, want := <-seen, "bob:hunter2 203.0.113.9:443"; got != want {
 		t.Errorf("socks5 upstream saw %q, want %q", got, want)
@@ -381,6 +366,16 @@ func (r *switchRouter) dialed() []string {
 
 type closeWriter interface {
 	CloseWrite() error
+}
+
+func dialUpstreamVia(t *testing.T, raw, target string) net.Conn {
+	t.Helper()
+	conn, err := DialUpstream(t.Context(), mustUpstream(t, raw), target, plainDial)
+	if err != nil {
+		t.Fatalf("DialUpstream: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	return conn
 }
 
 func mustUpstream(t *testing.T, raw string) *url.URL {

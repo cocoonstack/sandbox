@@ -1,8 +1,6 @@
 package engine
 
 import (
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -11,9 +9,7 @@ import (
 )
 
 func TestResizePassesTheSizeAndAddsStorageOnlyWhenSet(t *testing.T) {
-	trace := filepath.Join(t.TempDir(), "trace")
-	t.Setenv("COCOON_TEST_TRACE", trace)
-	fakeCocoon(t, "#!/bin/sh\necho \"$*\" >> \"$COCOON_TEST_TRACE\"\n")
+	cocoonCalls := traceCocoon(t, "#!/bin/sh\necho \"$*\" >> \"$COCOON_TEST_TRACE\"\n")
 	e := newTestEngine()
 	spec, _ := types.SizeXLarge.Spec()
 
@@ -24,15 +20,11 @@ func TestResizePassesTheSizeAndAddsStorageOnlyWhenSet(t *testing.T) {
 		t.Fatalf("resize with storage: %v", err)
 	}
 
-	data, err := os.ReadFile(trace)
-	if err != nil {
-		t.Fatal(err)
-	}
 	want := []string{
 		"vm resize --cpu 4 --memory 8G sbx-1",
 		"vm resize --cpu 4 --memory 8G --storage 40G sbx-1",
 	}
-	if calls := strings.Split(strings.TrimSpace(string(data)), "\n"); !slices.Equal(calls, want) {
+	if calls := cocoonCalls(); !slices.Equal(calls, want) {
 		t.Errorf("cocoon calls\n%q\nwant\n%q", calls, want)
 	}
 }

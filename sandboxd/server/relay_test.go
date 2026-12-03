@@ -77,9 +77,7 @@ func TestRelayDeliversEveryGuestFrameThenEndsAtExit(t *testing.T) {
 	})
 
 	conn, r := upgradeConn(t, ts)
-	if _, err := io.WriteString(conn, execFrame); err != nil {
-		t.Fatalf("write frame: %v", err)
-	}
+	send(t, conn, execFrame)
 	for i, want := range frames {
 		got, err := r.ReadString('\n')
 		if err != nil {
@@ -182,10 +180,7 @@ func TestRelayEndsWhenItsClaimIsFenced(t *testing.T) {
 	plainConn, plainR := relayWithFence(nil)
 	close(fenced)
 
-	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-	if _, err := r.ReadByte(); !errors.Is(err, io.EOF) {
-		t.Errorf("fenced relay read: %v, want EOF", err)
-	}
+	expectEOF(t, conn, r, 3*time.Second, "fenced relay read: %v, want EOF")
 	_ = plainConn.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
 	if _, err := plainR.ReadByte(); !errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Errorf("unreplicated relay read: %v, want it still open", err)

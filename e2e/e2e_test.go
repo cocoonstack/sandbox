@@ -297,10 +297,7 @@ func TestRuntimeTenantEndToEnd(t *testing.T) {
 	if err := st.client.PutTenant(t.Context(), sandbox.TenantSpec{Name: "u:42", Token: "u42-tok", MaxClaims: 1}); err != nil {
 		t.Fatalf("PutTenant: %v", err)
 	}
-	user, err := sandbox.Connect(st.addr, sandbox.WithAPIToken("u42-tok"))
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
+	user := connect(t, st.addr, "u42-tok")
 	sb, err := user.New(t.Context(), "rt:24.04")
 	if err != nil {
 		t.Fatalf("claim with a tenant added at runtime: %v", err)
@@ -339,10 +336,7 @@ func TestSandboxPagesFollowNextAndHoldOnlyTheCallersClaims(t *testing.T) {
 	st := startTenantStack(t, []tenants.TenantSpec{{Name: "acme", Token: "acme-tok"}, {Name: "beta", Token: "beta-tok"}}, nil)
 	want := map[string][]string{}
 	for _, token := range []string{nodeToken, "acme-tok", "acme-tok", "acme-tok", "beta-tok", "beta-tok"} {
-		client, err := sandbox.Connect(st.addr, sandbox.WithAPIToken(token))
-		if err != nil {
-			t.Fatalf("connect: %v", err)
-		}
+		client := connect(t, st.addr, token)
 		sb, err := client.New(t.Context(), "rt:24.04")
 		if err != nil {
 			t.Fatalf("claim with %s: %v", token, err)
@@ -389,10 +383,7 @@ func TestSandboxPagesFollowNextAndHoldOnlyTheCallersClaims(t *testing.T) {
 func TestWrongAPITokenRejected(t *testing.T) {
 	st := startStack(t)
 
-	bad, err := sandbox.Connect(st.addr, sandbox.WithAPIToken("wrong"))
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
+	bad := connect(t, st.addr, "wrong")
 	if _, err := bad.New(t.Context(), "rt:24.04"); err == nil ||
 		!strings.Contains(err.Error(), "401") {
 		t.Errorf("got %v, want 401", err)
@@ -411,12 +402,8 @@ func TestVolumesEndToEnd(t *testing.T) {
 	waitFor(t, st.oneWarm)
 	warmBefore := st.mgr.Counters().ClaimsWarm
 
-	sb, err := st.client.New(t.Context(), "rt:24.04",
+	sb := st.claim(t, "rt:24.04",
 		sandbox.WithVolumes(sandbox.Volume{Name: "dataset", Mount: "/datasets/e2e"}))
-	if err != nil {
-		t.Fatalf("volume claim: %v", err)
-	}
-	defer sb.Close()
 	if want := []sandbox.Volume{{Name: "dataset", Mount: "/datasets/e2e"}}; !slices.Equal(sb.Volumes, want) {
 		t.Errorf("claim volumes %+v, want %+v", sb.Volumes, want)
 	}
@@ -704,19 +691,15 @@ func TestClaimEnvThroughTheSDK(t *testing.T) {
 			t.Errorf("Env = %v, %v; want %v", got, err, want)
 		}
 	}
-	sb, err := st.client.New(t.Context(), "rt:24.04", sandbox.WithEnv(map[string]sandbox.EnvVar{
+	sb := st.claim(t, "rt:24.04", sandbox.WithEnv(map[string]sandbox.EnvVar{
 		"MODE": {Value: "on"}, "GW_KEY": {Value: "Bearer a", Guest: new(false)},
 	}))
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
-	defer sb.Close()
 	if got := guestFile(sb); got != "MODE=\"on\"\n" {
 		t.Errorf("guest env file %q after the claim, want only MODE", got)
 	}
 	readEnv(sb, map[string]sandbox.EnvVar{"MODE": {Value: "on"}, "GW_KEY": {Guest: new(false)}})
 
-	if err = sb.PatchEnv(t.Context(), map[string]*sandbox.EnvVar{"MODE": nil, "STAGE": {Value: "2"}}); err != nil {
+	if err := sb.PatchEnv(t.Context(), map[string]*sandbox.EnvVar{"MODE": nil, "STAGE": {Value: "2"}}); err != nil {
 		t.Fatalf("PatchEnv: %v", err)
 	}
 	if got := guestFile(sb); got != "STAGE=\"2\"\n" {
@@ -724,7 +707,7 @@ func TestClaimEnvThroughTheSDK(t *testing.T) {
 	}
 	readEnv(sb, map[string]sandbox.EnvVar{"STAGE": {Value: "2"}, "GW_KEY": {Guest: new(false)}})
 
-	if err = sb.SetEnv(t.Context(), nil); err != nil {
+	if err := sb.SetEnv(t.Context(), nil); err != nil {
 		t.Fatalf("SetEnv(nil): %v", err)
 	}
 	if got := guestFile(sb); got != "" {
@@ -904,11 +887,16 @@ func startConfigStack(t *testing.T, cfg *config.Config) *stack {
 	ts := httptest.NewServer(server.New(nodeToken, "", mgr, eng.real, nil, nil, nil, nil).Handler())
 	t.Cleanup(ts.Close)
 	addr := strings.TrimPrefix(ts.URL, "http://")
-	client, err := sandbox.Connect(addr, sandbox.WithAPIToken(nodeToken))
+	return &stack{client: connect(t, addr, nodeToken), mgr: mgr, eng: eng, addr: addr, token: nodeToken}
+}
+
+func connect(t *testing.T, addr, token string) *sandbox.Client {
+	t.Helper()
+	client, err := sandbox.Connect(addr, sandbox.WithAPIToken(token))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	return &stack{client: client, mgr: mgr, eng: eng, addr: addr, token: nodeToken}
+	return client
 }
 
 func waitFor(t *testing.T, cond func() bool) {

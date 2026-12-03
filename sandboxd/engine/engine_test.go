@@ -26,9 +26,7 @@ const (
 )
 
 func TestDialSilkdConsumesOnlyHandshake(t *testing.T) {
-	path := sockPath(t)
-
-	listenMuxer(t, path, "OK 2048\nX")
+	path := listenMuxer(t, "OK 2048\nX")
 
 	conn, err := newTestEngine().DialSilkd(t.Context(), path)
 	if err != nil {
@@ -45,8 +43,7 @@ func TestDialSilkdConsumesOnlyHandshake(t *testing.T) {
 }
 
 func TestDialSilkdSurfacesARejectedHandshake(t *testing.T) {
-	path := sockPath(t)
-	listenMuxer(t, path, "ERR no guest listener\n")
+	path := listenMuxer(t, "ERR no guest listener\n")
 
 	_, err := newTestEngine().DialSilkd(t.Context(), path)
 	if err == nil || !strings.Contains(err.Error(), "no guest listener") {
@@ -55,8 +52,7 @@ func TestDialSilkdSurfacesARejectedHandshake(t *testing.T) {
 }
 
 func TestDialSilkdReturnsRawConnWithoutOverRead(t *testing.T) {
-	path := sockPath(t)
-	listenMuxer(t, path, "OK 2048\n")
+	path := listenMuxer(t, "OK 2048\n")
 
 	conn, err := newTestEngine().DialSilkd(t.Context(), path)
 	if err != nil {
@@ -69,8 +65,7 @@ func TestDialSilkdReturnsRawConnWithoutOverRead(t *testing.T) {
 }
 
 func TestDialSilkdRejectsOverlongReply(t *testing.T) {
-	path := sockPath(t)
-	listenMuxer(t, path, "OK "+strings.Repeat("0", connectMax)+"\n")
+	path := listenMuxer(t, "OK "+strings.Repeat("0", connectMax)+"\n")
 
 	if _, err := newTestEngine().DialSilkd(t.Context(), path); !errors.Is(err, bufio.ErrBufferFull) {
 		t.Errorf("got %v, want bufio.ErrBufferFull", err)
@@ -78,8 +73,7 @@ func TestDialSilkdRejectsOverlongReply(t *testing.T) {
 }
 
 func TestProbeSucceedsOnAnInfoFrame(t *testing.T) {
-	path := sockPath(t)
-	listenMuxer(t, path, "OK 2048\n", infoFrame)
+	path := listenMuxer(t, "OK 2048\n", infoFrame)
 
 	if err := newTestEngine().Probe(t.Context(), path, 2*time.Second); err != nil {
 		t.Errorf("Probe: %v", err)
@@ -87,8 +81,7 @@ func TestProbeSucceedsOnAnInfoFrame(t *testing.T) {
 }
 
 func TestInfoRoundTripRejectsErrorFrame(t *testing.T) {
-	path := sockPath(t)
-	listenMuxer(t, path, "OK 2048\n", errFrame)
+	path := listenMuxer(t, "OK 2048\n", errFrame)
 
 	err := newTestEngine().infoRoundTrip(t.Context(), path, silkdPort)
 	if err == nil || !strings.Contains(err.Error(), `info reply type "error"`) {
@@ -107,8 +100,7 @@ func TestKillSilkdTreatsAGoneProcessAsKilled(t *testing.T) {
 		{"other error", errFrame, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			path := sockPath(t)
-			listenMuxer(t, path, "OK 2048\n", tt.reply)
+			path := listenMuxer(t, "OK 2048\n", tt.reply)
 			if err := newTestEngine().KillSilkd(t.Context(), path, 7); (err != nil) != tt.wantErr {
 				t.Errorf("KillSilkd: %v, want error %v", err, tt.wantErr)
 			}
@@ -117,8 +109,7 @@ func TestKillSilkdTreatsAGoneProcessAsKilled(t *testing.T) {
 }
 
 func TestProbeRetriesPastFailures(t *testing.T) {
-	path := sockPath(t)
-	listenMuxer(t, path, "OK 2048\n", errFrame, errFrame, infoFrame)
+	path := listenMuxer(t, "OK 2048\n", errFrame, errFrame, infoFrame)
 
 	if err := newTestEngine().Probe(t.Context(), path, 2*time.Second); err != nil {
 		t.Errorf("Probe: %v", err)
@@ -127,11 +118,7 @@ func TestProbeRetriesPastFailures(t *testing.T) {
 
 func TestDialGuestPortMarksAPortForwardSilkdNeverAnswersAsUnreachable(t *testing.T) {
 	path := sockPath(t)
-	ln, err := net.Listen("unix", path)
-	if err != nil {
-		t.Fatalf("setup listener: %v", err)
-	}
-	t.Cleanup(func() { _ = ln.Close() })
+	ln := listenUnix(t, path)
 	hold := make(chan struct{})
 	t.Cleanup(func() { close(hold) })
 	go func() {
@@ -162,8 +149,7 @@ func TestDialGuestPortMarksOnlyAnUnansweredConnectAsUnreachable(t *testing.T) {
 	if _, err := newTestEngine().DialGuestPort(t.Context(), sockPath(t), 8080); !errors.Is(err, ErrSilkdUnreachable) {
 		t.Errorf("no listener: %v, want ErrSilkdUnreachable", err)
 	}
-	answered := sockPath(t)
-	listenMuxer(t, answered, "OK 2048\n", errFrame)
+	answered := listenMuxer(t, "OK 2048\n", errFrame)
 	if _, err := newTestEngine().DialGuestPort(t.Context(), answered, 8080); err == nil || errors.Is(err, ErrSilkdUnreachable) {
 		t.Errorf("silkd answered with an error frame: %v, want an error that is not ErrSilkdUnreachable", err)
 	}
@@ -368,11 +354,7 @@ func TestWaitCaptureBlocksOnAnExactArgument(t *testing.T) {
 func TestADialOfAGuestThatNeverAnswersFails(t *testing.T) {
 	t.Parallel()
 	path := sockPath(t)
-	ln, err := net.Listen("unix", path)
-	if err != nil {
-		t.Fatalf("setup listener: %v", err)
-	}
-	t.Cleanup(func() { _ = ln.Close() })
+	listenUnix(t, path)
 	if _, err := newTestEngine().DialSilkd(t.Context(), path); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("dial: %v, want a deadline error", err)
 	}
@@ -424,13 +406,10 @@ func TestProbeOfAMissingSocketTimesOut(t *testing.T) {
 	}
 }
 
-func listenMuxer(t *testing.T, path, handshake string, frames ...string) {
+func listenMuxer(t *testing.T, handshake string, frames ...string) string {
 	t.Helper()
-	ln, err := net.Listen("unix", path)
-	if err != nil {
-		t.Fatalf("setup listener: %v", err)
-	}
-	t.Cleanup(func() { _ = ln.Close() })
+	path := sockPath(t)
+	ln := listenUnix(t, path)
 	go func() {
 		for i := 0; ; i++ {
 			conn, err := ln.Accept()
@@ -444,6 +423,17 @@ func listenMuxer(t *testing.T, path, handshake string, frames ...string) {
 			go serveConn(conn, handshake, frame)
 		}
 	}()
+	return path
+}
+
+func listenUnix(t *testing.T, path string) net.Listener {
+	t.Helper()
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatalf("setup listener: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	return ln
 }
 
 func serveConn(conn net.Conn, handshake, frame string) {
@@ -483,6 +473,20 @@ func waitFile(t *testing.T, path string) {
 		}
 	}
 	t.Fatalf("%s not created within 5s", path)
+}
+
+func traceCocoon(t *testing.T, script string) func() []string {
+	t.Helper()
+	trace := filepath.Join(t.TempDir(), "trace")
+	t.Setenv("COCOON_TEST_TRACE", trace)
+	fakeCocoon(t, script)
+	return func() []string {
+		data, err := os.ReadFile(trace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Split(strings.TrimSpace(string(data)), "\n")
+	}
 }
 
 func fakeCocoon(t *testing.T, script string) {

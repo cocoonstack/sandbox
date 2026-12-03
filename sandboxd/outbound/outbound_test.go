@@ -68,9 +68,7 @@ func TestEgressProxyInjectsAndGates(t *testing.T) {
 	}
 
 	h.Disarm(sb.ID, true)
-	if _, err := net.Dial("unix", path); err == nil {
-		t.Error("egress socket still accepts after disarm")
-	}
+	assertNoDoor(t, path, "egress socket still accepts after disarm")
 }
 
 func TestArmEgressBindsSocksOnlyWhenOptedIn(t *testing.T) {
@@ -86,9 +84,7 @@ func TestArmEgressBindsSocksOnlyWhenOptedIn(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			h := newHost(t, &fakeEngine{}, poolConfig(testKey, tt.policy), nil)
 			sb := outboundtest.VsockSandbox(t, "sb_socks", testKey)
-			if armErr := h.ArmProxy(t.Context(), sb); armErr != nil {
-				t.Fatalf("arm proxy: %v", armErr)
-			}
+			mustArmProxy(t, h, sb)
 			path := engine.DoorPath(sb.VsockSocket, engine.SocksPort)
 			conn, err := net.Dial("unix", path)
 			if (err == nil) != tt.want {
@@ -98,9 +94,7 @@ func TestArmEgressBindsSocksOnlyWhenOptedIn(t *testing.T) {
 				_ = conn.Close()
 			}
 			h.Disarm(sb.ID, true)
-			if _, err := net.Dial("unix", path); err == nil {
-				t.Error("socks socket still accepts after disarm")
-			}
+			assertNoDoor(t, path, "socks socket still accepts after disarm")
 		})
 	}
 }
@@ -185,16 +179,12 @@ func TestDisarmKeepsLockWhenRemoveFailed(t *testing.T) {
 		o.Lock, o.Unlock = taps.Lock, taps.Unlock
 	})
 	sb := outboundtest.VsockSandbox(t, "sb_dz", testKey)
-	if armErr := h.ArmProxy(t.Context(), sb); armErr != nil {
-		t.Fatalf("arm proxy: %v", armErr)
-	}
+	mustArmProxy(t, h, sb)
 	h.KeepLock(sb.ID, "tap-dz")
 	path := engine.DoorPath(sb.VsockSocket, engine.EgressPort)
 
 	h.Disarm(sb.ID, false)
-	if _, err := net.Dial("unix", path); err == nil {
-		t.Error("proxy listener still accepts after a failed-remove disarm")
-	}
+	assertNoDoor(t, path, "proxy listener still accepts after a failed-remove disarm")
 	if got := taps.Unlocked(); len(got) != 0 {
 		t.Errorf("failed remove unlocked %v; a still-running VM must stay locked", got)
 	}
@@ -389,6 +379,21 @@ func TestAnArmNeverAppliesAnOlderCapThanASetterRead(t *testing.T) {
 	_ = resp.Body.Close()
 	if took := time.Since(start); n != 2*rate || took < 700*time.Millisecond {
 		t.Errorf("read %d bytes in %v: the arm's stale read replaced the cap the setter applied", n, took)
+	}
+}
+
+func mustArmProxy(t *testing.T, h *Host, sb *types.Sandbox) {
+	t.Helper()
+	if err := h.ArmProxy(t.Context(), sb); err != nil {
+		t.Fatalf("arm proxy: %v", err)
+	}
+}
+
+func assertNoDoor(t *testing.T, path, msg string) {
+	t.Helper()
+	if conn, err := net.Dial("unix", path); err == nil {
+		_ = conn.Close()
+		t.Error(msg)
 	}
 }
 

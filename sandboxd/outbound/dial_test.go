@@ -42,10 +42,7 @@ func TestEgressDialerBlocksInternal(t *testing.T) {
 
 func TestEgressDialerAdmitsOnlyNamedInternalPrefixes(t *testing.T) {
 	d := newDialer(verdictOf([]string{"fdc8::/16", "10.8.0.0/16"}))
-	for name, tt := range map[string]struct {
-		addr    string
-		allowed bool
-	}{
+	assertControlCases(t, d, map[string]controlCase{
 		"public v4":    {"93.184.216.34:443", true},
 		"public v6":    {"[2606:2800:220:1:248:1893:25c8:1946]:443", true},
 		"corporate v6": {"[fdc8:17:9:200f::1]:443", true},
@@ -57,11 +54,7 @@ func TestEgressDialerAdmitsOnlyNamedInternalPrefixes(t *testing.T) {
 		"loopback":                      {"127.0.0.1:443", false},
 		"cloud metadata":                {"169.254.169.254:80", false},
 		"CGNAT metadata":                {"100.100.100.200:80", false},
-	} {
-		t.Run(name, func(t *testing.T) {
-			assertControl(t, d, tt.addr, tt.allowed)
-		})
-	}
+	})
 }
 
 func TestEgressDialerWildcardAllowsEverything(t *testing.T) {
@@ -89,10 +82,7 @@ func TestAWildcardAllowReadmitsOnlyInternalAddresses(t *testing.T) {
 
 func TestEgressDialerScopesInternalAllowToPorts(t *testing.T) {
 	d := newDialer(verdictOf([]string{"10.8.0.1/32:18090,9000", "fdc8::/16:443", "10.9.0.0/16"}))
-	for name, tt := range map[string]struct {
-		addr    string
-		allowed bool
-	}{
+	assertControlCases(t, d, map[string]controlCase{
 		"listed v4 port":        {"10.8.0.1:18090", true},
 		"second listed v4 port": {"10.8.0.1:9000", true},
 		"listed v6 port":        {"[fdc8:17:9:200f::1]:443", true},
@@ -104,19 +94,12 @@ func TestEgressDialerScopesInternalAllowToPorts(t *testing.T) {
 		"unlisted v6 port":   {"[fdc8:17:9:200f::1]:22", false},
 		"NAT64 unlisted":     {"[64:ff9b::a08:1]:6443", false},
 		"outside the prefix": {"10.8.0.2:18090", false},
-	} {
-		t.Run(name, func(t *testing.T) {
-			assertControl(t, d, tt.addr, tt.allowed)
-		})
-	}
+	})
 }
 
 func TestEgressDialerBlocksTheNodesOwnAddresses(t *testing.T) {
 	d := newDialer(verdictOf([]string{"93.184.216.34/32:80,443"}, netip.MustParseAddr("93.184.216.34"), netip.MustParseAddr("2606:2800:220:1:248:1893:25c8:1946")))
-	for name, tt := range map[string]struct {
-		addr    string
-		allowed bool
-	}{
+	assertControlCases(t, d, map[string]controlCase{
 		"own v4 ssh":                {"93.184.216.34:22", false},
 		"own v4 postgres":           {"93.184.216.34:5432", false},
 		"own v6 ssh":                {"[2606:2800:220:1:248:1893:25c8:1946]:22", false},
@@ -125,11 +108,7 @@ func TestEgressDialerBlocksTheNodesOwnAddresses(t *testing.T) {
 		"own v4 mapped in v6":       {"[::ffff:93.184.216.34]:22", false},
 		"own v4 https, re-admitted": {"93.184.216.34:443", true},
 		"another public host":       {"93.184.216.35:22", true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			assertControl(t, d, tt.addr, tt.allowed)
-		})
-	}
+	})
 }
 
 func TestTheHostGuardFollowsARefresh(t *testing.T) {
@@ -171,6 +150,11 @@ func TestTheDirectDialerIsBoundedUnderAMinute(t *testing.T) {
 	}
 }
 
+type controlCase struct {
+	addr    string
+	allowed bool
+}
+
 func verdictOf(allow []string, self ...netip.Addr) VerdictFunc {
 	a := parseInternalAllow(allow)
 	return func(ip netip.Addr, port uint16) (bool, error) { return destVerdict(a, self, ip, port) }
@@ -184,5 +168,14 @@ func assertControl(t *testing.T, d *net.Dialer, addr string, allowed bool) {
 	}
 	if !allowed && (err == nil || !strings.Contains(err.Error(), "blocked internal address")) {
 		t.Errorf("%s: %v, want blocked internal address; it must not be reachable from a guest", addr, err)
+	}
+}
+
+func assertControlCases(t *testing.T, d *net.Dialer, cases map[string]controlCase) {
+	t.Helper()
+	for name, tt := range cases {
+		t.Run(name, func(t *testing.T) {
+			assertControl(t, d, tt.addr, tt.allowed)
+		})
 	}
 }

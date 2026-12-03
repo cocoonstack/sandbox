@@ -220,65 +220,59 @@ func TestSweepWritesPartialRowsForALiveFlowEvery(t *testing.T) {
 	}
 }
 
-func TestSweepWithoutEveryWritesOneRowWhenTheFlowEnds(t *testing.T) {
-	steps := []sweepStep{
-		{at: 0, up: 100},
-		{at: 10, down: 300},
-		{at: 100},
-		{at: 1000, up: 5},
-		{at: 2000},
-		{at: 2001, all: true, want: []rowWant{{up: 105, down: 300, newUp: 105, newDown: 300}}},
+func TestSweepRows(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		every time.Duration
+		proto uint8
+		steps []sweepStep
+	}{
+		{"TestSweepWithoutEveryWritesOneRowWhenTheFlowEnds", 0, ProtoTCP, []sweepStep{
+			{at: 0, up: 100},
+			{at: 10, down: 300},
+			{at: 100},
+			{at: 1000, up: 5},
+			{at: 2000},
+			{at: 2001, all: true, want: []rowWant{{up: 105, down: 300, newUp: 105, newDown: 300}}},
+		}},
+		{"TestSweepIdleEndWritesTheRemainderAsTheFinalRow", 10 * time.Second, ProtoUDP, []sweepStep{
+			{at: 0, up: 10},
+			{at: 10, want: []rowWant{{partial: true, up: 10, newUp: 10}}},
+			{at: 12, up: 4},
+			{at: 13},
+			{at: 12 + int(idleUDP/time.Second), want: []rowWant{{up: 14, newUp: 4}}},
+		}},
+		{"TestSweepReportsAnEndedTCPFlowAfterOneSweepPeriodWithoutEvery", 0, ProtoTCP, []sweepStep{
+			{at: 0, up: 100, down: 50},
+			{at: 1, up: 10, end: true},
+			{at: 6},
+			{at: 11, want: []rowWant{{partial: true, up: 110, down: 50, newUp: 110, newDown: 50}}},
+			{at: 61},
+			{at: 1 + int(idleTCPEnd/time.Second), want: []rowWant{{up: 110, down: 50}}},
+		}},
+		{"TestSweepReportsLateBytesOfAnEndedTCPFlowInTheirOwnRow", 0, ProtoTCP, []sweepStep{
+			{at: 0, up: 100, down: 50},
+			{at: 1, up: 10, end: true},
+			{at: 11, want: []rowWant{{partial: true, up: 110, down: 50, newUp: 110, newDown: 50}}},
+			{at: 31, up: 7},
+			{at: 36},
+			{at: 41, want: []rowWant{{partial: true, up: 117, down: 50, newUp: 7}}},
+			{at: 100},
+			{at: 31 + int(idleTCPEnd/time.Second), want: []rowWant{{up: 117, down: 50}}},
+		}},
+		{"TestSweepWritesNothingEarlyForAnUnendedTCPFlowWithoutEvery", 0, ProtoTCP, []sweepStep{
+			{at: 0, up: 100, down: 50},
+			{at: 10},
+			{at: 60},
+			{at: 600},
+			{at: int(idleTCP/time.Second) - 1},
+			{at: int(idleTCP / time.Second), want: []rowWant{{up: 100, down: 50, newUp: 100, newDown: 50}}},
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			runSweeps(t, tt.every, tt.proto, tt.steps)
+		})
 	}
-	runSweeps(t, 0, ProtoTCP, steps)
-}
-
-func TestSweepIdleEndWritesTheRemainderAsTheFinalRow(t *testing.T) {
-	steps := []sweepStep{
-		{at: 0, up: 10},
-		{at: 10, want: []rowWant{{partial: true, up: 10, newUp: 10}}},
-		{at: 12, up: 4},
-		{at: 13},
-		{at: 12 + int(idleUDP/time.Second), want: []rowWant{{up: 14, newUp: 4}}},
-	}
-	runSweeps(t, 10*time.Second, ProtoUDP, steps)
-}
-
-func TestSweepReportsAnEndedTCPFlowAfterOneSweepPeriodWithoutEvery(t *testing.T) {
-	steps := []sweepStep{
-		{at: 0, up: 100, down: 50},
-		{at: 1, up: 10, end: true},
-		{at: 6},
-		{at: 11, want: []rowWant{{partial: true, up: 110, down: 50, newUp: 110, newDown: 50}}},
-		{at: 61},
-		{at: 1 + int(idleTCPEnd/time.Second), want: []rowWant{{up: 110, down: 50}}},
-	}
-	runSweeps(t, 0, ProtoTCP, steps)
-}
-
-func TestSweepReportsLateBytesOfAnEndedTCPFlowInTheirOwnRow(t *testing.T) {
-	steps := []sweepStep{
-		{at: 0, up: 100, down: 50},
-		{at: 1, up: 10, end: true},
-		{at: 11, want: []rowWant{{partial: true, up: 110, down: 50, newUp: 110, newDown: 50}}},
-		{at: 31, up: 7},
-		{at: 36},
-		{at: 41, want: []rowWant{{partial: true, up: 117, down: 50, newUp: 7}}},
-		{at: 100},
-		{at: 31 + int(idleTCPEnd/time.Second), want: []rowWant{{up: 117, down: 50}}},
-	}
-	runSweeps(t, 0, ProtoTCP, steps)
-}
-
-func TestSweepWritesNothingEarlyForAnUnendedTCPFlowWithoutEvery(t *testing.T) {
-	steps := []sweepStep{
-		{at: 0, up: 100, down: 50},
-		{at: 10},
-		{at: 60},
-		{at: 600},
-		{at: int(idleTCP/time.Second) - 1},
-		{at: int(idleTCP / time.Second), want: []rowWant{{up: 100, down: 50, newUp: 100, newDown: 50}}},
-	}
-	runSweeps(t, 0, ProtoTCP, steps)
 }
 
 type rowWant struct {

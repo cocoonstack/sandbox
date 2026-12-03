@@ -28,9 +28,7 @@ func TestSendRoundShipsTheListedFilesInOrderAndKeepsSparseFilesSparse(t *testing
 	})
 	dense := bytes.Repeat([]byte("guest-memory-"), 300000)
 	for name, body := range map[string][]byte{"memory-ranges": dense, "state.json": []byte(`{"round":1}`), "unlisted": []byte("x")} {
-		if err := os.WriteFile(filepath.Join(src, name), body, 0o600); err != nil {
-			t.Fatalf("write %s: %v", name, err)
-		}
+		mustWrite(t, filepath.Join(src, name), body)
 	}
 	names := []string{"state.json", "memory-ranges", "cow.raw"}
 	var method, path, auth string
@@ -82,15 +80,9 @@ func TestReceiveRoundReplacesFilesOfTheSameName(t *testing.T) {
 	src, dst := t.TempDir(), t.TempDir()
 	size := 3 * store.DigestChunkSize
 	storetest.WriteSparse(t, filepath.Join(src, "cow.raw"), size, map[int64][]byte{store.DigestChunkSize: []byte("new")})
-	if err := os.WriteFile(filepath.Join(src, "state.json"), []byte("new"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dst, "state.json"), []byte("an older and longer state"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dst, "cow.raw"), bytes.Repeat([]byte{0xee}, int(size)), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWrite(t, filepath.Join(src, "state.json"), []byte("new"))
+	mustWrite(t, filepath.Join(dst, "state.json"), []byte("an older and longer state"))
+	mustWrite(t, filepath.Join(dst, "cow.raw"), bytes.Repeat([]byte{0xee}, int(size)))
 
 	if err := ReceiveRound(bytes.NewReader(roundStream(t, src, "state.json", "cow.raw")), dst); err != nil {
 		t.Fatalf("ReceiveRound: %v", err)
@@ -105,9 +97,7 @@ func TestReceiveRoundReplacesFilesOfTheSameName(t *testing.T) {
 
 func TestReceiveRoundOfACutStreamLeavesNoCompleteLookingFile(t *testing.T) {
 	src := t.TempDir()
-	if err := os.WriteFile(filepath.Join(src, "state.json"), []byte("{}"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWrite(t, filepath.Join(src, "state.json"), []byte("{}"))
 	storetest.WriteSparse(t, filepath.Join(src, "memory-ranges"), 4*store.DigestChunkSize, map[int64][]byte{
 		0:                         bytes.Repeat([]byte("a"), 4096),
 		store.DigestChunkSize:     bytes.Repeat([]byte("b"), 4096),
@@ -197,9 +187,7 @@ func TestReceiveRoundRefusesNonLocalAndNonRegularEntries(t *testing.T) {
 
 func TestSendRoundFailsOnARefusedPutOrAMissingFile(t *testing.T) {
 	src := t.TempDir()
-	if err := os.WriteFile(filepath.Join(src, "state.json"), []byte("{}"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWrite(t, filepath.Join(src, "state.json"), []byte("{}"))
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer fleet-token" {
 			w.WriteHeader(http.StatusUnauthorized)
@@ -223,9 +211,7 @@ func TestSendRoundFailsOnARefusedPutOrAMissingFile(t *testing.T) {
 
 func TestSendRoundFailsWhenATargetStopsReading(t *testing.T) {
 	src := t.TempDir()
-	if err := os.WriteFile(filepath.Join(src, "memory-ranges"), bytes.Repeat([]byte("guest-memory-"), 1<<20), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWrite(t, filepath.Join(src, "memory-ranges"), bytes.Repeat([]byte("guest-memory-"), 1<<20))
 	stop := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-stop }))
 	defer srv.Close()
@@ -235,6 +221,13 @@ func TestSendRoundFailsWhenATargetStopsReading(t *testing.T) {
 	defer cancel()
 	if _, err := SendRound(ctx, srv.URL, "", "/r", src, []string{"memory-ranges"}); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("round to a target that stopped reading: %v, want the deadline", err)
+	}
+}
+
+func mustWrite(t *testing.T, path string, body []byte) {
+	t.Helper()
+	if err := os.WriteFile(path, body, 0o600); err != nil {
+		t.Fatalf("write %s: %v", path, err)
 	}
 }
 

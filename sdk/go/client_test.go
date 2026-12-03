@@ -141,12 +141,8 @@ func TestCloseReleasesASandboxThatMoved(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 		}
 	})
-	old := serveFunc(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v1/peers" {
-			_ = json.MarshalWrite(w, map[string]any{"peers": []string{addrOf(adopter)}})
-			return
-		}
-		w.WriteHeader(http.StatusNotFound)
+	old := peersOnly(t, func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.MarshalWrite(w, map[string]any{"peers": []string{addrOf(adopter)}})
 	})
 
 	c := testClient(t, old)
@@ -713,12 +709,8 @@ func TestCloseReportsAPeerThatCannotBeReached(t *testing.T) {
 }
 
 func TestCloseReportsAFailedPeerDiscovery(t *testing.T) {
-	old := serveFunc(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v1/peers" {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		w.WriteHeader(http.StatusNotFound)
+	old := peersOnly(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
 	})
 	err := testSandbox(t, old).Close()
 	if he, ok := errors.AsType[*APIError](err); !ok || he.Status != http.StatusServiceUnavailable {
@@ -727,14 +719,10 @@ func TestCloseReportsAFailedPeerDiscovery(t *testing.T) {
 }
 
 func TestCloseReportsAPeerListingThatGotNoAnswer(t *testing.T) {
-	old := serveFunc(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v1/peers" {
-			if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
-				_ = conn.Close()
-			}
-			return
+	old := peersOnly(t, func(w http.ResponseWriter, _ *http.Request) {
+		if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+			_ = conn.Close()
 		}
-		w.WriteHeader(http.StatusNotFound)
 	})
 	err := testSandbox(t, old).Close()
 	if _, answered := errors.AsType[*APIError](err); err == nil || answered {
@@ -788,12 +776,8 @@ func movedSandbox(t *testing.T) (*Sandbox, string) {
 		_ = json.MarshalWrite(w, map[string]time.Time{"deadline": time.Now().Add(time.Minute)})
 	})
 	adopter = serveFunc(t, mux.ServeHTTP)
-	old := serveFunc(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v1/peers" {
-			_ = json.MarshalWrite(w, map[string]any{"peers": []string{addrOf(adopter)}})
-			return
-		}
-		w.WriteHeader(http.StatusNotFound)
+	old := peersOnly(t, func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.MarshalWrite(w, map[string]any{"peers": []string{addrOf(adopter)}})
 	})
 	sb := testSandbox(t, old)
 	return sb, addrOf(adopter)
@@ -806,12 +790,8 @@ func goneSandbox(t *testing.T, peerStatus int) *Sandbox {
 
 func goneSandboxAt(t *testing.T, peer string) *Sandbox {
 	t.Helper()
-	old := serveFunc(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v1/peers" {
-			_ = json.MarshalWrite(w, map[string]any{"peers": []string{peer}})
-			return
-		}
-		w.WriteHeader(http.StatusNotFound)
+	old := peersOnly(t, func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.MarshalWrite(w, map[string]any{"peers": []string{peer}})
 	})
 	return testSandbox(t, old)
 }
@@ -841,6 +821,17 @@ func statusServer(t testing.TB, code int, hit *bool) *httptest.Server {
 			*hit = true
 		}
 		w.WriteHeader(code)
+	})
+}
+
+func peersOnly(t *testing.T, h http.HandlerFunc) *httptest.Server {
+	t.Helper()
+	return serveFunc(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/peers" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		h(w, r)
 	})
 }
 

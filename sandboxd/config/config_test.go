@@ -16,8 +16,7 @@ import (
 )
 
 func TestLoadAppliesDefaults(t *testing.T) {
-	path := writeConfig(t, `{"pools":[{"template":"rt:24.04"}]}`)
-	cfg := mustLoad(t, path)
+	cfg := mustLoad(t, writeConfig(t, `{"pools":[{"template":"rt:24.04"}]}`))
 	if cfg.Listen == "" || cfg.DataDir == "" || cfg.CocoonBin == "" {
 		t.Errorf("defaults not applied: %+v", cfg)
 	}
@@ -454,8 +453,7 @@ func TestLoadEgressUsageInterval(t *testing.T) {
 func TestLoadAcceptsPreviewAdvertiseShapes(t *testing.T) {
 	for _, advertise := range []string{"preview.example.com", "preview.example.com:8443", "https://preview.example.com", "10.0.0.5:8443"} {
 		t.Run(advertise, func(t *testing.T) {
-			path := writeConfig(t, `{"preview_listen":":8443","preview_secret":"s","preview_advertise":"`+advertise+`","pools":[]}`)
-			if _, err := Load(path); err != nil {
+			if _, err := Load(writeConfig(t, `{"preview_listen":":8443","preview_secret":"s","preview_advertise":"`+advertise+`","pools":[]}`)); err != nil {
 				t.Errorf("Load: %v, want the shape Mint accepts to pass validation", err)
 			}
 		})
@@ -463,10 +461,9 @@ func TestLoadAcceptsPreviewAdvertiseShapes(t *testing.T) {
 }
 
 func TestLoadAcceptsVolumes(t *testing.T) {
-	path := writeConfig(t, `{"pools":[],"volume_roots":["/srv/models/"],"volumes":[
+	cfg := mustLoad(t, writeConfig(t, `{"pools":[],"volume_roots":["/srv/models/"],"volumes":[
 		{"name":"imagenet","path":"/srv/datasets/imagenet.img"},
-		{"name":"weights-llama","path":"/srv/datasets/llama.img","directio":"on"}]}`)
-	cfg := mustLoad(t, path)
+		{"name":"weights-llama","path":"/srv/datasets/llama.img","directio":"on"}]}`))
 	if len(cfg.Volumes) != 2 || cfg.Volumes[0].DirectIO != types.DirectIOOff ||
 		cfg.Volumes[1].DirectIO != types.DirectIOOn {
 		t.Errorf("volumes = %+v", cfg.Volumes)
@@ -477,19 +474,17 @@ func TestLoadAcceptsVolumes(t *testing.T) {
 }
 
 func TestLoadAcceptsVolumeTenantAccessList(t *testing.T) {
-	path := writeConfig(t, `{"api_token":"root","pools":[],
-		"volumes":[{"name":"corpus","path":"/srv/datasets/corpus.img","tenants":["acme"]}]}`)
-	cfg := mustLoad(t, path)
+	cfg := mustLoad(t, writeConfig(t, `{"api_token":"root","pools":[],
+		"volumes":[{"name":"corpus","path":"/srv/datasets/corpus.img","tenants":["acme"]}]}`))
 	if got := cfg.Volumes[0].Tenants; !slices.Equal(got, []string{"acme"}) {
 		t.Errorf("volume tenants = %v, want [acme]", got)
 	}
 }
 
 func TestLoadAcceptsEgressPolicy(t *testing.T) {
-	path := writeConfig(t, `{"secrets":[{"name":"gh","header":"Authorization","value_env":"GH_TOKEN"},{"name":"gw","header":"Authorization"}],
+	cfg := mustLoad(t, writeConfig(t, `{"secrets":[{"name":"gh","header":"Authorization","value_env":"GH_TOKEN"},{"name":"gw","header":"Authorization"}],
 		"pools":[{"template":"rt:24.04","net":"none","size":"small",
-			"egress":{"allow":[{"host":"api.github.com","methods":["GET"],"secret":"gh"},{"host":"*.googleapis.com","secret":"gw"}]}}]}`)
-	cfg := mustLoad(t, path)
+			"egress":{"allow":[{"host":"api.github.com","methods":["GET"],"secret":"gh"},{"host":"*.googleapis.com","secret":"gw"}]}}]}`))
 	pol := cfg.Pools[0].Egress
 	if pol == nil || len(pol.Allow) != 2 || pol.Allow[0].Secret != "gh" {
 		t.Errorf("egress policy %+v", pol)
@@ -516,9 +511,8 @@ func TestLoadAcceptsValidNetworkShapes(t *testing.T) {
 
 func TestLoadAcceptsPoolIntercept(t *testing.T) {
 	for mode, want := range map[string]egress.InterceptMode{"true": egress.InterceptAlways, `"inject"`: egress.InterceptInject} {
-		path := writeConfig(t, `{"egress_ca":{"root_cert":"/x/root.crt","intermediate_cert":"/x/n.crt","intermediate_key":"/x/n.key"},
-		"pools":[{"template":"rt:24.04","net":"none","size":"small","egress":{"allow":[{"host":"api.github.com","intercept":`+mode+`}]}}]}`)
-		cfg, err := Load(path)
+		cfg, err := Load(writeConfig(t, `{"egress_ca":{"root_cert":"/x/root.crt","intermediate_cert":"/x/n.crt","intermediate_key":"/x/n.key"},
+		"pools":[{"template":"rt:24.04","net":"none","size":"small","egress":{"allow":[{"host":"api.github.com","intercept":`+mode+`}]}}]}`))
 		if err != nil {
 			t.Fatalf("Load intercept %s: %v", mode, err)
 		}
@@ -530,8 +524,7 @@ func TestLoadAcceptsPoolIntercept(t *testing.T) {
 
 func TestLoadRejectsInterceptWithoutCA(t *testing.T) {
 	for _, mode := range []string{"true", `"inject"`} {
-		path := writeConfig(t, `{"pools":[{"template":"rt:24.04","net":"none","size":"small","egress":{"allow":[{"host":"x","intercept":`+mode+`}]}}]}`)
-		if _, err := Load(path); err == nil {
+		if _, err := Load(writeConfig(t, `{"pools":[{"template":"rt:24.04","net":"none","size":"small","egress":{"allow":[{"host":"x","intercept":`+mode+`}]}}]}`)); err == nil {
 			t.Errorf("Load accepted an intercept %s pool without egress_ca; want rejection", mode)
 		}
 	}
@@ -571,9 +564,8 @@ func TestLoadDefaultsWarmOnlyWhenOmitted(t *testing.T) {
 }
 
 func TestLoadKeepsExplicitValues(t *testing.T) {
-	path := writeConfig(t, `{"listen":"0.0.0.0:9999","advertise_addr":"10.0.0.5:9999","max_fork_count":4,
-		"refill_concurrency":8,"no_direct_io":true,"bridges":["br0"],"pools":[{"template":"rt:24.04","net":"egress","size":"small","warm":3}]}`)
-	cfg := mustLoad(t, path)
+	cfg := mustLoad(t, writeConfig(t, `{"listen":"0.0.0.0:9999","advertise_addr":"10.0.0.5:9999","max_fork_count":4,
+		"refill_concurrency":8,"no_direct_io":true,"bridges":["br0"],"pools":[{"template":"rt:24.04","net":"egress","size":"small","warm":3}]}`))
 	if cfg.AdvertiseAddr != "10.0.0.5:9999" || cfg.MaxForkCount != 4 || cfg.RefillConcurrency != 8 || !cfg.NoDirectIO || cfg.Pools[0].Warm != 3 {
 		t.Errorf("explicit values overridden: %+v", cfg)
 	}
@@ -601,8 +593,7 @@ func TestLoadRejectsUnusableNetworkLists(t *testing.T) {
 }
 
 func TestLoadAcceptsAShardedNetworkList(t *testing.T) {
-	path := writeConfig(t, `{"networks":["cocoon-sbx0","cocoon-sbx1","cocoon-sbx2","cocoon-sbx3"],"pools":[]}`)
-	cfg := mustLoad(t, path)
+	cfg := mustLoad(t, writeConfig(t, `{"networks":["cocoon-sbx0","cocoon-sbx1","cocoon-sbx2","cocoon-sbx3"],"pools":[]}`))
 	if len(cfg.Networks) != 4 || !cfg.HasEgress() {
 		t.Errorf("Networks = %v, HasEgress = %v", cfg.Networks, cfg.HasEgress())
 	}

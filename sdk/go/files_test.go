@@ -21,9 +21,7 @@ func TestFilesRoundTrip(t *testing.T) {
 	if err := sb.Mkdir(ctx, "/work", true); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
-	if err := sb.WriteFile(ctx, "/work/a.txt", []byte("silk body"), nil); err != nil {
-		t.Fatalf("write: %v", err)
-	}
+	put(t, sb, "/work/a.txt", []byte("silk body"))
 	got, err := sb.ReadFile(ctx, "/work/a.txt")
 	if err != nil {
 		t.Fatalf("read: %v", err)
@@ -84,9 +82,7 @@ func TestReadFileToStopsWhenTheWriterRefuses(t *testing.T) {
 	sb := fakeSandbox(t)
 	ctx := t.Context()
 	body := bytes.Repeat([]byte("x"), 3*wire.BulkChunk)
-	if err := sb.WriteFile(ctx, "/big", body, nil); err != nil {
-		t.Fatalf("write: %v", err)
-	}
+	put(t, sb, "/big", body)
 	var whole bytes.Buffer
 	if err := sb.ReadFileTo(ctx, "/big", &whole); err != nil || whole.Len() != len(body) {
 		t.Fatalf("ReadFileTo: %d bytes, %v; want the whole file", whole.Len(), err)
@@ -135,9 +131,7 @@ func TestReadFileMultiChunk(t *testing.T) {
 	sb := fakeSandbox(t)
 	ctx := t.Context()
 	want := bytes.Repeat([]byte("abcdefgh"), 80*1024)
-	if err := sb.WriteFile(ctx, "/big.bin", want, nil); err != nil {
-		t.Fatalf("write: %v", err)
-	}
+	put(t, sb, "/big.bin", want)
 	got, err := sb.ReadFile(ctx, "/big.bin")
 	if err != nil {
 		t.Fatalf("read: %v", err)
@@ -178,6 +172,13 @@ func TestAnUploadReturnsItsEarlyRejection(t *testing.T) {
 	}
 	if got := upgrades.Load(); got != 1 {
 		t.Errorf("upgrades = %d, want 1: an early rejection ends the RPC, not the connection", got)
+	}
+}
+
+func put(t *testing.T, sb *Sandbox, path string, data []byte) {
+	t.Helper()
+	if err := sb.WriteFile(t.Context(), path, data, nil); err != nil {
+		t.Fatalf("write: %v", err)
 	}
 }
 

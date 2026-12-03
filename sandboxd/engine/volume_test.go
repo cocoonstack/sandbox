@@ -212,11 +212,7 @@ func TestSyncGuestExecsPlainSync(t *testing.T) {
 }
 
 func TestMountVolumeWaitsForDelayedSysfsSerial(t *testing.T) {
-	fake, path := volumeFake(t)
-	fake.set(func(f *fakeSilkd) { f.readMisses["/sys/block/vdc/serial"] = 1 })
-	if err := newTestEngine().MountVolume(t.Context(), path, "imagenet", "/datasets/training", false, false); err != nil {
-		t.Fatalf("MountVolume: %v", err)
-	}
+	fake := mountVolumeWith(t, func(f *fakeSilkd) { f.readMisses["/sys/block/vdc/serial"] = 1 })
 
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
@@ -229,11 +225,7 @@ func TestMountVolumeWaitsForDelayedSysfsSerial(t *testing.T) {
 }
 
 func TestMountVolumeWaitsForDelayedDevNode(t *testing.T) {
-	fake, path := volumeFake(t)
-	fake.set(func(f *fakeSilkd) { f.statMisses["/dev/vdc"] = 3 })
-	if err := newTestEngine().MountVolume(t.Context(), path, "imagenet", "/datasets/training", false, false); err != nil {
-		t.Fatalf("MountVolume: %v", err)
-	}
+	fake := mountVolumeWith(t, func(f *fakeSilkd) { f.statMisses["/dev/vdc"] = 3 })
 
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
@@ -246,11 +238,7 @@ func TestMountVolumeWaitsForDelayedDevNode(t *testing.T) {
 }
 
 func TestMountVolumeFallsBackToTheProbeForAnotherFilesystem(t *testing.T) {
-	fake, path := volumeFake(t)
-	fake.set(func(f *fakeSilkd) { f.execCode, f.execFailAt = 32, 2 })
-	if err := newTestEngine().MountVolume(t.Context(), path, "imagenet", "/datasets/training", false, false); err != nil {
-		t.Fatalf("MountVolume: %v", err)
-	}
+	fake := mountVolumeWith(t, func(f *fakeSilkd) { f.execCode, f.execFailAt = 32, 2 })
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
 	want := [][]string{
@@ -264,11 +252,7 @@ func TestMountVolumeFallsBackToTheProbeForAnotherFilesystem(t *testing.T) {
 }
 
 func TestMountVolumeReadsEachOtherSerialOnce(t *testing.T) {
-	fake, path := volumeFake(t)
-	fake.set(func(f *fakeSilkd) { f.blankReads["/sys/block/vdc/serial"] = 3 })
-	if err := newTestEngine().MountVolume(t.Context(), path, "imagenet", "/datasets/training", false, false); err != nil {
-		t.Fatalf("MountVolume: %v", err)
-	}
+	fake := mountVolumeWith(t, func(f *fakeSilkd) { f.blankReads["/sys/block/vdc/serial"] = 3 })
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
 	if fake.listCalls != 4 {
@@ -283,11 +267,7 @@ func TestMountVolumeReadsEachOtherSerialOnce(t *testing.T) {
 }
 
 func TestMountVolumeRetriesUntilTheDeviceOpens(t *testing.T) {
-	fake, path := volumeFake(t)
-	fake.set(func(f *fakeSilkd) { f.notReady = 2 })
-	if err := newTestEngine().MountVolume(t.Context(), path, "imagenet", "/datasets/training", false, false); err != nil {
-		t.Fatalf("MountVolume: %v", err)
-	}
+	fake := mountVolumeWith(t, func(f *fakeSilkd) { f.notReady = 2 })
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
 	if mounts := len(fake.execCalls) - 1; mounts != 3 {
@@ -380,6 +360,16 @@ func countOf(items []string, want string) int {
 		}
 	}
 	return n
+}
+
+func mountVolumeWith(t *testing.T, edit fakeEdit) *fakeSilkd {
+	t.Helper()
+	fake, path := volumeFake(t)
+	fake.set(edit)
+	if err := newTestEngine().MountVolume(t.Context(), path, "imagenet", "/datasets/training", false, false); err != nil {
+		t.Fatalf("MountVolume: %v", err)
+	}
+	return fake
 }
 
 func volumeFake(t *testing.T) (*fakeSilkd, string) {

@@ -66,9 +66,7 @@ func TestCheckpointNewRejectsVolumeOptionsLocally(t *testing.T) {
 
 func TestCheckpointNewRedirectNeverYieldsEmptyID(t *testing.T) {
 	dead := retiredAddr(t)
-	entry := serveFunc(t, func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.MarshalWrite(w, claimResponse{Redirect: []string{dead}})
-	})
+	entry := redirectEntry(t, dead)
 
 	c := testClient(t, entry)
 	ck := checkpointHandle(c, c.addr, checkpointRecord{ID: "ck_3"})
@@ -83,15 +81,9 @@ func TestCheckpointNewRedirectNeverYieldsEmptyID(t *testing.T) {
 
 func TestCheckpointNewSecondLevelRedirectFails(t *testing.T) {
 	dead := retiredAddr(t)
-	nodeB := serveFunc(t, func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.MarshalWrite(w, claimResponse{Redirect: []string{dead}})
-	})
+	nodeB := redirectEntry(t, dead)
 
-	nodeA := serveFunc(t, func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.MarshalWrite(w, claimResponse{
-			Redirect: []string{addrOf(nodeB)},
-		})
-	})
+	nodeA := redirectEntry(t, addrOf(nodeB))
 
 	c := testClient(t, nodeA)
 	ck := checkpointHandle(c, c.addr, checkpointRecord{ID: "ck_4"})

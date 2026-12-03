@@ -1,7 +1,6 @@
 package egress
 
 import (
-	"bufio"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -18,10 +17,7 @@ func TestSocksAllowTunnels(t *testing.T) {
 	events := make(chan Event, 4)
 	_, addr := socksProxy(t, Policy{Allow: []Rule{{Host: "echo.internal"}}}, nil, fixedDial(echo), events, nil)
 
-	conn, reply := socksExchange(t, addr, socksGreeting, socksNameRequest("echo.internal", 443))
-	if reply[1] != socksGranted {
-		t.Fatalf("reply code = %#x, want granted", reply[1])
-	}
+	conn := grantedSocks(t, addr, socksNameRequest("echo.internal", 443))
 	if _, err := io.WriteString(conn, "ping"); err != nil {
 		t.Fatalf("write through tunnel: %v", err)
 	}
@@ -64,9 +60,7 @@ func TestSocksDecisionMirrorsConnect(t *testing.T) {
 				t.Errorf("audit event = %+v, want SOCKS5 decision matching reply %#x and no injection", ev, reply[1])
 			}
 
-			conn := dialConnect(t, front.Listener.Addr().String(), "echo.internal:443")
-			defer func() { _ = conn.Close() }()
-			connectOK := readStatus(t, bufio.NewReader(conn)) == "HTTP/1.1 200 Connection Established"
+			connectOK := statusOf(t, dialConnect(t, front.Listener.Addr().String(), "echo.internal:443")) == "HTTP/1.1 200 Connection Established"
 			if tt.intercept {
 				if !connectOK || socksOK {
 					t.Errorf("CONNECT intercepted = %v, SOCKS5 granted = %v; want the tunnel intercepted on 3128 and refused on 1080", connectOK, socksOK)
@@ -131,10 +125,7 @@ func TestSocksIPv4TargetMatchesLiteralRule(t *testing.T) {
 	events := make(chan Event, 4)
 	_, addr := socksProxy(t, Policy{Allow: []Rule{{Host: "127.0.0.1"}}}, nil, fixedDial(echoServer(t)), events, nil)
 	request := []byte{socksVersion, socksConnect, 0, socksAtypIPv4, 127, 0, 0, 1, 1, 187}
-	_, reply := socksExchange(t, addr, socksGreeting, request)
-	if reply[1] != socksGranted {
-		t.Fatalf("reply code = %#x, want granted", reply[1])
-	}
+	grantedSocks(t, addr, request)
 	if ev := recvEvent(t, events); ev.Host != "127.0.0.1" || ev.Decision != DecisionAllow {
 		t.Errorf("audit event = %+v, want allow 127.0.0.1", ev)
 	}
@@ -142,10 +133,7 @@ func TestSocksIPv4TargetMatchesLiteralRule(t *testing.T) {
 
 func TestCloseEndsSocksTunnelAndHandshake(t *testing.T) {
 	p, addr := socksProxy(t, Policy{Allow: []Rule{{Host: "echo.internal"}}}, nil, fixedDial(echoServer(t)), nil, nil)
-	tunnel, reply := socksExchange(t, addr, socksGreeting, socksNameRequest("echo.internal", 443))
-	if reply[1] != socksGranted {
-		t.Fatalf("reply code = %#x, want granted", reply[1])
-	}
+	tunnel := grantedSocks(t, addr, socksNameRequest("echo.internal", 443))
 	pending, _ := socksExchange(t, addr, socksGreeting, nil)
 
 	p.Close()
@@ -164,10 +152,7 @@ func TestCloseEndsSocksTunnelAndHandshake(t *testing.T) {
 func TestCloseEndsSocksTunnelWhoseUpstreamStaysSilent(t *testing.T) {
 	var held holdCounter
 	p, addr := socksProxy(t, Policy{Allow: []Rule{{Host: "quiet.internal"}}}, nil, fixedDial(silentServer(t)), nil, &held)
-	_, reply := socksExchange(t, addr, socksGreeting, socksNameRequest("quiet.internal", 443))
-	if reply[1] != socksGranted {
-		t.Fatalf("reply code = %#x, want granted", reply[1])
-	}
+	grantedSocks(t, addr, socksNameRequest("quiet.internal", 443))
 	if got := held.Load(); got != 1 {
 		t.Fatalf("holds = %d while the tunnel is up, want 1", got)
 	}
@@ -227,6 +212,15 @@ func socksProxy(t *testing.T, policy Policy, ca *CA, dial DialFunc, events chan 
 	})
 	go p.ServeSOCKS(t.Context(), ln)
 	return p, ln.Addr().String()
+}
+
+func grantedSocks(t *testing.T, addr string, request []byte) net.Conn {
+	t.Helper()
+	conn, reply := socksExchange(t, addr, socksGreeting, request)
+	if reply[1] != socksGranted {
+		t.Fatalf("reply code = %#x, want granted", reply[1])
+	}
+	return conn
 }
 
 func socksExchange(t *testing.T, addr string, greeting, request []byte) (net.Conn, []byte) {

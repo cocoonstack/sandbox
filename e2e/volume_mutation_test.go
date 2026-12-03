@@ -14,11 +14,7 @@ import (
 func TestLiveVolumesEndToEnd(t *testing.T) {
 	image := writeVolumeImage(t, "dataset.img", "dataset-bytes")
 	st := startTenantStack(t, nil, []config.VolumeSpec{{Name: "dataset", Path: image}})
-	sb, err := st.client.New(t.Context(), "rt:24.04")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sb.Close()
+	sb := st.claim(t, "rt:24.04")
 	for range 2 {
 		got, err := sb.SetVolumes(t.Context(), []sandbox.Volume{{Name: "dataset"}})
 		if err != nil || !slices.Equal(got.Volumes, []sandbox.Volume{{Name: "dataset", Mount: "/volumes/dataset"}}) {
@@ -45,15 +41,11 @@ func TestLiveVolumesEndToEnd(t *testing.T) {
 func TestRejectedVolumeTargetExplainsRefusalWithoutChangingState(t *testing.T) {
 	image := writeVolumeImage(t, "dataset.img", "dataset-bytes")
 	st := startTenantStack(t, nil, []config.VolumeSpec{{Name: "dataset", Path: image}})
-	sb, err := st.client.New(t.Context(), "rt:24.04")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sb.Close()
+	sb := st.claim(t, "rt:24.04")
 	if _, checkErr := sb.SetVolumes(t.Context(), []sandbox.Volume{{Name: "dataset"}}); checkErr != nil {
 		t.Fatal(checkErr)
 	}
-	_, err = sb.SetVolumes(t.Context(), []sandbox.Volume{{Name: "dataset"}, {Name: "dataset"}})
+	_, err := sb.SetVolumes(t.Context(), []sandbox.Volume{{Name: "dataset"}, {Name: "dataset"}})
 	if refusal, ok := errors.AsType[*sandbox.VolumeError](err); !ok || refusal.Status != http.StatusBadRequest || !strings.Contains(refusal.Message, "duplicates name") {
 		t.Errorf("invalid target explanation: %v", err)
 	}
@@ -66,12 +58,8 @@ func TestRejectedVolumeTargetExplainsRefusalWithoutChangingState(t *testing.T) {
 func TestEmptyVolumePatchChangesNothing(t *testing.T) {
 	image := writeVolumeImage(t, "dataset.img", "dataset-bytes")
 	st := startTenantStack(t, nil, []config.VolumeSpec{{Name: "dataset", Path: image}})
-	sb, err := st.client.New(t.Context(), "rt:24.04")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sb.Close()
-	if _, err = sb.SetVolumes(t.Context(), []sandbox.Volume{{Name: "dataset"}}); err != nil {
+	sb := st.claim(t, "rt:24.04")
+	if _, err := sb.SetVolumes(t.Context(), []sandbox.Volume{{Name: "dataset"}}); err != nil {
 		t.Fatal(err)
 	}
 	got, err := sb.PatchVolumes(t.Context(), sandbox.VolumePatch{Add: []sandbox.Volume{}, Remove: []string{}})
@@ -94,11 +82,7 @@ func TestMixedLiveVolumeModesThroughSDK(t *testing.T) {
 		})
 	}
 	st := startTenantStack(t, nil, catalog)
-	sb, err := st.client.New(t.Context(), "rt:24.04")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sb.Close()
+	sb := st.claim(t, "rt:24.04")
 	view, err := sb.PatchVolumes(t.Context(), sandbox.VolumePatch{Add: volumes})
 	if err != nil {
 		t.Fatal(err)

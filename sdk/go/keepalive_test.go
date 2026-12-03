@@ -24,9 +24,7 @@ func TestCallsShareOneConnection(t *testing.T) {
 	if out, err := sb.Exec(t.Context(), "echo", "42"); err != nil || out != "42\n" {
 		t.Fatalf("exec: %q, %v", out, err)
 	}
-	if err := sb.WriteFile(t.Context(), "/f", []byte("hi"), nil); err != nil {
-		t.Fatalf("write: %v", err)
-	}
+	put(t, sb, "/f", []byte("hi"))
 	if _, err := sb.ReadFile(t.Context(), "/f"); err != nil {
 		t.Fatalf("read: %v", err)
 	}
@@ -49,9 +47,7 @@ func TestRefusedStreamOpenKeepsItsConnection(t *testing.T) {
 
 func TestAWriterFailingWithAnErrorFrameDropsTheStream(t *testing.T) {
 	sb := testSandbox(t, newAgentServer(t, silkdtest.NewFake(t.TempDir()).ServeConn))
-	if err := sb.WriteFile(t.Context(), "/f", make([]byte, 3*wire.BulkChunk), nil); err != nil {
-		t.Fatalf("write: %v", err)
-	}
+	put(t, sb, "/f", make([]byte, 3*wire.BulkChunk))
 	refused := &wire.ErrorResp{Kind: "io", Message: "push refused"}
 	err := sb.ReadFileTo(t.Context(), "/f", failingWriter{refused})
 	if !errors.Is(err, refused) {

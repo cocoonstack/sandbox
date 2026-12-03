@@ -31,9 +31,7 @@ func TestTarUntarRoundTrip(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 			t.Fatalf("mkdir %s: %v", name, err)
 		}
-		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
-			t.Fatalf("write %s: %v", name, err)
-		}
+		mustWrite(t, p, []byte(content))
 	}
 
 	var buf bytes.Buffer
@@ -99,9 +97,7 @@ func TestUntarSkipsNonDataEntries(t *testing.T) {
 
 func TestTarSkipsSymlinksAtSource(t *testing.T) {
 	src := t.TempDir()
-	if err := os.WriteFile(filepath.Join(src, "real"), []byte("x"), 0o600); err != nil {
-		t.Fatalf("write: %v", err)
-	}
+	mustWrite(t, filepath.Join(src, "real"), []byte("x"))
 	if err := os.Symlink("/etc/passwd", filepath.Join(src, "link")); err != nil {
 		t.Skipf("symlink unsupported here: %v", err)
 	}
@@ -187,9 +183,7 @@ func TestTarRecordRoundTripsAWholeRecord(t *testing.T) {
 		"cow.raw":       "disk",
 		"snapshot.json": "{}",
 	} {
-		if err := os.WriteFile(filepath.Join(exportDir, name), []byte(content), 0o600); err != nil {
-			t.Fatalf("write %s: %v", name, err)
-		}
+		mustWrite(t, filepath.Join(exportDir, name), []byte(content))
 	}
 	meta := []byte(`{"id":"ck_0000000000000001","key":{"template":"t"}}`)
 
@@ -243,9 +237,7 @@ func TestTarRecordKeepsSparseFilesSparse(t *testing.T) {
 		4*store.DigestChunkSize + 7: []byte("sparse-mid"),
 		8*store.DigestChunkSize + 5: []byte("tail"),
 	})
-	if err := os.WriteFile(filepath.Join(exportDir, "snapshot.json"), []byte("{}"), 0o600); err != nil {
-		t.Fatalf("write snapshot: %v", err)
-	}
+	mustWrite(t, filepath.Join(exportDir, "snapshot.json"), []byte("{}"))
 	want := storetest.FileSum(t, src)
 
 	buf := tarOf(t, exportDir, []byte(`{"id":"ck_0000000000000001"}`))
@@ -275,9 +267,7 @@ func TestTarRecordKeepsSparseFilesSparse(t *testing.T) {
 
 func TestUntarRejectsDamagedChunk(t *testing.T) {
 	exportDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(exportDir, "mem"), []byte("guest-pages-payload"), 0o600); err != nil {
-		t.Fatalf("setup: %v", err)
-	}
+	mustWrite(t, filepath.Join(exportDir, "mem"), []byte("guest-pages-payload"))
 	raw := tarOf(t, exportDir, []byte(`{"id":"ck_1"}`)).Bytes()
 	raw[bytes.Index(raw, []byte("guest-pages-payload"))] ^= 0xff
 	err := Untar(bytes.NewReader(raw), t.TempDir())
