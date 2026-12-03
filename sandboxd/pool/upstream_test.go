@@ -36,10 +36,7 @@ func TestUpstreamEnvIsAdmittedHostOnlyAndAllowed(t *testing.T) {
 func TestCheckpointClaimAdmitsTheUpstreamEnvLikeAnyClaim(t *testing.T) {
 	m := upstreamManager(t)
 	src := mustClaim(t, m, testKey)
-	ckpt, err := m.Checkpoint(t.Context(), src.ID, Cred{Token: src.Token}, "", "")
-	if err != nil {
-		t.Fatalf("checkpoint: %v", err)
-	}
+	ckpt := mustCheckpoint(t, m, src, "", "")
 	for name, v := range map[string]types.EnvVar{
 		"guest entry": {Value: "http://u:p@127.0.0.1:3128"},
 		"unlisted":    {Value: "http://10.0.0.1:3128", Guest: hostOnly},

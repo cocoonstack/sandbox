@@ -53,10 +53,7 @@ func TestAForkChildHibernatedWhileAnEarlierChildArmsGetsNoDoors(t *testing.T) {
 		}
 	})
 
-	children, err := m.Fork(t.Context(), parent.ID, Cred{Token: parent.Token}, 2, time.Hour, "", "")
-	if err != nil {
-		t.Fatalf("fork: %v", err)
-	}
+	children := mustFork(t, m, parent, 2, time.Hour, "", "")
 	forkHost := m.out
 	for _, c := range children {
 		t.Cleanup(func() { forkHost.Disarm(c.ID, true) })
@@ -136,10 +133,7 @@ func TestForkOfARunningClaimClonesOneTransientSnapshot(t *testing.T) {
 	m := newTestManager(t, eng)
 	parent := mustClaim(t, m, testKey)
 
-	children, err := m.Fork(t.Context(), parent.ID, Cred{Token: parent.Token}, 3, time.Hour, "", "")
-	if err != nil {
-		t.Fatalf("Fork: %v", err)
-	}
+	children := mustFork(t, m, parent, 3, time.Hour, "", "")
 	if len(children) != 3 {
 		t.Fatalf("got %d children, want 3", len(children))
 	}
@@ -181,13 +175,9 @@ func TestForkOfARunningClaimClonesOneTransientSnapshot(t *testing.T) {
 func TestForkFromHibernatedUsesWakeImage(t *testing.T) {
 	eng := newFakeEngine()
 	m := newTestManager(t, eng)
-	parent := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, parent)
+	parent := hibernatedClaim(t, m, testKey)
 
-	children, err := m.Fork(t.Context(), parent.ID, Cred{Token: parent.Token}, 2, 0, "", "")
-	if err != nil {
-		t.Fatalf("Fork: %v", err)
-	}
+	children := mustFork(t, m, parent, 2, 0, "", "")
 	if len(children) != 2 {
 		t.Fatalf("got %d children, want 2", len(children))
 	}
@@ -257,8 +247,7 @@ func TestReconcileSweepsOrphanSnapshots(t *testing.T) {
 	eng := newFakeEngine()
 	dataDir := t.TempDir()
 	m := newTestManagerAt(t, eng, dataDir)
-	parent := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, parent)
+	parent := hibernatedClaim(t, m, testKey)
 	referenced := eng.hibernates[0]
 	eng.mu.Lock()
 	eng.snapshots = []string{
@@ -270,10 +259,7 @@ func TestReconcileSweepsOrphanSnapshots(t *testing.T) {
 	}
 	eng.mu.Unlock()
 
-	m2 := newTestManagerAt(t, eng, dataDir)
-	if err := m2.Reconcile(t.Context()); err != nil {
-		t.Fatalf("Reconcile: %v", err)
-	}
+	m2 := restartedAt(t, eng, dataDir)
 	for _, want := range []string{hibernatePrefix + "orphan-1", forkPrefix + "stale-2", goldenPrefix + "stale-3"} {
 		if !slices.Contains(eng.snapRemoves, want) {
 			t.Errorf("snapshot %q not swept (removed: %v)", want, eng.snapRemoves)
@@ -294,10 +280,7 @@ func TestForkChildrenRecordTheClaimRefPrefix(t *testing.T) {
 	m := newTestManager(t, newFakeEngine())
 	parent := mustClaim(t, m, testKey)
 
-	children, err := m.Fork(t.Context(), parent.ID, Cred{Token: parent.Token}, 2, 0, "", "team-a/")
-	if err != nil {
-		t.Fatalf("Fork: %v", err)
-	}
+	children := mustFork(t, m, parent, 2, 0, "", "team-a/")
 	for i, c := range children {
 		if c.ClaimRef != "team-a/"+c.ID {
 			t.Errorf("child %d claim_ref %q, want the prefix and its own id", i, c.ClaimRef)
@@ -318,14 +301,8 @@ func TestForkChildrenRecordTheClaimRefPrefix(t *testing.T) {
 
 func TestForkChildrenInheritTheParentMetadata(t *testing.T) {
 	m := newTestManager(t, newFakeEngine())
-	parent, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Metadata: types.Metadata{"team": "a"}})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
-	children, err := m.Fork(t.Context(), parent.ID, Cred{Token: parent.Token}, 2, 0, "", "")
-	if err != nil {
-		t.Fatalf("Fork: %v", err)
-	}
+	parent := mustProvision(t, m, testKey, ClaimOptions{Metadata: types.Metadata{"team": "a"}})
+	children := mustFork(t, m, parent, 2, 0, "", "")
 	for i, c := range children {
 		if c.Metadata["team"] != "a" {
 			t.Errorf("child %d metadata %v, want the parent's", i, c.Metadata)
@@ -342,10 +319,7 @@ func TestForkChildrenInheritTenantAndQuota(t *testing.T) {
 	setTenantCaps(t, m, map[string]int{"acme": 3})
 	parent := claimTenant(t, m, "acme")
 
-	children, err := m.Fork(t.Context(), parent.ID, Cred{Token: parent.Token}, 2, 0, "", "")
-	if err != nil {
-		t.Fatalf("Fork: %v", err)
-	}
+	children := mustFork(t, m, parent, 2, 0, "", "")
 	for i, c := range children {
 		if c.Tenant != "acme" {
 			t.Errorf("child %d tenant %q, want acme", i, c.Tenant)
@@ -386,9 +360,7 @@ func TestForkReadsTheParentsOnExpireUnderTheLock(t *testing.T) {
 		}
 	})
 	for range 5 {
-		if _, err := m.Fork(t.Context(), parent.ID, Cred{Token: parent.Token}, 1, time.Hour, "", ""); err != nil {
-			t.Fatalf("Fork: %v", err)
-		}
+		mustFork(t, m, parent, 1, time.Hour, "", "")
 	}
 }
 

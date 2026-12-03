@@ -20,15 +20,9 @@ func TestReconcileRetainsVolumeCaptureGateWithoutCatalog(t *testing.T) {
 		Volumes: []config.VolumeSpec{{Name: "dataset", Path: volumePath, DirectIO: "off"}},
 	}
 	m := mustManager(t, cfg, eng)
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Volumes: []types.Volume{{Name: "dataset", Mount: "/datasets"}}})
-	if err != nil {
-		t.Fatalf("ClaimProvision: %v", err)
-	}
+	sb := mustProvision(t, m, testKey, ClaimOptions{Volumes: []types.Volume{{Name: "dataset", Mount: "/datasets"}}})
 
-	m2 := newTestManagerAt(t, eng, dataDir)
-	if err := m2.Reconcile(t.Context()); err != nil {
-		t.Fatalf("Reconcile: %v", err)
-	}
+	m2 := restartedAt(t, eng, dataDir)
 	for _, tt := range []struct {
 		name string
 		run  func() error

@@ -61,9 +61,7 @@ func TestReleaseFreesTheOverlayAddress(t *testing.T) {
 	eng, addrs := newFakeEngine(), &fakeAddrs{}
 	m := tunManager(t, eng, addrs, config.PoolSpec{PoolKey: testKey, Tun: true, Egress: anyPolicy})
 	sb := mustClaim(t, m, testKey)
-	if err := m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-		t.Fatalf("release: %v", err)
-	}
+	mustRelease(t, m, sb)
 	if got, want := addrs.releasedList(), []string{sb.ID + " " + sb.TunAddr.String()}; !slices.Equal(got, want) {
 		t.Errorf("released %q, want %q", got, want)
 	}
@@ -84,9 +82,7 @@ func TestAStopWritesTheAddressReleaseTheLogMissed(t *testing.T) {
 	if err = cmp.Or(os.Remove(log), os.Mkdir(log, 0o700)); err != nil {
 		t.Fatalf("block log: %v", err)
 	}
-	if err = m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-		t.Fatalf("release: %v", err)
-	}
+	mustRelease(t, m, sb)
 	if err = cmp.Or(os.Remove(log), m.FlushClaims()); err != nil {
 		t.Fatalf("stop after the log came back: %v", err)
 	}
@@ -103,10 +99,7 @@ func TestAForkGetsItsOwnOverlayAddress(t *testing.T) {
 	eng, addrs := newFakeEngine(), &fakeAddrs{}
 	m := tunManager(t, eng, addrs, config.PoolSpec{PoolKey: testKey, Tun: true, Egress: anyPolicy})
 	parent := mustClaim(t, m, testKey)
-	children, err := m.Fork(t.Context(), parent.ID, Cred{Token: parent.Token}, 2, time.Hour, "", "")
-	if err != nil {
-		t.Fatalf("fork: %v", err)
-	}
+	children := mustFork(t, m, parent, 2, time.Hour, "", "")
 	seen := map[netip.Addr]bool{parent.TunAddr: true}
 	for _, c := range children {
 		if !c.TunAddr.IsValid() || seen[c.TunAddr] {
@@ -120,16 +113,11 @@ func TestAForkGetsItsOwnOverlayAddress(t *testing.T) {
 }
 
 func TestABranchOfADisabledClaimStaysDisabled(t *testing.T) {
-	eng, addrs := newFakeEngine(), &fakeAddrs{}
-	m := tunManager(t, eng, addrs, config.PoolSpec{PoolKey: testKey, Tun: true, Egress: anyPolicy})
-	sb := mustClaim(t, m, testKey)
+	m, sb := tunClaim(t)
 	if err := m.SetTun(t.Context(), sb.ID, new(false), new("res")); err != nil {
 		t.Fatalf("set tun: %v", err)
 	}
-	ck, err := m.Checkpoint(t.Context(), sb.ID, Cred{Token: sb.Token}, "", "")
-	if err != nil {
-		t.Fatalf("checkpoint: %v", err)
-	}
+	ck := mustCheckpoint(t, m, sb, "", "")
 	branch, err := m.ClaimCheckpoint(t.Context(), ck.ID, ClaimOptions{TTL: time.Hour})
 	if err != nil {
 		t.Fatalf("claim checkpoint: %v", err)
@@ -158,8 +146,7 @@ func TestAFailedAssignLeavesTheClaimWithoutTun(t *testing.T) {
 func TestSetTunRewritesAHibernatedClaimWithoutWakingIt(t *testing.T) {
 	eng, addrs := newFakeEngine(), &fakeAddrs{}
 	m := tunManager(t, eng, addrs, config.PoolSpec{PoolKey: testKey, Tun: true, Egress: anyPolicy})
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
+	sb := hibernatedClaim(t, m, testKey)
 	if err := m.SetTun(t.Context(), sb.ID, new(false), new("res")); err != nil {
 		t.Fatalf("set tun: %v", err)
 	}
@@ -206,8 +193,7 @@ func TestDisablingARunningClaimRevokesItsPacketPath(t *testing.T) {
 }
 
 func TestSetTunRollsBackOnPersistFailure(t *testing.T) {
-	m := tunManager(t, newFakeEngine(), &fakeAddrs{}, config.PoolSpec{PoolKey: testKey, Tun: true, Egress: anyPolicy})
-	sb := mustClaim(t, m, testKey)
+	m, sb := tunClaim(t)
 	breakStore(t, m)
 	if err := m.SetTun(t.Context(), sb.ID, new(false), nil); err == nil {
 		t.Fatal("set tun reported success while the claim store was unwritable")
@@ -254,9 +240,7 @@ func TestARearmWhileTunUpIsInFlightLeavesTheGuestUp(t *testing.T) {
 }
 
 func TestAProfileChangeADisableOvertookDoesNotReEnable(t *testing.T) {
-	eng, addrs := newFakeEngine(), &fakeAddrs{}
-	m := tunManager(t, eng, addrs, config.PoolSpec{PoolKey: testKey, Tun: true, Egress: anyPolicy})
-	sb := mustClaim(t, m, testKey)
+	m, sb := tunClaim(t)
 	plan, err := m.planTun(sb, true, nil, new("res"))
 	if err != nil {
 		t.Fatalf("plan: %v", err)
@@ -281,8 +265,7 @@ func TestAProfileChangeADisableOvertookDoesNotReEnable(t *testing.T) {
 func TestAWakeIntoAPoolWithoutTunTellsTheGuestTunDown(t *testing.T) {
 	eng, addrs := newFakeEngine(), &fakeAddrs{}
 	m := tunManager(t, eng, addrs, config.PoolSpec{PoolKey: testKey, Tun: true, Egress: anyPolicy})
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
+	sb := hibernatedClaim(t, m, testKey)
 	reloadWith(t, m, func(c *config.Config) { c.Pools = []config.PoolSpec{{PoolKey: testKey, Egress: anyPolicy}} })
 	if err := m.Wake(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
 		t.Fatalf("wake: %v", err)
@@ -294,9 +277,7 @@ func TestAWakeIntoAPoolWithoutTunTellsTheGuestTunDown(t *testing.T) {
 }
 
 func TestAHelloAfterADisableAnswersOff(t *testing.T) {
-	eng, addrs := newFakeEngine(), &fakeAddrs{}
-	m := tunManager(t, eng, addrs, config.PoolSpec{PoolKey: testKey, Tun: true, Egress: anyPolicy})
-	sb := mustClaim(t, m, testKey)
+	m, sb := tunClaim(t)
 	m.mu.Lock()
 	sb.TunOff = true
 	m.mu.Unlock()
@@ -308,8 +289,7 @@ func TestAHelloAfterADisableAnswersOff(t *testing.T) {
 func TestOnlyADisableRunsBesideATransition(t *testing.T) {
 	eng, addrs := newFakeEngine(), &fakeAddrs{}
 	m := tunManager(t, eng, addrs, config.PoolSpec{PoolKey: testKey, Tun: true, Egress: anyPolicy})
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
+	sb := hibernatedClaim(t, m, testKey)
 	sb.Transition.Lock()
 	for _, req := range []struct {
 		enabled *bool
@@ -326,10 +306,8 @@ func TestOnlyADisableRunsBesideATransition(t *testing.T) {
 }
 
 func TestASetTunResendRewritesTheArchiveRowAFailedWriteMissed(t *testing.T) {
-	c := newFailoverCluster(t)
-	a := c.node(t, "a", t.TempDir(), keepAnHour)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	c, a := newFailoverNode(t)
+	sb := archivedClaim(t, a, testKey)
 	reg := &hookRegistry{Registry: c.reg, failPut: true}
 	a.archives = reg
 	if err := a.SetTun(t.Context(), sb.ID, new(false), nil); err == nil {
@@ -345,9 +323,7 @@ func TestASetTunResendRewritesTheArchiveRowAFailedWriteMissed(t *testing.T) {
 }
 
 func TestFlushClaimsPersistsTheLiveTunBytes(t *testing.T) {
-	eng, addrs := newFakeEngine(), &fakeAddrs{}
-	m := tunManager(t, eng, addrs, config.PoolSpec{PoolKey: testKey, Tun: true, Egress: anyPolicy})
-	sb := mustClaim(t, m, testKey)
+	m, sb := tunClaim(t)
 	stream := openStream(t, sb)
 	pkt := udpFrame(netip.MustParseAddr("93.184.216.34"))
 	if _, err := stream.Write(binary.LittleEndian.AppendUint32(nil, uint32(len(pkt)))); err != nil {
@@ -393,11 +369,8 @@ func TestAReleaseFreesTheOverlayAddressBeforeTheSlowTeardown(t *testing.T) {
 	m := tunManager(t, eng, addrs, config.PoolSpec{PoolKey: testKey, Tun: true, Egress: anyPolicy})
 	sb := mustClaim(t, m, testKey)
 	stall := make(chan struct{})
-	eng.mu.Lock()
-	eng.removeStall = stall
-	eng.mu.Unlock()
-	released := make(chan error, 1)
-	go func() { released <- m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}) }()
+	eng.edit(func() { eng.removeStall = stall })
+	released := goErr(func() error { return m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}) })
 	waitFor(t, func() bool { return len(addrs.releasedList()) == 1 })
 	close(stall)
 	if err := <-released; err != nil {
@@ -484,8 +457,7 @@ func TestReconcileReleasesOnlyAnAddressNoClaimHolds(t *testing.T) {
 
 func TestAnAdoptionConfirmsTheClaimsAddressBeforeTakingItsRow(t *testing.T) {
 	for _, taken := range []bool{false, true} {
-		c := newFailoverCluster(t)
-		a, b := c.pair(t)
+		c, a, b := newFailoverPair(t)
 		sb := mustClaim(t, a, testKey)
 		addr := netip.MustParseAddr("240.0.0.9")
 		a.mu.Lock()

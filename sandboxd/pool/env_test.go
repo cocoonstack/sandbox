@@ -106,18 +106,9 @@ func TestGuestEnvIsWrittenOnlyWhenAClaimCarriesIt(t *testing.T) {
 func TestInheritedGuestsGetTheirEnvFileReplaced(t *testing.T) {
 	eng := newFakeEngine()
 	m := envManager(t, eng, t.TempDir())
-	src, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Env: types.Env{"SRC": {Value: "s"}, "HOST": {Value: "h", Guest: hostOnly}}})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
-	children, err := m.Fork(t.Context(), src.ID, Cred{Token: src.Token}, 1, time.Hour, "", "")
-	if err != nil {
-		t.Fatalf("Fork: %v", err)
-	}
-	ckpt, err := m.Checkpoint(t.Context(), src.ID, Cred{Token: src.Token}, "", "")
-	if err != nil {
-		t.Fatalf("Checkpoint: %v", err)
-	}
+	src := mustProvision(t, m, testKey, ClaimOptions{Env: types.Env{"SRC": {Value: "s"}, "HOST": {Value: "h", Guest: hostOnly}}})
+	children := mustFork(t, m, src, 1, time.Hour, "", "")
+	ckpt := mustCheckpoint(t, m, src, "", "")
 	bare, err := m.ClaimCheckpoint(t.Context(), ckpt.ID, ClaimOptions{TTL: time.Hour})
 	if err != nil {
 		t.Fatalf("branch: %v", err)
@@ -140,25 +131,14 @@ func TestInheritedGuestsGetTheirEnvFileReplaced(t *testing.T) {
 func TestSourcesWithoutGuestEnvCostTheirClonesNoWrite(t *testing.T) {
 	eng := newFakeEngine()
 	m := envManager(t, eng, t.TempDir())
-	src, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Env: types.Env{"HOST": {Value: "h", Guest: hostOnly}}})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
-	if _, err = m.Fork(t.Context(), src.ID, Cred{Token: src.Token}, 2, time.Hour, "", ""); err != nil {
-		t.Fatalf("Fork: %v", err)
-	}
-	ckpt, err := m.Checkpoint(t.Context(), src.ID, Cred{Token: src.Token}, "", "")
-	if err != nil {
-		t.Fatalf("Checkpoint: %v", err)
-	}
-	if _, err = m.ClaimCheckpoint(t.Context(), ckpt.ID, ClaimOptions{TTL: time.Hour}); err != nil {
+	src := mustProvision(t, m, testKey, ClaimOptions{Env: types.Env{"HOST": {Value: "h", Guest: hostOnly}}})
+	mustFork(t, m, src, 2, time.Hour, "", "")
+	ckpt := mustCheckpoint(t, m, src, "", "")
+	if _, err := m.ClaimCheckpoint(t.Context(), ckpt.ID, ClaimOptions{TTL: time.Hour}); err != nil {
 		t.Fatalf("branch: %v", err)
 	}
-	key, _, err := m.Promote(t.Context(), src.ID, Cred{Token: src.Token}, "tpl:env", "")
-	if err != nil {
-		t.Fatalf("Promote: %v", err)
-	}
-	if _, err = m.ClaimProvision(t.Context(), key, ClaimOptions{}); err != nil {
+	key, _ := mustPromote(t, m, src, "tpl:env", "")
+	if _, err := m.ClaimProvision(t.Context(), key, ClaimOptions{}); err != nil {
 		t.Fatalf("template claim: %v", err)
 	}
 	if ckpt.GuestEnv || len(eng.guestEnvs) != 0 {
@@ -169,14 +149,8 @@ func TestSourcesWithoutGuestEnvCostTheirClonesNoWrite(t *testing.T) {
 func TestATemplateCloneReplacesItsSourcesGuestEnv(t *testing.T) {
 	eng := newFakeEngine()
 	m := envManager(t, eng, t.TempDir())
-	src, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Env: types.Env{"SRC": {Value: "s"}}})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
-	key, _, err := m.Promote(t.Context(), src.ID, Cred{Token: src.Token}, "tpl:env", "")
-	if err != nil {
-		t.Fatalf("Promote: %v", err)
-	}
+	src := mustProvision(t, m, testKey, ClaimOptions{Env: types.Env{"SRC": {Value: "s"}}})
+	key, _ := mustPromote(t, m, src, "tpl:env", "")
 	clone, err := m.ClaimProvision(t.Context(), key, ClaimOptions{})
 	if err != nil {
 		t.Fatalf("template claim: %v", err)
@@ -189,12 +163,9 @@ func TestATemplateCloneReplacesItsSourcesGuestEnv(t *testing.T) {
 func TestAHostOnlyChangeLeavesTheGuestFileAlone(t *testing.T) {
 	eng := newFakeEngine()
 	m := envManager(t, eng, t.TempDir())
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Env: types.Env{"G": {Value: "g"}, "H": {Value: "1", Guest: hostOnly}}})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
+	sb := mustProvision(t, m, testKey, ClaimOptions{Env: types.Env{"G": {Value: "g"}, "H": {Value: "1", Guest: hostOnly}}})
 	delete(eng.guestEnvs, sb.VsockSocket)
-	if err = m.SetEnv(t.Context(), sb.ID, types.Env{"G": {Value: "g"}, "H": {Value: "2", Guest: hostOnly}}, ""); err != nil {
+	if err := m.SetEnv(t.Context(), sb.ID, types.Env{"G": {Value: "g"}, "H": {Value: "2", Guest: hostOnly}}, ""); err != nil {
 		t.Fatalf("host-only rotation: %v", err)
 	}
 	if got, wrote := eng.guestEnvs[sb.VsockSocket]; wrote {
@@ -214,10 +185,7 @@ func TestAFailedClearIsRepairedByResendingIt(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			eng := newFakeEngine()
 			m := envManager(t, eng, t.TempDir())
-			sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Env: types.Env{"G": {Value: "g"}}})
-			if err != nil {
-				t.Fatalf("claim: %v", err)
-			}
+			sb := mustProvision(t, m, testKey, ClaimOptions{Env: types.Env{"G": {Value: "g"}}})
 			sock := lockedVsock(m, sb)
 			write := func() error { return m.SetEnv(t.Context(), sb.ID, nil, "") }
 			if tt.patch != nil {
@@ -246,21 +214,18 @@ func TestSetEnvChecksOwnershipAndPersistsAcrossARestart(t *testing.T) {
 	eng := newFakeEngine()
 	dataDir := t.TempDir()
 	m := envManager(t, eng, dataDir)
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Tenant: "acme", Env: types.Env{"gw": {Value: "Bearer a", Guest: hostOnly}}})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
+	sb := mustProvision(t, m, testKey, ClaimOptions{Tenant: "acme", Env: types.Env{"gw": {Value: "Bearer a", Guest: hostOnly}}})
 	next := types.Env{"gw": {Value: "Bearer b", Guest: hostOnly}, "SEEN": {Value: "yes"}}
-	if err = m.SetEnv(t.Context(), sb.ID, next, "other"); !errors.Is(err, ErrUnknownSandbox) {
+	if err := m.SetEnv(t.Context(), sb.ID, next, "other"); !errors.Is(err, ErrUnknownSandbox) {
 		t.Errorf("another tenant: %v, want ErrUnknownSandbox", err)
 	}
-	if _, err = m.Env(sb.ID, "other"); !errors.Is(err, ErrUnknownSandbox) {
+	if _, err := m.Env(sb.ID, "other"); !errors.Is(err, ErrUnknownSandbox) {
 		t.Errorf("another tenant's read: %v, want ErrUnknownSandbox", err)
 	}
-	if err = m.SetEnv(t.Context(), "sb_missing", nil, ""); !errors.Is(err, ErrUnknownSandbox) {
+	if err := m.SetEnv(t.Context(), "sb_missing", nil, ""); !errors.Is(err, ErrUnknownSandbox) {
 		t.Errorf("unknown id: %v, want ErrUnknownSandbox", err)
 	}
-	if err = m.SetEnv(t.Context(), sb.ID, next, "acme"); err != nil {
+	if err := m.SetEnv(t.Context(), sb.ID, next, "acme"); err != nil {
 		t.Fatalf("owning tenant: %v", err)
 	}
 	read, err := m.Env(sb.ID, "acme")
@@ -308,10 +273,7 @@ func TestSetEnvRollsBackOnPersistFailure(t *testing.T) {
 func TestAGuestEnvChangeNeedsARunningGuest(t *testing.T) {
 	eng := newFakeEngine()
 	m := envManager(t, eng, t.TempDir())
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Env: types.Env{"G": {Value: "1"}}})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
+	sb := mustProvision(t, m, testKey, ClaimOptions{Env: types.Env{"G": {Value: "1"}}})
 	hibernateClaim(t, m, sb)
 	if err := m.SetEnv(t.Context(), sb.ID, types.Env{"G": {Value: "2"}}, ""); !errors.Is(err, ErrPaused) {
 		t.Errorf("guest change while hibernated: %v, want ErrPaused", err)
@@ -340,10 +302,7 @@ func TestAGuestEnvChangeNeedsARunningGuest(t *testing.T) {
 func TestAGuestEnvChangeOnAFailedClaimIsRefused(t *testing.T) {
 	eng := newFakeEngine()
 	m := envManager(t, eng, t.TempDir())
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Env: types.Env{"G": {Value: "1"}}})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
+	sb := mustProvision(t, m, testKey, ClaimOptions{Env: types.Env{"G": {Value: "1"}}})
 	sb.Transition.Lock()
 	m.failLocked(t.Context(), sb, "vmm exited")
 	sb.Transition.Unlock()
@@ -374,10 +333,7 @@ func TestAFailedEnvDeliveryDestroysTheClaim(t *testing.T) {
 func TestPatchEnvMergesAndRepairsTheGuest(t *testing.T) {
 	eng := newFakeEngine()
 	m := envManager(t, eng, t.TempDir())
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Env: types.Env{"GW": {Value: "Bearer k", Guest: hostOnly}, "MODE": {Value: "a"}}})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
+	sb := mustProvision(t, m, testKey, ClaimOptions{Env: types.Env{"GW": {Value: "Bearer k", Guest: hostOnly}, "MODE": {Value: "a"}}})
 	sock := lockedVsock(m, sb)
 	stored := func() types.Env {
 		m.mu.Lock()
@@ -497,14 +453,11 @@ func TestAnInjectNeedsTheTenantClassToAllowTheHost(t *testing.T) {
 	editEgress(t, m, func(cfg *config.Config) {
 		cfg.EgressClasses = []config.EgressClass{{Name: "desk", Egress: &egress.Policy{Allow: []egress.Rule{{Host: "*.corp.test"}}}}}
 	})
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Tenant: "acme", EgressClass: "desk"})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
-	if err = m.PatchEnv(t.Context(), sb.ID, injectPatch("X-Api-Key", "api.github.com"), "acme"); !errors.Is(err, ErrBadEnv) {
+	sb := mustProvision(t, m, testKey, ClaimOptions{Tenant: "acme", EgressClass: "desk"})
+	if err := m.PatchEnv(t.Context(), sb.ID, injectPatch("X-Api-Key", "api.github.com"), "acme"); !errors.Is(err, ErrBadEnv) {
 		t.Errorf("a host the class denies: %v, want ErrBadEnv", err)
 	}
-	if err = m.PatchEnv(t.Context(), sb.ID, injectPatch("X-Api-Key", "git.corp.test"), "acme"); err != nil {
+	if err := m.PatchEnv(t.Context(), sb.ID, injectPatch("X-Api-Key", "git.corp.test"), "acme"); err != nil {
 		t.Errorf("a host the pool intercepts and the class allows: %v", err)
 	}
 }
@@ -541,10 +494,7 @@ func TestEachClaimInjectsItsOwnCredentialAndAHostOnlyChangeNeedsNoGuest(t *testi
 	m := egressManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 1, Egress: interceptPolicy()})
 	claim := func(value string) *types.Sandbox {
 		t.Helper()
-		sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Env: injectEnv(value, "api.github.com")})
-		if err != nil {
-			t.Fatalf("claim: %v", err)
-		}
+		sb := mustProvision(t, m, testKey, ClaimOptions{Env: injectEnv(value, "api.github.com")})
 		return sb
 	}
 	a, b, plain := claim("a"), claim("b"), mustClaim(t, m, testKey)
@@ -572,17 +522,12 @@ func TestInjectsSurviveARestartAndAReloadThatDropsTheInterceptStopsThem(t *testi
 	spec := config.PoolSpec{PoolKey: testKey, Warm: 1, Egress: &egress.Policy{Allow: []egress.Rule{{Host: "api.github.com", Intercept: egress.InterceptAlways}}}}
 	m := egressManagerAt(t, eng, dataDir, spec)
 	env := injectEnv("k", "api.github.com")
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Env: env})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
+	sb := mustProvision(t, m, testKey, ClaimOptions{Env: env})
 	m2 := egressManagerAt(t, eng, dataDir, spec)
-	if err = m2.Reconcile(t.Context()); err != nil {
+	if err := m2.Reconcile(t.Context()); err != nil {
 		t.Fatalf("Reconcile: %v", err)
 	}
-	m2.mu.Lock()
-	restored := m2.claimed[sb.ID]
-	m2.mu.Unlock()
+	restored, _ := m2.byID(sb.ID)
 	if got := credentialsFor(restored, "api.github.com"); got != "KEY:X-Api-Key=k" {
 		t.Errorf("credentials after a restart %q, want the persisted inject", got)
 	}
@@ -655,10 +600,7 @@ func TestHostEnvMemoryOnlyKeepsValuesOffDiskAndARestartReportsThemMissing(t *tes
 			dataDir := t.TempDir()
 			cfg := &config.Config{DataDir: dataDir, APIToken: "root", HostEnvMemoryOnly: memoryOnly}
 			m := envManagerOf(t, eng, cfg)
-			sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Env: types.Env{"gw": {Value: "Bearer a", Guest: hostOnly}, "SEEN": {Value: "yes"}}})
-			if err != nil {
-				t.Fatalf("claim: %v", err)
-			}
+			sb := mustProvision(t, m, testKey, ClaimOptions{Env: types.Env{"gw": {Value: "Bearer a", Guest: hostOnly}, "SEEN": {Value: "yes"}}})
 			if v, _ := sb.HiddenEnv("gw"); v != "Bearer a" {
 				t.Errorf("running claim holds %q, want the value in memory", v)
 			}
@@ -683,9 +625,7 @@ func TestHostEnvMemoryOnlyKeepsValuesOffDiskAndARestartReportsThemMissing(t *tes
 			if err = m2.PatchEnv(t.Context(), sb.ID, types.EnvPatch{"gw": {Value: "Bearer b", Guest: hostOnly}}, ""); err != nil {
 				t.Fatalf("re-push: %v", err)
 			}
-			m2.mu.Lock()
-			restored := m2.claimed[sb.ID]
-			m2.mu.Unlock()
+			restored, _ := m2.byID(sb.ID)
 			summary, _ = m2.Sandbox(sb.ID)
 			if v, _ := restored.HiddenEnv("gw"); v != "Bearer b" || summary.EnvMissing {
 				t.Errorf("after a re-push: %q, env_missing %v; want the value back and the flag clear", v, summary.EnvMissing)
@@ -698,17 +638,12 @@ func TestTurningHostEnvMemoryOnlyOnDropsTheValuesAJournalStillHolds(t *testing.T
 	eng := newFakeEngine()
 	dataDir := t.TempDir()
 	m := envManagerOf(t, eng, &config.Config{DataDir: dataDir, APIToken: "root"})
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Env: types.Env{"gw": {Value: "Bearer a", Guest: hostOnly}}})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
+	sb := mustProvision(t, m, testKey, ClaimOptions{Env: types.Env{"gw": {Value: "Bearer a", Guest: hostOnly}}})
 	m2 := envManagerOf(t, eng, &config.Config{DataDir: dataDir, APIToken: "root", HostEnvMemoryOnly: true})
-	if err = m2.Reconcile(t.Context()); err != nil {
+	if err := m2.Reconcile(t.Context()); err != nil {
 		t.Fatalf("Reconcile: %v", err)
 	}
-	m2.mu.Lock()
-	restored := m2.claimed[sb.ID]
-	m2.mu.Unlock()
+	restored, _ := m2.byID(sb.ID)
 	claims, err := newClaimStore(dataDir, false).load()
 	if v, _ := restored.HiddenEnv("gw"); v != "" || err != nil || claims[sb.ID].Env["gw"].Value != "" {
 		t.Errorf("after the first memory-only boot: held %q, journal %+v %v; want the value gone from both", v, claims[sb.ID].Env, err)
@@ -720,10 +655,7 @@ func TestHostEnvMemoryOnlyDropsValuesWhenAClaimHibernates(t *testing.T) {
 		t.Run(fmt.Sprintf("memory_only=%v", memoryOnly), func(t *testing.T) {
 			cfg := &config.Config{DataDir: t.TempDir(), APIToken: "root", HostEnvMemoryOnly: memoryOnly}
 			m := envManagerOf(t, newFakeEngine(), cfg)
-			sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Env: types.Env{"gw": {Value: "Bearer a", Guest: hostOnly}}})
-			if err != nil {
-				t.Fatalf("claim: %v", err)
-			}
+			sb := mustProvision(t, m, testKey, ClaimOptions{Env: types.Env{"gw": {Value: "Bearer a", Guest: hostOnly}}})
 			hibernateClaim(t, m, sb)
 			v, _ := sb.HiddenEnv("gw")
 			held := v != ""
@@ -738,14 +670,9 @@ func TestHostEnvMemoryOnlyDropsValuesWhenAClaimHibernates(t *testing.T) {
 func TestHostEnvMemoryOnlyDropsValuesWhenAnUnconfirmedHibernateIsAdopted(t *testing.T) {
 	eng := newFakeEngine()
 	m := envManagerOf(t, eng, &config.Config{DataDir: t.TempDir(), APIToken: "root", HostEnvMemoryOnly: true})
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Env: types.Env{"gw": {Value: "Bearer a", Guest: hostOnly}}})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
+	sb := mustProvision(t, m, testKey, ClaimOptions{Env: types.Env{"gw": {Value: "Bearer a", Guest: hostOnly}}})
 	leaveDanglingIntent(t, m, eng, sb)
-	eng.mu.Lock()
-	eng.snapListErr = nil
-	eng.mu.Unlock()
+	eng.edit(func() { eng.snapListErr = nil })
 	hibernateClaim(t, m, sb)
 	m.mu.Lock()
 	snap := sb.HibernateSnap

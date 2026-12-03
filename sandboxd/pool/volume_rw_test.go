@@ -29,16 +29,12 @@ func TestLiveWritableDetachRequiresCleanEvidence(t *testing.T) {
 			m := newVolumeManager(t, base, catalog)
 			base.detachUnclean = tt.unclean
 			sb := mustClaim(t, m, testKey)
-			if _, err := m.SetVolumes(t.Context(), sb.ID, "", []types.Volume{{Name: "data", Mode: types.VolumeModeRW}}); err != nil {
-				t.Fatalf("SetVolumes: %v", err)
-			}
+			mustSetVolumes(t, m, sb.ID, "", []types.Volume{{Name: "data", Mode: types.VolumeModeRW}})
 			path := catalog[0].Path
 			if !volumeDirty(path) || !base.attachDirty["data"] {
 				t.Fatal("writer was attached before dirty marker")
 			}
-			if _, err := m.SetVolumes(t.Context(), sb.ID, "", []types.Volume{}); err != nil {
-				t.Fatalf("SetVolumes: %v", err)
-			}
+			mustSetVolumes(t, m, sb.ID, "", []types.Volume{})
 			if volumeDirty(path) != tt.unclean {
 				t.Fatalf("marker disagrees with clean evidence: unclean=%t dirty=%t", tt.unclean, volumeDirty(path))
 			}
@@ -55,13 +51,9 @@ func TestLiveWritableFailedHostDetachKeepsMarkerAndHold(t *testing.T) {
 	catalog := liveCatalog(t)
 	m := newVolumeManager(t, eng, catalog)
 	sb := mustClaim(t, m, testKey)
-	if _, err := m.SetVolumes(t.Context(), sb.ID, "", []types.Volume{{Name: "data", Mode: types.VolumeModeRW}}); err != nil {
-		t.Fatalf("SetVolumes: %v", err)
-	}
+	mustSetVolumes(t, m, sb.ID, "", []types.Volume{{Name: "data", Mode: types.VolumeModeRW}})
 	eng.detachVolumeErr = errors.New("host removal uncertain")
-	if _, err := m.SetVolumes(t.Context(), sb.ID, "", []types.Volume{}); err == nil {
-		t.Fatal("failed host detach reported success")
-	}
+	mustFailSetVolumes(t, m, sb.ID, "", []types.Volume{}, "failed host detach reported success")
 	if !volumeDirty(catalog[0].Path) || volumeHoldersOf(m, "data").writers != 1 {
 		t.Fatal("failed host detach lost dirty marker or writer")
 	}
@@ -70,9 +62,7 @@ func TestLiveWritableFailedHostDetachKeepsMarkerAndHold(t *testing.T) {
 	}
 	eng.detachVolumeErr = nil
 	eng.detachUnclean = true
-	if _, err := m.SetVolumes(t.Context(), sb.ID, "", []types.Volume{}); err != nil {
-		t.Fatalf("SetVolumes: %v", err)
-	}
+	mustSetVolumes(t, m, sb.ID, "", []types.Volume{})
 	if !volumeDirty(catalog[0].Path) {
 		t.Fatal("absent-device retry invented clean evidence")
 	}
@@ -84,16 +74,12 @@ func TestLiveWritableUncertainAdditionClearsOnlyAfterDetach(t *testing.T) {
 	m := newVolumeManager(t, eng, catalog)
 	sb := mustClaim(t, m, testKey)
 	eng.mountVolumeErr = errors.New("mount response lost")
-	if _, err := m.SetVolumes(t.Context(), sb.ID, "", []types.Volume{{Name: "data", Mode: types.VolumeModeRW}}); err == nil {
-		t.Fatal("expected unknown mount result")
-	}
+	mustFailSetVolumes(t, m, sb.ID, "", []types.Volume{{Name: "data", Mode: types.VolumeModeRW}}, "expected unknown mount result")
 	if len(sb.Volumes) != 0 || len(sb.VolumesWant) != 1 || !volumeDirty(catalog[0].Path) {
 		t.Fatal("pending writable attachment lost intent or marker")
 	}
 	eng.mountVolumeErr = nil
-	if _, err := m.SetVolumes(t.Context(), sb.ID, "", []types.Volume{}); err != nil {
-		t.Fatalf("SetVolumes: %v", err)
-	}
+	mustSetVolumes(t, m, sb.ID, "", []types.Volume{})
 	if volumeDirty(catalog[0].Path) || volumeHoldersOf(m, "data") != (volumeHolders{}) {
 		t.Fatal("uncertain addition cleanup retained marker or hold")
 	}
@@ -105,10 +91,7 @@ func TestWritableClaimMarksDirtyBeforeAttachAndClearsOnRelease(t *testing.T) {
 	eng.dirtyPaths = []string{path}
 	m := newVolumeManager(t, eng, []config.VolumeSpec{{Name: "scratch", Path: path, Writable: true}})
 
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Volumes: []types.Volume{{Name: "scratch", Mode: types.VolumeModeRW}}})
-	if err != nil {
-		t.Fatalf("ClaimProvision: %v", err)
-	}
+	sb := mustProvision(t, m, testKey, ClaimOptions{Volumes: []types.Volume{{Name: "scratch", Mode: types.VolumeModeRW}}})
 	want := []types.Volume{{Name: "scratch", Mount: "/volumes/scratch", Mode: types.VolumeModeRW}}
 	if !slices.Equal(sb.Volumes, want) {
 		t.Errorf("applied volumes=%v, want %v", sb.Volumes, want)
@@ -126,9 +109,7 @@ func TestWritableClaimMarksDirtyBeforeAttachAndClearsOnRelease(t *testing.T) {
 		t.Error("live writable claim left no dirty marker")
 	}
 
-	if err := m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-		t.Fatalf("Release: %v", err)
-	}
+	mustRelease(t, m, sb)
 	if volumeDirty(path) {
 		t.Error("clean release left the image dirty")
 	}
@@ -150,14 +131,9 @@ func TestReleaseKeepsMarkerAfterUncleanUnmount(t *testing.T) {
 	path := writeVolumeImage(t, "scratch.img", "data")
 	eng := newFakeEngine()
 	m := newVolumeManager(t, eng, []config.VolumeSpec{{Name: "scratch", Path: path, Writable: true}})
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Volumes: []types.Volume{{Name: "scratch", Mode: types.VolumeModeRW}}})
-	if err != nil {
-		t.Fatalf("ClaimProvision: %v", err)
-	}
+	sb := mustProvision(t, m, testKey, ClaimOptions{Volumes: []types.Volume{{Name: "scratch", Mode: types.VolumeModeRW}}})
 	eng.detachUnclean = true
-	if err := m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-		t.Fatalf("Release: %v", err)
-	}
+	mustRelease(t, m, sb)
 	if !volumeDirty(path) {
 		t.Error("release cleared the marker after an unclean unmount")
 	}
@@ -189,9 +165,7 @@ func TestClaimRejectsWriteOnReadOnlyEntry(t *testing.T) {
 
 func TestDirtyVolumeBlocksReadersUntilWriterRecovers(t *testing.T) {
 	path := writeVolumeImage(t, "scratch.img", "data")
-	if err := markVolumeDirty(path); err != nil {
-		t.Fatalf("mark dirty: %v", err)
-	}
+	mustMarkDirty(t, path)
 	eng := newFakeEngine()
 	m := newVolumeManager(t, eng, []config.VolumeSpec{{Name: "scratch", Path: path, Writable: true}})
 	readOnly := []types.Volume{{Name: "scratch"}}
@@ -207,9 +181,7 @@ func TestDirtyVolumeBlocksReadersUntilWriterRecovers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("writable recovery claim: %v", err)
 	}
-	if err := m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-		t.Fatalf("Release: %v", err)
-	}
+	mustRelease(t, m, sb)
 	if _, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Volumes: readOnly}); err != nil {
 		t.Errorf("read-only claim after recovery: %v", err)
 	}
@@ -217,9 +189,7 @@ func TestDirtyVolumeBlocksReadersUntilWriterRecovers(t *testing.T) {
 
 func TestDirtyVolumeRefusesWarmClaimBeforeTakingAVM(t *testing.T) {
 	path := writeVolumeImage(t, "scratch.img", "data")
-	if err := markVolumeDirty(path); err != nil {
-		t.Fatalf("mark dirty: %v", err)
-	}
+	mustMarkDirty(t, path)
 	eng := newFakeEngine()
 	m := newVolumePoolManager(t, eng, t.TempDir(), []config.VolumeSpec{{Name: "scratch", Path: path, Writable: true}})
 	warm := &types.Sandbox{VMName: "sbx-warm", Key: testKey, VsockSocket: "/vsock/warm"}
@@ -376,9 +346,7 @@ func TestRollbackQuiescesWritableVolumesBeforeRemoval(t *testing.T) {
 		eng := newFakeEngine()
 		eng.vms["sbx-rw"] = "/vsock/rw"
 		m := newVolumeManager(t, eng, []config.VolumeSpec{{Name: "scratch", Path: path, Writable: true}})
-		if err := markVolumeDirty(path); err != nil {
-			t.Fatalf("mark dirty: %v", err)
-		}
+		mustMarkDirty(t, path)
 		sb := &types.Sandbox{
 			ID: "sb_rw", VMName: "sbx-rw", Key: testKey, VsockSocket: "/vsock/rw",
 			Volumes: []types.Volume{{Name: "scratch", Mount: "/volumes/scratch", Mode: types.VolumeModeRW}},
@@ -409,10 +377,7 @@ func TestReapQuiescesWritableVolumesBeforeRemoval(t *testing.T) {
 		path := writeVolumeImage(t, "scratch.img", "data")
 		eng := newFakeEngine()
 		m := newVolumeManager(t, eng, []config.VolumeSpec{{Name: "scratch", Path: path, Writable: true}})
-		sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{TTL: time.Hour, Volumes: []types.Volume{{Name: "scratch", Mode: types.VolumeModeRW}}})
-		if err != nil {
-			t.Fatalf("ClaimProvision: %v", err)
-		}
+		sb := mustProvision(t, m, testKey, ClaimOptions{TTL: time.Hour, Volumes: []types.Volume{{Name: "scratch", Mode: types.VolumeModeRW}}})
 		expire(m, sb)
 
 		m.reapOnce(t.Context())
@@ -436,17 +401,12 @@ func TestQuiesceFailureSyncsOnceAndKeepsMarkers(t *testing.T) {
 		{Name: "first", Path: first, Writable: true},
 		{Name: "second", Path: second, Writable: true},
 	})
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Volumes: []types.Volume{
+	sb := mustProvision(t, m, testKey, ClaimOptions{Volumes: []types.Volume{
 		{Name: "first", Mode: types.VolumeModeRW},
 		{Name: "second", Mode: types.VolumeModeRW},
 	}})
-	if err != nil {
-		t.Fatalf("ClaimProvision: %v", err)
-	}
 
-	if err := m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-		t.Fatalf("Release: %v", err)
-	}
+	mustRelease(t, m, sb)
 	if got := eng.syncCount(); got != 1 {
 		t.Errorf("guest syncs=%d, want exactly one fallback for the whole quiesce", got)
 	}
@@ -473,9 +433,7 @@ func TestReleaseSkipsTheRemainingUnmountsOfAWedgedGuest(t *testing.T) {
 		m.eng = eng
 		start := time.Now()
 
-		if err := m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-			t.Fatalf("Release: %v", err)
-		}
+		mustRelease(t, m, sb)
 
 		if len(eng.deadlines) != 1 {
 			t.Errorf("unmount calls %d, want 1: a wedged guest skips the rest", len(eng.deadlines))
@@ -498,9 +456,7 @@ func TestReleaseSkipsTheRemainingUnmountsWhenTheGuestDialTimesOut(t *testing.T) 
 	m, eng, sb, paths := claimTwoWritableVolumes(t)
 	eng.unmountVolumeErr = context.DeadlineExceeded
 
-	if err := m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-		t.Fatalf("Release: %v", err)
-	}
+	mustRelease(t, m, sb)
 
 	if got := eng.unmountCount(); got != 1 {
 		t.Errorf("unmount calls %d, want 1: a dial that times out inside the budget is a wedged guest too", got)
@@ -523,9 +479,7 @@ func TestReleaseGivesASlowFlushItsOwnMutationBudget(t *testing.T) {
 		m.eng = eng
 		start := time.Now()
 
-		if err := m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-			t.Fatalf("Release: %v", err)
-		}
+		mustRelease(t, m, sb)
 
 		want := []time.Time{start.Add(volumeMutationTimeout), start.Add(stall + volumeMutationTimeout)}
 		if !slices.EqualFunc(eng.deadlines, want, time.Time.Equal) {
@@ -539,10 +493,7 @@ func TestPendingRemovalHoldsVolumesUntilDrained(t *testing.T) {
 	eng := newFakeEngine()
 	m := newVolumeManager(t, eng, []config.VolumeSpec{{Name: "scratch", Path: path, Writable: true}})
 	writable := []types.Volume{{Name: "scratch", Mode: types.VolumeModeRW}}
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Volumes: writable})
-	if err != nil {
-		t.Fatalf("ClaimProvision: %v", err)
-	}
+	sb := mustProvision(t, m, testKey, ClaimOptions{Volumes: writable})
 	eng.removeErrFor = sb.VMName
 
 	if err := m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}); err == nil {
@@ -584,10 +535,7 @@ func TestRestartHoldsVolumesOfAStaleVMUntilItIsRemoved(t *testing.T) {
 			catalog := []config.VolumeSpec{{Name: "scratch", Path: path, Writable: true}}
 			eng := newFakeEngine()
 			m := newVolumeManagerAt(t, eng, dataDir, catalog)
-			sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Volumes: []types.Volume{tt.claimed}})
-			if err != nil {
-				t.Fatalf("ClaimProvision: %v", err)
-			}
+			sb := mustProvision(t, m, testKey, ClaimOptions{Volumes: []types.Volume{tt.claimed}})
 			eng.removeErrFor = sb.VMName
 			if err := m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}); err == nil {
 				t.Fatal("Release reported success for a VM that survived removal")
@@ -596,10 +544,7 @@ func TestRestartHoldsVolumesOfAStaleVMUntilItIsRemoved(t *testing.T) {
 			eng.disks = map[string][]types.VMDisk{sb.VMName: {{Name: "scratch", ReadOnly: !tt.claimed.RW()}}}
 			eng.mu.Unlock()
 
-			restarted := newVolumeManagerAt(t, eng, dataDir, catalog)
-			if err := restarted.Reconcile(t.Context()); err != nil {
-				t.Fatalf("Reconcile: %v", err)
-			}
+			restarted := restartedVolumesAt(t, eng, dataDir, catalog)
 			if holders := volumeHoldersOf(restarted, "scratch"); holders != tt.held {
 				t.Fatalf("registry after the restart=%+v, want %+v", holders, tt.held)
 			}
@@ -621,9 +566,7 @@ func TestVolumeDirtyFailsClosed(t *testing.T) {
 	if volumeDirty(image) {
 		t.Error("image without a marker reads dirty")
 	}
-	if err := markVolumeDirty(image); err != nil {
-		t.Fatalf("mark dirty: %v", err)
-	}
+	mustMarkDirty(t, image)
 	if !volumeDirty(image) {
 		t.Error("marked image reads clean")
 	}
@@ -639,15 +582,9 @@ func TestReconcileRebuildsVolumeAdmission(t *testing.T) {
 	catalog := []config.VolumeSpec{{Name: "scratch", Path: path, Writable: true}}
 	eng := newFakeEngine()
 	m := newVolumeManagerAt(t, eng, dataDir, catalog)
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{TTL: time.Hour, Volumes: []types.Volume{{Name: "scratch", Mode: types.VolumeModeRW}}})
-	if err != nil {
-		t.Fatalf("ClaimProvision: %v", err)
-	}
+	sb := mustProvision(t, m, testKey, ClaimOptions{TTL: time.Hour, Volumes: []types.Volume{{Name: "scratch", Mode: types.VolumeModeRW}}})
 
-	m2 := newVolumeManagerAt(t, eng, dataDir, catalog)
-	if err := m2.Reconcile(t.Context()); err != nil {
-		t.Fatalf("Reconcile: %v", err)
-	}
+	m2 := restartedVolumesAt(t, eng, dataDir, catalog)
 	if holders := volumeHoldersOf(m2, "scratch"); holders != (volumeHolders{writers: 1}) {
 		t.Errorf("adopted registry=%+v, want one writer", holders)
 	}
@@ -679,13 +616,10 @@ func TestWritableDiscoveryAndUsageEvent(t *testing.T) {
 		t.Errorf("catalog=%+v, want %+v", got, want)
 	}
 
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Volumes: []types.Volume{
+	sb := mustProvision(t, m, testKey, ClaimOptions{Volumes: []types.Volume{
 		{Name: "data"},
 		{Name: "scratch", Mode: types.VolumeModeRW},
 	}})
-	if err != nil {
-		t.Fatalf("ClaimProvision: %v", err)
-	}
 	for _, event := range usageJournal(t, m) {
 		if event.Event != "claim" || event.ID != sb.ID {
 			continue
@@ -725,12 +659,9 @@ func claimTwoWritableVolumes(t *testing.T) (*Manager, *fakeEngine, *types.Sandbo
 		{Name: "first", Path: paths[0], Writable: true},
 		{Name: "second", Path: paths[1], Writable: true},
 	})
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Volumes: []types.Volume{
+	sb := mustProvision(t, m, testKey, ClaimOptions{Volumes: []types.Volume{
 		{Name: "first", Mode: types.VolumeModeRW},
 		{Name: "second", Mode: types.VolumeModeRW},
 	}})
-	if err != nil {
-		t.Fatalf("ClaimProvision: %v", err)
-	}
 	return m, base, sb, paths
 }

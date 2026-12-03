@@ -93,8 +93,7 @@ func TestRepromoteContentDigestTracksExportBytes(t *testing.T) {
 func TestPromoteHibernatedUsesWakeImage(t *testing.T) {
 	eng := newFakeEngine()
 	m := newTestManager(t, eng)
-	parent := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, parent)
+	parent := hibernatedClaim(t, m, testKey)
 
 	mustPromote(t, m, parent, "tpl:hib", "")
 	if len(eng.snapSaves) != 0 {
@@ -349,10 +348,7 @@ func TestTemplateClaimIsTenantScoped(t *testing.T) {
 		{"tenant claims a root template", shared, "beta"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			sb, err := m.ClaimProvision(t.Context(), tt.key, ClaimOptions{RequirePromoted: true, TTL: time.Hour, Tenant: tt.tenant})
-			if err != nil {
-				t.Fatalf("claim: %v", err)
-			}
+			sb := mustProvision(t, m, tt.key, ClaimOptions{RequirePromoted: true, TTL: time.Hour, Tenant: tt.tenant})
 			if sb.TemplateDigest == "" {
 				t.Error("claim did not resolve from the promoted template")
 			}
@@ -546,11 +542,10 @@ func TestClaimFromATemplateRunsBesideItsRepromote(t *testing.T) {
 	}()
 	<-slow.entered
 
-	claimed := make(chan error, 1)
-	go func() {
+	claimed := goErr(func() error {
 		_, claimErr := claimAny(t.Context(), m, key, ClaimOptions{})
-		claimed <- claimErr
-	}()
+		return claimErr
+	})
 	select {
 	case err := <-claimed:
 		if err != nil {

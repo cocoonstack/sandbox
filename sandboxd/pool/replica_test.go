@@ -405,8 +405,7 @@ func TestReplicaRowIsNeverReaderSafe(t *testing.T) {
 func TestArchiveRowKeepsReaderSafe(t *testing.T) {
 	c := newFailoverCluster(t)
 	a, b := c.node(t, "a", t.TempDir(), keepAnHour), c.node(t, "b", t.TempDir(), keepAnHour)
-	sb := mustClaim(t, a, testKey)
-	hibernateClaim(t, a, sb)
+	sb := hibernatedClaim(t, a, testKey)
 	a.mu.Lock()
 	sb.ReaderSafe = true
 	a.mu.Unlock()
@@ -575,10 +574,7 @@ func TestReplicaLeftoverJournalWithFailoverOffStillServesStreams(t *testing.T) {
 		t.Fatalf("commit: %v", err)
 	}
 
-	restarted := newTestManagerAt(t, eng, dir, config.PoolSpec{PoolKey: testKey, Warm: 1})
-	if err := restarted.Reconcile(t.Context()); err != nil {
-		t.Fatalf("reconcile: %v", err)
-	}
+	restarted := restartedAt(t, eng, dir, config.PoolSpec{PoolKey: testKey, Warm: 1})
 	held, ok := restarted.byID(sb.ID)
 	if !ok || held.ReplicaCk != "ck_leftover" || held.Replicated {
 		t.Fatalf("claim held %v replica %q replicated %v, want the leftover kept and not replicated", ok, held.ReplicaCk, held.Replicated)
@@ -611,8 +607,7 @@ func TestReplicaRoundAfterAWakeKeepsTheClaimAndWritesAFreshRow(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			c := newReplicaCluster(t)
 			a, b := c.node(t, "a", t.TempDir(), keepAnHour), c.node(t, "b", t.TempDir(), keepAnHour)
-			sb := mustClaim(t, a, testKey)
-			mustArchive(t, a, sb)
+			sb := archivedClaim(t, a, testKey)
 			waker, holder := a, sb
 			if tt.adopt {
 				c.expire("a")
@@ -623,9 +618,7 @@ func TestReplicaRoundAfterAWakeKeepsTheClaimAndWritesAFreshRow(t *testing.T) {
 			if tt.leaveTombstone {
 				waker.ckpts = &failingDeleteStore{Store: waker.ckpts, attempts: make(chan string, 8)}
 			}
-			if _, _, _, err := waker.WakeAgentSocket(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-				t.Fatalf("wake: %v", err)
-			}
+			wakeForTest(t, waker, sb)
 			if epoch := waker.epochOf(holder); epoch != 0 {
 				t.Errorf("woken claim holds epoch %d of the consumed row, want 0", epoch)
 			}
@@ -858,9 +851,7 @@ func TestReplicaReleaseDropsTheRowTheReplicaAndTheVM(t *testing.T) {
 		t.Fatal("a failed release dropped the claim or its replica")
 	}
 	c.reg.SetDown(false)
-	if err := a.Release(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-		t.Fatalf("release: %v", err)
-	}
+	mustRelease(t, a, sb)
 	if _, ok, _ := c.reg.Get(t.Context(), sb.ID); ok || ckExists(t, a, ck) || !fakeOf(a).removed(vm) {
 		t.Errorf("row present %v, replica kept %v, VM removed %v, want the row and replica gone and the VM removed", ok, ckExists(t, a, ck), fakeOf(a).removed(vm))
 	}
@@ -1433,9 +1424,7 @@ func TestReplicaRenewOfAHibernatedClaimReachesTheAdopter(t *testing.T) {
 	replicateNow(t, a, sb)
 	hibernateClaim(t, a, sb)
 
-	if _, err := a.Renew(t.Context(), sb.ID, Cred{Token: sb.Token}, 2*time.Hour, types.ExpireArchive); err != nil {
-		t.Fatalf("renew: %v", err)
-	}
+	mustRenew(t, a, sb, 2*time.Hour, types.ExpireArchive)
 	if got := rowClaim(t, c, sb); got.OnExpire != types.ExpireArchive || got.LeaseSeconds != 7200 {
 		t.Errorf("row claim on_expire %q lease %d s after a renew, want archive and 7200", got.OnExpire, got.LeaseSeconds)
 	}
@@ -1482,9 +1471,7 @@ func TestReplicaRenewOfARunningClaimLeavesTheRowToTheRound(t *testing.T) {
 	replicateNow(t, a, sb)
 	reg := &hookRegistry{Registry: c.reg, failPut: true}
 	a.archives = reg
-	if _, err := a.Renew(t.Context(), sb.ID, Cred{Token: sb.Token}, 2*time.Hour, types.ExpireArchive); err != nil {
-		t.Fatalf("renew: %v", err)
-	}
+	mustRenew(t, a, sb, 2*time.Hour, types.ExpireArchive)
 	if reg.replaces != 0 {
 		t.Errorf("%d registry replaces for a running replicated claim, want 0", reg.replaces)
 	}

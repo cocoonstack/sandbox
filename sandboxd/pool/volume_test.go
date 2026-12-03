@@ -30,10 +30,7 @@ func TestClaimProvisionAppliesVolumesInRequestOrder(t *testing.T) {
 		{Name: "imagenet", Mount: "/volumes/imagenet"},
 	}
 
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Volumes: requested})
-	if err != nil {
-		t.Fatalf("ClaimProvision: %v", err)
-	}
+	sb := mustProvision(t, m, testKey, ClaimOptions{Volumes: requested})
 	if !slices.Equal(sb.Volumes, wantApplied) {
 		t.Errorf("volumes=%v, want %v", sb.Volumes, wantApplied)
 	}
@@ -59,9 +56,7 @@ func TestClaimProvisionAppliesVolumesInRequestOrder(t *testing.T) {
 	if got := persisted[sb.ID]; got == nil || !slices.Equal(got.Volumes, wantApplied) {
 		t.Errorf("persisted volumes=%v, want %v", got, wantApplied)
 	}
-	if err := m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-		t.Fatalf("Release: %v", err)
-	}
+	mustRelease(t, m, sb)
 	for path, want := range map[string]string{first: "first", second: "second"} {
 		got, err := os.ReadFile(path)
 		if err != nil {
@@ -100,10 +95,7 @@ func TestClaimProvisionBringsMixedVolumesUpConcurrently(t *testing.T) {
 		}
 		rendezvousAttaches(eng, len(requested))
 
-		sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Volumes: requested})
-		if err != nil {
-			t.Fatalf("ClaimProvision: %v", err)
-		}
+		sb := mustProvision(t, m, testKey, ClaimOptions{Volumes: requested})
 		if !slices.Equal(sb.Volumes, wantApplied) {
 			t.Errorf("volumes=%v, want the request order %v", sb.Volumes, wantApplied)
 		}
@@ -300,10 +292,7 @@ func TestClaimProvisionPromotedAppliesVolumesFromTemplate(t *testing.T) {
 	eng := newFakeEngine()
 	m := newVolumeManager(t, eng, []config.VolumeSpec{{Name: "data", Path: path}})
 	parent := mustClaim(t, m, testKey)
-	key, digest, err := m.Promote(t.Context(), parent.ID, Cred{Token: parent.Token}, "tpl:volume", "")
-	if err != nil {
-		t.Fatalf("Promote: %v", err)
-	}
+	key, digest := mustPromote(t, m, parent, "tpl:volume", "")
 	beforeColds, beforeClones := len(eng.colds), len(eng.clones)
 	eng.volumeOps = nil
 
@@ -330,10 +319,7 @@ func TestPooledKeyOutranksPromotedTemplate(t *testing.T) {
 	eng := newFakeEngine()
 	promoter := newVolumeManagerAt(t, eng, dataDir, catalog)
 	parent := mustClaim(t, promoter, testKey)
-	key, _, err := promoter.Promote(t.Context(), parent.ID, Cred{Token: parent.Token}, "tpl:pooled", "")
-	if err != nil {
-		t.Fatalf("Promote: %v", err)
-	}
+	key, _ := mustPromote(t, promoter, parent, "tpl:pooled", "")
 	cfg := &config.Config{
 		DataDir: dataDir,
 		Pools:   []config.PoolSpec{{PoolKey: key, Warm: 1}},

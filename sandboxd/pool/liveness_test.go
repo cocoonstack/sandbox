@@ -141,8 +141,7 @@ func TestLivenessLeavesLiveAndPausedClaims(t *testing.T) {
 	eng := newFakeEngine()
 	m := newTestManager(t, eng)
 	live := mustClaim(t, m, testKey)
-	paused := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, paused)
+	paused := hibernatedClaim(t, m, testKey)
 
 	runLiveness(t, m)
 	m.recoverVMM(t.Context(), live)
@@ -162,9 +161,7 @@ func TestLivenessFailsAClaimWhoseRecordIsGone(t *testing.T) {
 	eng := newFakeEngine()
 	m := newTestManager(t, eng)
 	sb := mustClaim(t, m, testKey)
-	eng.mu.Lock()
-	delete(eng.vms, sb.VMName)
-	eng.mu.Unlock()
+	eng.edit(func() { delete(eng.vms, sb.VMName) })
 
 	m.recoverVMM(t.Context(), sb)
 
@@ -180,10 +177,7 @@ func TestLivenessLeavesALapsedLeaseToReap(t *testing.T) {
 	eng := newFakeEngine()
 	m := newTestManager(t, eng)
 	gone := mustClaim(t, m, testKey)
-	kept, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{OnExpire: types.ExpireArchive})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
+	kept := mustProvision(t, m, testKey, ClaimOptions{OnExpire: types.ExpireArchive})
 	m.mu.Lock()
 	gone.Deadline = time.Now().Add(-time.Second)
 	kept.Deadline = time.Now().Add(-time.Second)
@@ -252,13 +246,8 @@ func TestRestartKeepsAnEgressDoorThatSurvivedTheVMM(t *testing.T) {
 func TestRestartRedeliversTheGuestEnv(t *testing.T) {
 	eng := newFakeEngine()
 	m := newTestManager(t, eng)
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Env: types.Env{"MODE": {Value: "prod"}}})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
-	eng.mu.Lock()
-	delete(eng.guestEnvs, sb.VsockSocket)
-	eng.mu.Unlock()
+	sb := mustProvision(t, m, testKey, ClaimOptions{Env: types.Env{"MODE": {Value: "prod"}}})
+	eng.edit(func() { delete(eng.guestEnvs, sb.VsockSocket) })
 	killVMM(eng, sb.VMName)
 
 	m.recoverVMM(t.Context(), sb)
@@ -273,14 +262,9 @@ func TestRestartRedeliversTheGuestEnv(t *testing.T) {
 func TestRestartThatCannotDeliverTheEnvFailsAndSpendsTheBudget(t *testing.T) {
 	eng := newFakeEngine()
 	m := newTestManager(t, eng)
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Env: types.Env{"MODE": {Value: "prod"}}})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
+	sb := mustProvision(t, m, testKey, ClaimOptions{Env: types.Env{"MODE": {Value: "prod"}}})
 	killVMM(eng, sb.VMName)
-	eng.mu.Lock()
-	eng.guestEnvErr = errors.New("guest write refused")
-	eng.mu.Unlock()
+	eng.edit(func() { eng.guestEnvErr = errors.New("guest write refused") })
 
 	assertRestartFailsUntilBudget(t, m, eng, sb, true)
 }
@@ -305,14 +289,9 @@ func TestRestartThatCannotArmTheEgressDoorFailsAndSpendsTheBudget(t *testing.T) 
 func TestARestartedGuestIsBilledFromItsBoot(t *testing.T) {
 	eng := newFakeEngine()
 	m := newTestManager(t, eng)
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Env: types.Env{"MODE": {Value: "prod"}}})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
+	sb := mustProvision(t, m, testKey, ClaimOptions{Env: types.Env{"MODE": {Value: "prod"}}})
 	killVMM(eng, sb.VMName)
-	eng.mu.Lock()
-	eng.guestEnvErr = errors.New("guest write refused")
-	eng.mu.Unlock()
+	eng.edit(func() { eng.guestEnvErr = errors.New("guest write refused") })
 	m.recoverVMM(t.Context(), sb)
 	if got := usageEventsOf(t, m, sb.ID); got != "claim,vmm_exit,vmm_restart,vmm_exit" {
 		t.Errorf("events %q, want the booted guest billed from its start to its stop", got)
@@ -488,9 +467,7 @@ func TestRestartFailedRefusesAReleasedClaim(t *testing.T) {
 	sb := mustClaim(t, m, testKey)
 	killVMM(eng, sb.VMName)
 	m.recoverVMM(t.Context(), sb)
-	if err := m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-		t.Fatalf("Release: %v", err)
-	}
+	mustRelease(t, m, sb)
 
 	if err := m.restartFailed(t.Context(), sb); !errors.Is(err, ErrUnknownSandbox) {
 		t.Errorf("restart of a released claim: %v, want ErrUnknownSandbox", err)
@@ -504,9 +481,7 @@ func TestResyncRecordsADownEgressLaneTap(t *testing.T) {
 	eng := newFakeEngine()
 	m := egressManager(t, eng, config.PoolSpec{PoolKey: egKey, Egress: egPolicy})
 	sb := &types.Sandbox{ID: "sb_down", VMName: "sbx-down", Key: egKey}
-	m.mu.Lock()
-	m.addClaimLocked(sb)
-	m.mu.Unlock()
+	addClaim(m, sb)
 	live := map[string]types.VMRecord{"sbx-down": {
 		Config: types.VMConfig{Name: "sbx-down"}, State: "stopped",
 		NetworkConfigs: []types.VMNetConfig{{TAP: "tap-down"}},
@@ -557,10 +532,7 @@ func TestExpiredFailedClaimIsDestroyedNotArchived(t *testing.T) {
 	eng := newFakeEngine()
 	m := newTestManager(t, eng)
 	editView(m, func(v *configView) { v.vmmRestart = types.VMMRestartNone })
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{OnExpire: types.ExpireArchive})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
+	sb := mustProvision(t, m, testKey, ClaimOptions{OnExpire: types.ExpireArchive})
 	killVMM(eng, sb.VMName)
 	m.recoverVMM(t.Context(), sb)
 	m.mu.Lock()
@@ -615,8 +587,7 @@ func TestReconcileKeepsRunningClaimsTheHostLost(t *testing.T) {
 
 func TestAVMEventFindsAWokenArchivedClaimByItsNewVM(t *testing.T) {
 	m := newTestManager(t, newFakeEngine(), archivePool(keepAnHour))
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
+	sb := hibernatedClaim(t, m, testKey)
 	oldVM := sb.VMName
 	if err := m.archive(t.Context(), sb); err != nil {
 		t.Fatalf("archive: %v", err)
@@ -804,9 +775,7 @@ func TestASilentClaimReleasedOrExpiredDuringTheShortProbeIsLeftAlone(t *testing.
 	}{
 		{"released with a release delay", func(t *testing.T, m *Manager, sb *types.Sandbox) {
 			editView(m, func(v *configView) { v.releaseDelay = time.Minute })
-			if err := m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-				t.Fatalf("release: %v", err)
-			}
+			mustRelease(t, m, sb)
 		}},
 		{"past the deadline it archives at", func(_ *testing.T, m *Manager, sb *types.Sandbox) {
 			m.mu.Lock()
@@ -856,12 +825,7 @@ func TestARestartDuringAColdBootFinishesItWhenTheVMRuns(t *testing.T) {
 			eng := newFakeEngine()
 			eng.vms["sbx-cb-1"] = "/vsock/cb"
 			eng.snapshots = []string{"hib-1"}
-			dataDir := t.TempDir()
-			seedClaims(t, dataDir, map[string]*types.Sandbox{"sb_cb": {
-				ID: "sb_cb", VMName: "sbx-cb-1", Key: testKey, Token: "tok", VsockSocket: "/vsock/cb",
-				HibernateSnap: tt.snap, Failed: tt.failed, ColdBooting: true, Env: types.Env{"MODE": {Value: "prod"}},
-			}})
-			m := mustManager(t, &config.Config{DataDir: dataDir}, eng)
+			m := coldBootingManager(t, eng, tt.snap, tt.failed, types.Env{"MODE": {Value: "prod"}})
 
 			if err := m.Reconcile(t.Context()); err != nil {
 				t.Fatalf("Reconcile: %v", err)
@@ -892,12 +856,7 @@ func TestARestartDuringAHibernateWakeColdBootWhoseFinishFailsKeepsTheSnapshot(t 
 	eng.vms["sbx-cb-1"] = "/vsock/cb"
 	eng.snapshots = []string{"hib-1"}
 	eng.probeErr = errors.New("silkd probe: context deadline exceeded")
-	dataDir := t.TempDir()
-	seedClaims(t, dataDir, map[string]*types.Sandbox{"sb_cb": {
-		ID: "sb_cb", VMName: "sbx-cb-1", Key: testKey, Token: "tok", VsockSocket: "/vsock/cb",
-		HibernateSnap: "hib-1", ColdBooting: true,
-	}})
-	m := mustManager(t, &config.Config{DataDir: dataDir}, eng)
+	m := coldBootingManager(t, eng, "hib-1", "", nil)
 
 	if err := m.Reconcile(t.Context()); err != nil {
 		t.Fatalf("Reconcile: %v", err)
@@ -926,12 +885,7 @@ func TestAColdBootFinishedAtStartupHoldsItsRunningSlot(t *testing.T) {
 			eng.snapshots = []string{"hib-1"}
 			stall := make(chan struct{})
 			eng.probeStall = stall
-			dataDir := t.TempDir()
-			seedClaims(t, dataDir, map[string]*types.Sandbox{"sb_cb": {
-				ID: "sb_cb", VMName: "sbx-cb-1", Key: testKey, Token: "tok", VsockSocket: "/vsock/cb",
-				HibernateSnap: tt.snap, Failed: tt.failed, ColdBooting: true,
-			}})
-			m := mustManager(t, &config.Config{DataDir: dataDir}, eng)
+			m := coldBootingManager(t, eng, tt.snap, tt.failed, nil)
 			editView(m, func(v *configView) { v.maxRunning = 1 })
 			probes := eng.probeCount()
 
@@ -979,12 +933,7 @@ func TestARestartDuringAColdBootClosesItWhenTheVMIsGone(t *testing.T) {
 			eng := newFakeEngine()
 			eng.vms["sbx-cb-1"] = "/vsock/cb"
 			eng.stopped["sbx-cb-1"] = true
-			dataDir := t.TempDir()
-			seedClaims(t, dataDir, map[string]*types.Sandbox{"sb_cb": {
-				ID: "sb_cb", VMName: "sbx-cb-1", Key: testKey, Token: "tok", VsockSocket: "/vsock/cb",
-				HibernateSnap: tt.snap, Failed: tt.failed, ColdBooting: true,
-			}})
-			m := mustManager(t, &config.Config{DataDir: dataDir}, eng)
+			m := coldBootingManager(t, eng, tt.snap, tt.failed, nil)
 
 			if err := m.Reconcile(t.Context()); err != nil {
 				t.Fatalf("Reconcile: %v", err)
@@ -1038,10 +987,7 @@ func TestAFailedColdBootClearsItsJournalMark(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			eng := newFakeEngine()
 			m := newTestManager(t, eng)
-			sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Env: types.Env{"MODE": {Value: "prod"}}})
-			if err != nil {
-				t.Fatalf("claim: %v", err)
-			}
+			sb := mustProvision(t, m, testKey, ClaimOptions{Env: types.Env{"MODE": {Value: "prod"}}})
 			killVMM(eng, sb.VMName)
 			tt.fail(eng)
 
@@ -1057,8 +1003,7 @@ func TestAFailedColdBootClearsItsJournalMark(t *testing.T) {
 func TestAColdBootWhoseVMCannotBeStoppedAfterItFailsStaysBilledAsRunning(t *testing.T) {
 	eng := newFakeEngine()
 	m := newTestManager(t, eng)
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
+	sb := hibernatedClaim(t, m, testKey)
 	eng.probeFails = wakeRestoreTries + 1
 	eng.startHook = func() { eng.stopErr = errors.New("stop failed") }
 

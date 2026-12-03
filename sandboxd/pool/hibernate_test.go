@@ -47,8 +47,7 @@ func TestWakePersistFailureSurfaces(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		eng := newFakeEngine()
 		m := newTestManager(t, eng)
-		sb := mustClaim(t, m, testKey)
-		hibernateClaim(t, m, sb)
+		sb := hibernatedClaim(t, m, testKey)
 		snap := eng.hibernates[0]
 		breakStore(t, m)
 
@@ -85,8 +84,7 @@ func TestReleaseAfterAWakePersistFailureDropsTheParkedSnapshot(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		eng := newFakeEngine()
 		m := newTestManager(t, eng)
-		sb := mustClaim(t, m, testKey)
-		hibernateClaim(t, m, sb)
+		sb := hibernatedClaim(t, m, testKey)
 		snap := eng.hibernates[0]
 		breakStore(t, m)
 		if _, _, _, err := m.WakeAgentSocket(t.Context(), sb.ID, Cred{Token: sb.Token}); err == nil {
@@ -94,17 +92,14 @@ func TestReleaseAfterAWakePersistFailureDropsTheParkedSnapshot(t *testing.T) {
 		}
 		healStore(t, m)
 
-		if err := m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-			t.Fatalf("Release: %v", err)
-		}
+		mustRelease(t, m, sb)
 		waitFor(t, func() bool { return eng.snapRemoved(snap) })
 	})
 }
 
 func TestAReleaseRacingAWakeBillsTheWakeFirst(t *testing.T) {
 	m := newTestManager(t, newFakeEngine())
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
+	sb := hibernatedClaim(t, m, testKey)
 	m.store.writeMu.Lock()
 	unlock := sync.OnceFunc(m.store.writeMu.Unlock)
 	t.Cleanup(unlock)
@@ -121,8 +116,7 @@ func TestAReleaseRacingAWakeBillsTheWakeFirst(t *testing.T) {
 	if got := usageEventsOf(t, m, sb.ID); got != "claim,hibernate,wake" {
 		t.Fatalf("usage once the wake is published = %q, want its wake already recorded", got)
 	}
-	released := make(chan error, 1)
-	go func() { released <- m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}) }()
+	released := goErr(func() error { return m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}) })
 	waitFor(t, func() bool {
 		m.mu.Lock()
 		defer m.mu.Unlock()
@@ -140,8 +134,7 @@ func TestAReleaseRacingAWakeBillsTheWakeFirst(t *testing.T) {
 
 func TestAWakeWhoseCallerLeftWhileQueuedLeavesTheClaimAsleep(t *testing.T) {
 	m := newTestManager(t, newFakeEngine())
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
+	sb := hibernatedClaim(t, m, testKey)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if _, err := m.wakeResolved(ctx, sb); !errors.Is(err, context.Canceled) {
@@ -224,8 +217,7 @@ func TestWakeFailureStopsTheVMAndRetries(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			eng := newFakeEngine()
 			m := newTestManager(t, eng)
-			sb := mustClaim(t, m, testKey)
-			hibernateClaim(t, m, sb)
+			sb := hibernatedClaim(t, m, testKey)
 			snap := eng.hibernates[0]
 			*tt.knob(eng) = errors.New(tt.name)
 
@@ -263,8 +255,7 @@ func TestAWakeRestoresAgainWhenTheGuestMissesOneProbe(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		eng := newFakeEngine()
 		m := newTestManager(t, eng)
-		sb := mustClaim(t, m, testKey)
-		hibernateClaim(t, m, sb)
+		sb := hibernatedClaim(t, m, testKey)
 		snap := eng.hibernates[0]
 		eng.probeFails = 1
 
@@ -288,8 +279,7 @@ func TestAWakeWhoseSnapshotNeverAnswersColdBootsTheDisk(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		eng := newFakeEngine()
 		m := newTestManager(t, eng)
-		sb := mustClaim(t, m, testKey)
-		hibernateClaim(t, m, sb)
+		sb := hibernatedClaim(t, m, testKey)
 		snap := eng.hibernates[0]
 		eng.probeFails = wakeRestoreTries
 
@@ -324,15 +314,12 @@ func TestAColdBootWakeKeepsTheSnapshotUntilTheJournalDropsIt(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		eng := newFakeEngine()
 		m := newTestManager(t, eng)
-		sb := mustClaim(t, m, testKey)
-		hibernateClaim(t, m, sb)
+		sb := hibernatedClaim(t, m, testKey)
 		snap := eng.hibernates[0]
 		eng.probeFails = wakeRestoreTries
 		breakStore(t, m)
 
-		if _, _, _, err := m.WakeAgentSocket(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-			t.Fatalf("wake: %v", err)
-		}
+		wakeForTest(t, m, sb)
 		synctest.Wait()
 		if eng.snapRemoved(snap) {
 			t.Fatal("the cold boot dropped the snapshot the lagging journal names")
@@ -364,10 +351,7 @@ func TestAWakeWhoseColdBootFailsStaysHibernated(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			eng := newFakeEngine()
 			m := newTestManager(t, eng)
-			sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Env: types.Env{"MODE": {Value: "prod"}}})
-			if err != nil {
-				t.Fatalf("claim: %v", err)
-			}
+			sb := mustProvision(t, m, testKey, ClaimOptions{Env: types.Env{"MODE": {Value: "prod"}}})
 			hibernateClaim(t, m, sb)
 			snap := eng.hibernates[0]
 			eng.probeFails = wakeRestoreTries
@@ -402,8 +386,7 @@ func TestAWakeWhoseColdBootFailsStaysHibernated(t *testing.T) {
 func TestAWakeWhoseRestoredVMCannotBeStoppedDoesNotColdBoot(t *testing.T) {
 	eng := newFakeEngine()
 	m := newTestManager(t, eng)
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
+	sb := hibernatedClaim(t, m, testKey)
 	eng.probeFails, eng.stopErr = wakeRestoreTries, errors.New("stop failed")
 
 	if _, _, _, err := m.WakeAgentSocket(t.Context(), sb.ID, Cred{Token: sb.Token}); err == nil {
@@ -424,8 +407,7 @@ func TestAFailedColdBootWakeLeavesALaterExitBilled(t *testing.T) {
 	eng := newFakeEngine()
 	m := newTestManager(t, eng)
 	editView(m, func(v *configView) { v.vmmRestart = types.VMMRestartNone })
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
+	sb := hibernatedClaim(t, m, testKey)
 	eng.probeFails = wakeRestoreTries + 1
 	if _, _, _, err := m.WakeAgentSocket(t.Context(), sb.ID, Cred{Token: sb.Token}); err == nil {
 		t.Fatal("wake reported success after the cold boot failed")
@@ -445,8 +427,7 @@ func TestAFailedColdBootWakeLeavesALaterExitBilled(t *testing.T) {
 func TestAReleaseDuringAColdBootWakeProbeEndsTheBilling(t *testing.T) {
 	eng := newFakeEngine()
 	m := newTestManager(t, eng)
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
+	sb := hibernatedClaim(t, m, testKey)
 	stall := make(chan struct{})
 	eng.mu.Lock()
 	eng.probeFails = wakeRestoreTries + 1
@@ -458,9 +439,7 @@ func TestAReleaseDuringAColdBootWakeProbeEndsTheBilling(t *testing.T) {
 		woke <- err
 	}()
 	waitFor(t, func() bool { return usageEventsOf(t, m, sb.ID) == "claim,hibernate,vmm_restart" })
-	if err := m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-		t.Fatalf("release: %v", err)
-	}
+	mustRelease(t, m, sb)
 	close(stall)
 	if err := <-woke; err == nil {
 		t.Fatal("wake reported success for a released claim")
@@ -547,9 +526,7 @@ func TestResolvePendingSnapReleaseRaceDropsOrphan(t *testing.T) {
 		if eng.snapListCalls() <= callsBefore {
 			t.Fatal("the settle never re-read the snapshot list")
 		}
-		if err := m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-			t.Fatalf("release: %v", err)
-		}
+		mustRelease(t, m, sb)
 		close(eng.snapListStall)
 		waitFor(t, func() bool { return eng.snapRemoved(realSnap) })
 		if _, _, _, err := m.WakeAgentSocket(t.Context(), sb.ID, Cred{Token: sb.Token}); !errors.Is(err, ErrUnknownSandbox) {
@@ -566,9 +543,7 @@ func TestResolveAdoptBillsWhenPersistFails(t *testing.T) {
 		leaveDanglingIntent(t, m, eng, sb)
 
 		breakStore(t, m)
-		eng.mu.Lock()
-		eng.snapListErr = nil
-		eng.mu.Unlock()
+		eng.edit(func() { eng.snapListErr = nil })
 		time.Sleep(2 * captureResumeRetry)
 		synctest.Wait()
 		if n := m.Counters().Hibernates; n != 1 {
@@ -588,8 +563,7 @@ func TestResolveAdoptBillsWhenPersistFails(t *testing.T) {
 func TestFlushClaimsClosesShutdownWindow(t *testing.T) {
 	eng := newFakeEngine()
 	m := newTestManager(t, eng)
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
+	sb := hibernatedClaim(t, m, testKey)
 	breakStore(t, m)
 
 	if _, _, _, err := m.WakeAgentSocket(t.Context(), sb.ID, Cred{Token: sb.Token}); err == nil {
@@ -659,8 +633,7 @@ func TestWakeDropsSnapshotOffReturnPath(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		eng := newFakeEngine()
 		m := newTestManager(t, eng)
-		sb := mustClaim(t, m, testKey)
-		hibernateClaim(t, m, sb)
+		sb := hibernatedClaim(t, m, testKey)
 		eng.snapRemoveStall = make(chan struct{})
 
 		sock, _, _, err := m.WakeAgentSocket(t.Context(), sb.ID, Cred{Token: sb.Token})
@@ -681,12 +654,9 @@ func TestWakeDropsSnapshotOffReturnPath(t *testing.T) {
 func TestReleaseHibernatedDropsSnapshot(t *testing.T) {
 	eng := newFakeEngine()
 	m := newTestManager(t, eng)
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
+	sb := hibernatedClaim(t, m, testKey)
 
-	if err := m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-		t.Fatalf("Release: %v", err)
-	}
+	mustRelease(t, m, sb)
 	if !slices.Contains(eng.removes, sb.VMName) {
 		t.Errorf("removes=%v, want %s", eng.removes, sb.VMName)
 	}
@@ -698,14 +668,11 @@ func TestReleaseHibernatedDropsSnapshot(t *testing.T) {
 func TestReleaseDuringAnExportDropsTheSnapshotOnceTheExportEnds(t *testing.T) {
 	eng := newFakeEngine()
 	m := newTestManager(t, eng)
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
+	sb := hibernatedClaim(t, m, testKey)
 	snap := eng.hibernates[0]
 
 	sb.Transition.Lock()
-	if err := m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-		t.Fatalf("Release: %v", err)
-	}
+	mustRelease(t, m, sb)
 	if eng.snapRemoved(snap) {
 		t.Fatal("the snapshot was dropped while an export still held it")
 	}
@@ -720,13 +687,10 @@ func TestReleaseMidHibernateDropsOrphanSnapshot(t *testing.T) {
 		m := newTestManager(t, eng)
 		sb := mustClaim(t, m, testKey)
 
-		hibErr := make(chan error, 1)
-		go func() { hibErr <- m.Hibernate(t.Context(), sb.ID, Cred{Token: sb.Token}) }()
+		hibErr := goErr(func() error { return m.Hibernate(t.Context(), sb.ID, Cred{Token: sb.Token}) })
 		waitFor(t, func() bool { return eng.hibernateCount() == 1 })
 
-		if err := m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-			t.Fatalf("Release: %v", err)
-		}
+		mustRelease(t, m, sb)
 		close(eng.hibernateStall)
 		if err := <-hibErr; !errors.Is(err, ErrUnknownSandbox) {
 			t.Fatalf("Hibernate: %v, want ErrUnknownSandbox", err)
@@ -745,15 +709,10 @@ func TestReconcileAdoptsJournaledIntent(t *testing.T) {
 	eng.vms["sbx-lagged-1"] = "/vsock/lagged"
 	eng.stopped["sbx-lagged-1"] = true
 	eng.snapshots = append(eng.snapshots, hibernatePrefix+"lagged-1-abc123")
-	dataDir := t.TempDir()
-	claims := map[string]*types.Sandbox{
-		"sb_lag": {
-			ID: "sb_lag", VMName: "sbx-lagged-1", Key: testKey, Token: "tok",
-			VsockSocket: "/vsock/lagged", PendingSnap: hibernatePrefix + "lagged-1-abc123",
-		},
-	}
-	seedClaims(t, dataDir, claims)
-	m := newTestManagerAt(t, eng, dataDir)
+	m := seededManager(t, eng, &types.Sandbox{
+		ID: "sb_lag", VMName: "sbx-lagged-1", Key: testKey, Token: "tok",
+		VsockSocket: "/vsock/lagged", PendingSnap: hibernatePrefix + "lagged-1-abc123",
+	})
 
 	if err := m.Reconcile(t.Context()); err != nil {
 		t.Fatalf("Reconcile: %v", err)
@@ -775,12 +734,7 @@ func TestReconcileIgnoresStaleOrphanSnapshot(t *testing.T) {
 		eng.vms["sbx-orphan-1"] = "/vsock/orphan"
 		eng.stopped["sbx-orphan-1"] = true
 		eng.snapshots = append(eng.snapshots, hibernatePrefix+"orphan-1-old111")
-		dataDir := t.TempDir()
-		claims := map[string]*types.Sandbox{
-			"sb_orp": {ID: "sb_orp", VMName: "sbx-orphan-1", Key: testKey, Token: "tok", VsockSocket: "/vsock/orphan"},
-		}
-		seedClaims(t, dataDir, claims)
-		m := newTestManagerAt(t, eng, dataDir)
+		m := seededManager(t, eng, &types.Sandbox{ID: "sb_orp", VMName: "sbx-orphan-1", Key: testKey, Token: "tok", VsockSocket: "/vsock/orphan"})
 
 		if err := m.Reconcile(t.Context()); err != nil {
 			t.Fatalf("Reconcile: %v", err)
@@ -796,15 +750,10 @@ func TestReconcileKeepsIntentWithoutImageAsRunning(t *testing.T) {
 	eng := newFakeEngine()
 	eng.vms["sbx-noimg-1"] = "/vsock/noimg"
 	eng.stopped["sbx-noimg-1"] = true
-	dataDir := t.TempDir()
-	claims := map[string]*types.Sandbox{
-		"sb_no": {
-			ID: "sb_no", VMName: "sbx-noimg-1", Key: testKey, Token: "tok",
-			VsockSocket: "/vsock/noimg", PendingSnap: hibernatePrefix + "noimg-1-abc123",
-		},
-	}
-	seedClaims(t, dataDir, claims)
-	m := newTestManagerAt(t, eng, dataDir)
+	m := seededManager(t, eng, &types.Sandbox{
+		ID: "sb_no", VMName: "sbx-noimg-1", Key: testKey, Token: "tok",
+		VsockSocket: "/vsock/noimg", PendingSnap: hibernatePrefix + "noimg-1-abc123",
+	})
 
 	if err := m.Reconcile(t.Context()); err != nil {
 		t.Fatalf("Reconcile: %v", err)
@@ -824,15 +773,10 @@ func TestReconcileAdoptsHibernated(t *testing.T) {
 	eng := newFakeEngine()
 	eng.vms["sbx-hibernated-1"] = "/vsock/hib"
 	eng.stopped["sbx-hibernated-1"] = true
-	dataDir := t.TempDir()
-	claims := map[string]*types.Sandbox{
-		"sb_hib": {
-			ID: "sb_hib", VMName: "sbx-hibernated-1", Key: testKey, Token: "tok",
-			HibernateSnap: hibernatePrefix + "hibernated-1",
-		},
-	}
-	seedClaims(t, dataDir, claims)
-	m := newTestManagerAt(t, eng, dataDir, config.PoolSpec{PoolKey: testKey, Warm: 1})
+	m := seededManager(t, eng, &types.Sandbox{
+		ID: "sb_hib", VMName: "sbx-hibernated-1", Key: testKey, Token: "tok",
+		HibernateSnap: hibernatePrefix + "hibernated-1",
+	}, config.PoolSpec{PoolKey: testKey, Warm: 1})
 
 	if err := m.Reconcile(t.Context()); err != nil {
 		t.Fatalf("Reconcile: %v", err)

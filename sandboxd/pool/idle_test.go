@@ -55,10 +55,7 @@ func TestIdleHibernateDefaultAppliesOnlyToUnpooledKeys(t *testing.T) {
 		}
 
 		unpooled := tplKey("tpl:v1")
-		sb2, err := m.ClaimProvision(t.Context(), unpooled, ClaimOptions{TTL: time.Hour})
-		if err != nil {
-			t.Fatalf("provision: %v", err)
-		}
+		sb2 := mustProvision(t, m, unpooled, ClaimOptions{TTL: time.Hour})
 		backdate(m, sb2, time.Hour)
 		sweepIdle(t, m)
 		if hibernated(m) != 1 {
@@ -147,9 +144,7 @@ func TestEgressRequestInFlightBlocksIdleSweep(t *testing.T) {
 	withOutbound(t, m, func(o *outbound.Options) { o.Dial = (&net.Dialer{}).DialContext })
 	sb := outboundtest.VsockSandbox(t, "sb_inflight", testKey)
 	sb.VMName = "sbx-inflight-1"
-	m.mu.Lock()
-	m.addClaimLocked(sb)
-	m.mu.Unlock()
+	addClaim(m, sb)
 	if armErr := m.out.ArmProxy(t.Context(), sb); armErr != nil {
 		t.Fatalf("arm proxy: %v", armErr)
 	}

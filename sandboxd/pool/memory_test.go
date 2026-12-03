@@ -190,12 +190,10 @@ func TestMemorySignalsParseTheHostProc(t *testing.T) {
 }
 
 func TestAnArchivedWakeOnASqueezedOwnerMovesToAPeerWithRoom(t *testing.T) {
-	c := newFailoverCluster(t)
-	a := c.node(t, "a", t.TempDir(), keepAnHour)
+	c, a := newFailoverNode(t)
 	b := c.node(t, "b", t.TempDir(), keepAnHour)
 	free := c.node(t, "c", t.TempDir(), keepAnHour)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	sb := archivedClaim(t, a, testKey)
 	a.pressure.memoryLow.Store(true)
 	b.pressure.memoryLow.Store(true)
 	if err := wakeClaim(t, a, sb); !errors.Is(err, ErrUnknownSandbox) {
@@ -216,8 +214,7 @@ func TestAnArchivedWakeOnASqueezedOwnerMovesToAPeerWithRoom(t *testing.T) {
 }
 
 func TestAnArchivedWakeNoPeerAdoptsRunsOnTheSqueezedOwner(t *testing.T) {
-	c := newFailoverCluster(t)
-	a, b := c.pair(t)
+	_, a, b := newFailoverPair(t)
 	sb, second := mustClaim(t, a, testKey), mustClaim(t, a, testKey)
 	mustArchive(t, a, sb)
 	mustArchive(t, a, second)
@@ -239,10 +236,8 @@ func TestAnArchivedWakeNoPeerAdoptsRunsOnTheSqueezedOwner(t *testing.T) {
 }
 
 func TestAFallbackWakeCountsOnlyOnceItWakes(t *testing.T) {
-	c := newFailoverCluster(t)
-	a, b := c.pair(t)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	_, a, b := newFailoverPair(t)
+	sb := archivedClaim(t, a, testKey)
 	a.pressure.memoryLow.Store(true)
 	b.pressure.memoryLow.Store(true)
 	failing := &failingFetchStore{Store: a.ckpts}
@@ -264,10 +259,8 @@ func TestAFallbackWakeCountsOnlyOnceItWakes(t *testing.T) {
 }
 
 func TestASqueezedNodeAdoptsForRecoveryButNotForAWake(t *testing.T) {
-	c := newFailoverCluster(t)
-	a, b := c.pair(t)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	c, a, b := newFailoverPair(t)
+	sb := archivedClaim(t, a, testKey)
 	c.expire("a")
 	a.Drain(t.Context())
 	b.pressure.memoryLow.Store(true)
@@ -278,10 +271,8 @@ func TestASqueezedNodeAdoptsForRecoveryButNotForAWake(t *testing.T) {
 }
 
 func TestASqueezedNodeStillWakesWhatCannotMove(t *testing.T) {
-	c := newFailoverCluster(t)
-	a := c.node(t, "a", t.TempDir(), keepAnHour)
-	slept := mustClaim(t, a, testKey)
-	hibernateClaim(t, a, slept)
+	_, a := newFailoverNode(t)
+	slept := hibernatedClaim(t, a, testKey)
 	a.pressure.memoryLow.Store(true)
 	if err := wakeClaim(t, a, slept); err != nil {
 		t.Errorf("wake of a hibernated claim on a squeezed node: %v, want it admitted since its snapshot is local", err)
@@ -290,8 +281,7 @@ func TestASqueezedNodeStillWakesWhatCannotMove(t *testing.T) {
 	local := newFailoverCluster(t)
 	local.noArchives = true
 	n := local.node(t, "n", t.TempDir(), keepAnHour)
-	archived := mustClaim(t, n, testKey)
-	mustArchive(t, n, archived)
+	archived := archivedClaim(t, n, testKey)
 	n.pressure.memoryLow.Store(true)
 	if err := wakeClaim(t, n, archived); err != nil {
 		t.Errorf("archived wake on a squeezed node without failover: %v, want it admitted since no peer can adopt", err)

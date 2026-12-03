@@ -70,8 +70,7 @@ func TestRefillOnceHonorsTheBackoff(t *testing.T) {
 		eng := newFakeEngine()
 
 		eng.cloneErr = errors.New("clone: guest kernel panicked before vsock came up")
-		m := newTestManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 50})
-		m.pools[testKey].goldenDir = "/goldens/x"
+		m := newGoldenManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 50})
 		m.pools[testKey].goldenRetiredAt = time.Now()
 
 		backedOff := false
@@ -124,9 +123,7 @@ func TestAGoldenThatCannotBeClonedIsRebuiltOnce(t *testing.T) {
 			m.refillOnce(t.Context())
 			return eng.coldCount() == 1
 		})
-		eng.mu.Lock()
-		eng.cloneErr = nil
-		eng.mu.Unlock()
+		eng.edit(func() { eng.cloneErr = nil })
 		waitFor(t, func() bool { return refilledTo(t, m, testKey, 2) })
 
 		if n := eng.coldCount(); n != 1 {
@@ -303,9 +300,7 @@ func TestClaimClonesThatFailRetireTheGoldenOfAPoolWithNoRefill(t *testing.T) {
 			t.Error("retirement did not kick refill, so the rebuild waits for the next tick")
 		}
 
-		eng.mu.Lock()
-		eng.cloneErr = nil
-		eng.mu.Unlock()
+		eng.edit(func() { eng.cloneErr = nil })
 		clones := eng.cloneCount()
 		if _, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{}); err != nil {
 			t.Fatalf("claim while no golden exists: %v", err)
@@ -385,9 +380,7 @@ func TestAClaimCloneSuccessResetsTheStreak(t *testing.T) {
 	m, p, g := adoptedGoldenNoWarm(t, newFakeEngine())
 	setCloneFails(m, p, refillFailStreak-2)
 
-	if _, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{}); err != nil {
-		t.Fatalf("claim: %v", err)
-	}
+	mustProvision(t, m, testKey, ClaimOptions{})
 	if fails := cloneFailsOf(m, p); fails != 0 || goldenOf(m, p) != g {
 		t.Errorf("clone fails %d golden %q, want the streak reset and %q kept", fails, goldenOf(m, p), g)
 	}

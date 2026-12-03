@@ -16,13 +16,8 @@ func TestCaptureTrimRunsBeforeTheSnapOnlyForItsPool(t *testing.T) {
 	m := newTestManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 1, CaptureTrim: true}, config.PoolSpec{PoolKey: other, Warm: 1})
 
 	trimmed := mustClaim(t, m, testKey)
-	key, _, err := m.Promote(t.Context(), trimmed.ID, Cred{Token: trimmed.Token}, "tpl:trim", "")
-	if err != nil {
-		t.Fatalf("promote: %v", err)
-	}
-	if _, err = m.Checkpoint(t.Context(), trimmed.ID, Cred{Token: trimmed.Token}, "c1", ""); err != nil {
-		t.Fatalf("checkpoint: %v", err)
-	}
+	key, _ := mustPromote(t, m, trimmed, "tpl:trim", "")
+	mustCheckpoint(t, m, trimmed, "c1", "")
 	clone, err := m.ClaimProvision(t.Context(), key, ClaimOptions{RequirePromoted: true})
 	if err != nil {
 		t.Fatalf("claim the template: %v", err)

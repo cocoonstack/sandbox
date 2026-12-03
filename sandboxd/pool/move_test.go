@@ -84,9 +84,7 @@ func TestAMovedClaimWithNoImageTakesTheTargetVMsImage(t *testing.T) {
 	mc.s.mu.Unlock()
 	fakeOf(mc.t).receiveDigest = "sha256:moved"
 
-	if _, err := mc.s.Move(t.Context(), sb.ID, "b", time.Minute); err != nil {
-		t.Fatalf("move: %v", err)
-	}
+	mustMove(t, mc, sb.ID)
 	if moved, ok := mc.t.byID(sb.ID); !ok || moved.ImageID != "sha256:moved" {
 		t.Errorf("target claim image %q, want the received VM's", moved.ImageID)
 	}
@@ -107,9 +105,7 @@ func TestMoveDisarmsTheSourceDoorsAndArmsTheTarget(t *testing.T) {
 	mc := newMoveCluster(t)
 	sb := mustClaim(t, mc.s, testKey)
 	dialEgress(t, sb.VsockSocket)
-	if _, err := mc.s.Move(t.Context(), sb.ID, "b", time.Minute); err != nil {
-		t.Fatalf("move: %v", err)
-	}
+	mustMove(t, mc, sb.ID)
 	if _, err := net.Dial("unix", engine.DoorPath(sb.VsockSocket, engine.EgressPort)); err == nil {
 		t.Error("the source still serves the moved claim's egress door")
 	}
@@ -269,9 +265,7 @@ func TestMoveWhoseAbortFailsBlamesTheAbortNotTheRegistry(t *testing.T) {
 	if !errors.Is(err, ErrMoveTarget) || errors.Is(err, ErrMoveStoreDown) {
 		t.Fatalf("move whose abort failed: %v, want ErrMoveTarget and not ErrMoveStoreDown", err)
 	}
-	eng.mu.Lock()
-	eng.abortErr = nil
-	eng.mu.Unlock()
+	eng.edit(func() { eng.abortErr = nil })
 	waitFor(t, func() bool { return !pausedOn(mc.s, sb.VMName) && !movingOn(mc.s, sb) })
 	assertStillOnSource(t, mc, sb)
 }
@@ -344,8 +338,7 @@ func TestMoveTargetKeepsTheReservationOfARoundStillArriving(t *testing.T) {
 	mc := newMoveCluster(t)
 	reserveMove(t, mc.t, "sb_r", "acme")
 	body, stream := io.Pipe()
-	done := make(chan error, 1)
-	go func() { done <- mc.t.ReceiveMoveRound("sb_r", body) }()
+	done := goErr(func() error { return mc.t.ReceiveMoveRound("sb_r", body) })
 	waitFor(t, func() bool {
 		mc.t.mu.Lock()
 		defer mc.t.mu.Unlock()
@@ -385,8 +378,7 @@ func TestMoveTargetRefusesARoundThatOutlivedItsReservation(t *testing.T) {
 		t.Fatalf("capture a round: %v", err)
 	}
 	body, stream := io.Pipe()
-	done := make(chan error, 1)
-	go func() { done <- mc.t.ReceiveMoveRound("sb_r", body) }()
+	done := goErr(func() error { return mc.t.ReceiveMoveRound("sb_r", body) })
 	waitFor(t, func() bool {
 		mc.t.mu.Lock()
 		defer mc.t.mu.Unlock()
@@ -434,8 +426,7 @@ func TestMoveTargetKeepsARetrysStagingDirWhenTheCrashedSourcesRoundEnds(t *testi
 	mc := newMoveCluster(t)
 	reserveMove(t, mc.t, "sb_r", "acme")
 	body, stream := io.Pipe()
-	done := make(chan error, 1)
-	go func() { done <- mc.t.ReceiveMoveRound("sb_r", body) }()
+	done := goErr(func() error { return mc.t.ReceiveMoveRound("sb_r", body) })
 	waitFor(t, func() bool {
 		in, _ := reservationOf(mc.t, "sb_r")
 		mc.t.mu.Lock()
@@ -462,10 +453,9 @@ func TestMoveCommitOfACrashedSourceDoesNotTakeTheRetrysReservation(t *testing.T)
 	eng := fakeOf(mc.t)
 	eng.receiveEntered, eng.receiveStall = make(chan struct{}), make(chan struct{})
 	reserveMove(t, mc.t, sb.ID, "")
-	done := make(chan error, 1)
-	go func() {
-		done <- mc.t.CommitMove(context.WithoutCancel(t.Context()), sb.ID, []byte(`{"id":"`+sb.ID+`","key":{"template":"rt:24.04","net":"none","size":"small"}}`), 1)
-	}()
+	done := goErr(func() error {
+		return mc.t.CommitMove(context.WithoutCancel(t.Context()), sb.ID, []byte(`{"id":"`+sb.ID+`","key":{"template":"rt:24.04","net":"none","size":"small"}}`), 1)
+	})
 	<-eng.receiveEntered
 	reserveMove(t, mc.t, sb.ID, "")
 	retry, _ := reservationOf(mc.t, sb.ID)
@@ -501,10 +491,9 @@ func TestMoveTargetDroppingALostCommitKeepsTheRetrysStagingDir(t *testing.T) {
 	eng := fakeOf(mc.t)
 	stall := make(chan struct{})
 	eng.removeStall = stall
-	done := make(chan error, 1)
-	go func() {
-		done <- mc.t.CommitMove(context.WithoutCancel(t.Context()), sb.ID, []byte(`{"id":"`+sb.ID+`","key":{"template":"rt:24.04","net":"none","size":"small"}}`), 1)
-	}()
+	done := goErr(func() error {
+		return mc.t.CommitMove(context.WithoutCancel(t.Context()), sb.ID, []byte(`{"id":"`+sb.ID+`","key":{"template":"rt:24.04","net":"none","size":"small"}}`), 1)
+	})
 	waitFor(t, func() bool {
 		eng.mu.Lock()
 		received := len(eng.receives) == 1
@@ -549,9 +538,7 @@ func TestMoveOfAReplicatedClaimDropsItsRowBeforeTheFinalRound(t *testing.T) {
 		_ = mc.reg.Renew(t.Context(), "a", time.Hour)
 		return nil
 	}
-	if _, err := mc.s.Move(t.Context(), sb.ID, "b", time.Minute); err != nil {
-		t.Fatalf("move: %v", err)
-	}
+	mustMove(t, mc, sb.ID)
 	if ckExists(t, mc.s, replica) {
 		t.Error("the stale replica outlived the move")
 	}
@@ -783,9 +770,7 @@ func TestMoveOfAClaimWhoseWakeLeftATombstoneKeepsTheGuestOnTheTarget(t *testing.
 			if rec, ok, _ := mc.reg.Get(t.Context(), sb.ID); !ok || !rec.Consumed || rec.Owner != "a" {
 				t.Fatalf("setup: row %+v %v, want the tombstone the wake left", rec, ok)
 			}
-			if _, err := mc.s.Move(t.Context(), sb.ID, "b", time.Minute); err != nil {
-				t.Fatalf("move: %v", err)
-			}
+			mustMove(t, mc, sb.ID)
 			if rec, ok, _ := mc.reg.Get(t.Context(), sb.ID); ok {
 				t.Errorf("a row of %s (consumed %v) outlived the move", rec.Owner, rec.Consumed)
 			}
@@ -812,10 +797,7 @@ func TestRestartSweepsTheStagingOfAMovedInClaimItDrops(t *testing.T) {
 	if err := os.MkdirAll(staging, 0o750); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
-	m := newTestManagerAt(t, newFakeEngine(), dataDir)
-	if err := m.Reconcile(t.Context()); err != nil {
-		t.Fatalf("reconcile: %v", err)
-	}
+	restartedAt(t, newFakeEngine(), dataDir)
 	if _, err := os.Stat(staging); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("staging of a dropped moved-in claim: %v, want it removed", err)
 	}
@@ -918,9 +900,7 @@ func TestMoveRefusesWritesThatWouldMissTheRecordTheTargetReceives(t *testing.T) 
 		}
 		return nil
 	}
-	if _, err := mc.s.Move(t.Context(), sb.ID, "b", time.Minute); err != nil {
-		t.Fatalf("move: %v", err)
-	}
+	mustMove(t, mc, sb.ID)
 	moved, ok := mc.t.byID(sb.ID)
 	if !ok || !moved.Deadline.Equal(deadline) || moved.Env["GH_TOKEN"].Value != "rounds" {
 		t.Errorf("target claim deadline %v env %v, want the deadline %v and the env of the rounds", moved.Deadline, moved.Env, deadline)
@@ -940,9 +920,7 @@ func TestMoveHoldsOffVolumeChanges(t *testing.T) {
 			}
 			return nil
 		}
-		if _, err := mc.s.Move(t.Context(), sb.ID, "b", time.Minute); err != nil {
-			t.Fatalf("move: %v", err)
-		}
+		mustMove(t, mc, sb.ID)
 		if ops := fakeOf(mc.s).volumeOpsLog(); slices.ContainsFunc(ops, func(op string) bool { return strings.HasPrefix(op, "attach") }) {
 			t.Errorf("volume ops %v during a move", ops)
 		}
@@ -952,9 +930,7 @@ func TestMoveHoldsOffVolumeChanges(t *testing.T) {
 		sb := mustClaim(t, mc.s, testKey)
 		lossy := &lossyMoves{Registry: mc.moveReg, downAfterCommit: true}
 		mc.t.moves = lossy
-		if _, err := mc.s.Move(t.Context(), sb.ID, "b", time.Minute); err != nil {
-			t.Fatalf("move: %v", err)
-		}
+		mustMove(t, mc, sb.ID)
 		if _, err := mc.t.PatchVolumes(t.Context(), sb.ID, "", addData); !errors.Is(err, ErrEvacuating) {
 			t.Errorf("volume change on a received claim: %v, want ErrEvacuating", err)
 		}
@@ -1419,9 +1395,7 @@ func TestMoveFromTheHolderOfACommittedRecordMarksItStartedAndProceeds(t *testing
 		third := mc.moveNode(t, "c")
 		mc.t.moves = &lossyMoves{Registry: mc.moveReg, loseStarted: true}
 		sb := mustClaim(t, mc.s, testKey)
-		if _, err := mc.s.Move(t.Context(), sb.ID, "b", time.Minute); err != nil {
-			t.Fatalf("move: %v", err)
-		}
+		mustMove(t, mc, sb.ID)
 		if rec, _, _ := mc.moveReg.Get(t.Context(), sb.ID); rec.State != moves.Committed {
 			t.Fatalf("record %+v, want it committed since the started write was lost", rec)
 		}
@@ -1555,9 +1529,7 @@ func TestMoveTargetStoppingBeforeItsStartKeepsTheGuestForItsRestart(t *testing.T
 	sb := mustClaim(t, mc.s, testKey)
 	ctx := t.Context()
 	eng := fakeOf(mc.t)
-	eng.mu.Lock()
-	eng.startErr = engine.ErrStopping
-	eng.mu.Unlock()
+	eng.edit(func() { eng.startErr = engine.ErrStopping })
 
 	if _, err := mc.s.Move(ctx, sb.ID, "b", time.Minute); err != nil {
 		t.Fatalf("move whose target began to stop: %v, want the committed move", err)
@@ -1567,9 +1539,7 @@ func TestMoveTargetStoppingBeforeItsStartKeepsTheGuestForItsRestart(t *testing.T
 		t.Fatalf("target claim %+v %v, want it journaled and not failed", held, ok)
 	}
 
-	eng.mu.Lock()
-	eng.startErr = nil
-	eng.mu.Unlock()
+	eng.edit(func() { eng.startErr = nil })
 	restarted := mc.restart(t, mc.t)
 	restarted.liftFence()
 	if err := restarted.Reconcile(ctx); err != nil {
@@ -1702,8 +1672,7 @@ func TestADataPlaneCallQueuedBehindAMoveAnswersByTheMovesOutcome(t *testing.T) {
 					return conn, nil
 				}
 				sb.Transition.Lock()
-				done := make(chan error, 1)
-				go func() { done <- c.call(t.Context(), m, sb) }()
+				done := goErr(func() error { return c.call(t.Context(), m, sb) })
 				waitLockWaiter(t, c.frame)
 				m.mu.Lock()
 				m.moving[sb.ID] = &outMove{final: true}

@@ -18,8 +18,7 @@ func TestStaleClaimOperationsPreserveTheCurrentClaim(t *testing.T) {
 			m.store.writeMu.Lock()
 			unlock := sync.OnceFunc(m.store.writeMu.Unlock)
 			t.Cleanup(unlock)
-			done := make(chan error, 1)
-			go func() { done <- op(t, m, sb) }()
+			done := goErr(func() error { return op(t, m, sb) })
 			waitFor(t, func() bool {
 				m.mu.Lock()
 				defer m.mu.Unlock()
@@ -76,10 +75,7 @@ func TestStaleClaimOperationsPreserveTheCurrentClaim(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/replace=%t", tt.name, replace), func(t *testing.T) {
 				m := tt.newManager(t)
 				sb := mustClaim(t, m, testKey)
-				ck, err := m.Checkpoint(t.Context(), sb.ID, Cred{Token: sb.Token}, "", "")
-				if err != nil {
-					t.Fatalf("checkpoint: %v", err)
-				}
+				ck := mustCheckpoint(t, m, sb, "", "")
 				if tt.prepare != nil {
 					tt.prepare(t, m, sb)
 				}
@@ -94,7 +90,7 @@ func TestStaleClaimOperationsPreserveTheCurrentClaim(t *testing.T) {
 						m.store.set(replacement)
 					}
 				})
-				if err = m.store.commit(m.store.mark()); err != nil {
+				if err := m.store.commit(m.store.mark()); err != nil {
 					t.Fatalf("commit the journal: %v", err)
 				}
 				loaded, err := newClaimStore(m.dataDir, false).load()

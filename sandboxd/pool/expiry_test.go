@@ -15,10 +15,7 @@ import (
 func TestExpiryArchiveHibernatesAndArchivesARunningClaim(t *testing.T) {
 	eng := newFakeEngine()
 	m := newTestManager(t, eng)
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{TTL: time.Hour, OnExpire: types.ExpireArchive})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
+	sb := mustProvision(t, m, testKey, ClaimOptions{TTL: time.Hour, OnExpire: types.ExpireArchive})
 	for round := range 2 {
 		expire(m, sb)
 		m.reapOnce(t.Context())
@@ -44,10 +41,7 @@ func TestExpiryArchiveHibernatesAndArchivesARunningClaim(t *testing.T) {
 
 func TestExpiryArchiveArchivesAHibernatedClaimWithoutPoolArchiving(t *testing.T) {
 	m := newTestManager(t, newFakeEngine())
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{TTL: time.Hour, OnExpire: types.ExpireArchive})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
+	sb := mustProvision(t, m, testKey, ClaimOptions{TTL: time.Hour, OnExpire: types.ExpireArchive})
 	hibernateClaim(t, m, sb)
 	expire(m, sb)
 	m.reapOnce(t.Context())
@@ -78,14 +72,9 @@ func TestExpiryArchiveRetriesOnlyTheExportAfterItFails(t *testing.T) {
 	failing := &failingPublishStore{Store: m.ckpts}
 	failing.fail.Store(true)
 	m.ckpts = failing
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{TTL: time.Hour, OnExpire: types.ExpireArchive})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
+	sb := mustProvision(t, m, testKey, ClaimOptions{TTL: time.Hour, OnExpire: types.ExpireArchive})
 	expire(m, sb)
-	m.mu.Lock()
-	deadline := sb.Deadline
-	m.mu.Unlock()
+	deadline := m.deadlineOf(sb)
 	m.reapOnce(t.Context())
 	waitFor(t, func() bool {
 		m.mu.Lock()
@@ -118,13 +107,8 @@ func TestExpiryArchiveRetriesOnlyTheExportAfterItFails(t *testing.T) {
 func TestExpiryArchiveRetriesTheHibernateAfterItFails(t *testing.T) {
 	eng := newFakeEngine()
 	m := newTestManager(t, eng)
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{TTL: time.Hour, OnExpire: types.ExpireArchive})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
-	eng.mu.Lock()
-	eng.hibernateErr = errors.New("snapshot failed")
-	eng.mu.Unlock()
+	sb := mustProvision(t, m, testKey, ClaimOptions{TTL: time.Hour, OnExpire: types.ExpireArchive})
+	eng.edit(func() { eng.hibernateErr = errors.New("snapshot failed") })
 	expire(m, sb)
 	m.reapOnce(t.Context())
 	waitFor(t, func() bool {
@@ -139,9 +123,7 @@ func TestExpiryArchiveRetriesTheHibernateAfterItFails(t *testing.T) {
 	if !running || !live {
 		t.Fatalf("after a failed hibernate: running %t live %t, want the running claim kept", running, live)
 	}
-	eng.mu.Lock()
-	eng.hibernateErr = nil
-	eng.mu.Unlock()
+	eng.edit(func() { eng.hibernateErr = nil })
 	m.mu.Lock()
 	spaced := sb.ArchiveRetryAt.After(time.Now())
 	sb.ArchiveRetryAt = time.Time{}
@@ -156,10 +138,7 @@ func TestExpiryArchiveRetriesTheHibernateAfterItFails(t *testing.T) {
 func TestExpiryArchiveSurvivesAFailedReapPersist(t *testing.T) {
 	m := newTestManager(t, newFakeEngine())
 	setTenantCaps(t, m, map[string]int{"acme": 0})
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{TTL: time.Hour, OnExpire: types.ExpireArchive, Tenant: "acme"})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
+	sb := mustProvision(t, m, testKey, ClaimOptions{TTL: time.Hour, OnExpire: types.ExpireArchive, Tenant: "acme"})
 	expire(m, sb)
 	breakStore(t, m)
 	m.reapOnce(t.Context())
@@ -186,16 +165,11 @@ func TestExpiryArchiveWakeBeforeTheExportGrantsAFreshLease(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			eng := newFakeEngine()
 			m := newTestManager(t, eng)
-			sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{TTL: time.Hour, OnExpire: types.ExpireArchive})
-			if err != nil {
-				t.Fatalf("claim: %v", err)
-			}
+			sb := mustProvision(t, m, testKey, ClaimOptions{TTL: time.Hour, OnExpire: types.ExpireArchive})
 			expire(m, sb)
 			hibernateClaim(t, m, sb)
 			eng.probeFails = tt.probeFails
-			if _, _, _, err := m.WakeAgentSocket(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-				t.Fatalf("wake: %v", err)
-			}
+			wakeForTest(t, m, sb)
 			lease := time.Until(m.deadlineOf(sb))
 			if lease < 59*time.Minute {
 				t.Fatalf("lease after a wake from the expiry hibernate = %v, want the claim's hour again", lease)
@@ -216,15 +190,10 @@ func TestExpiryArchiveWakeBeforeTheExportGrantsAFreshLease(t *testing.T) {
 
 func TestATierClaimWokenPastItsLeaseBeforeTheExportGetsAFreshLease(t *testing.T) {
 	m := newTestManager(t, newFakeEngine(), config.PoolSpec{PoolKey: testKey, ArchiveAfterSeconds: 3600})
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{TTL: time.Hour})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
+	sb := mustProvision(t, m, testKey, ClaimOptions{TTL: time.Hour})
 	hibernateClaim(t, m, sb)
 	expire(m, sb)
-	if _, _, _, err := m.WakeAgentSocket(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-		t.Fatalf("wake: %v", err)
-	}
+	wakeForTest(t, m, sb)
 	lease := time.Until(m.deadlineOf(sb))
 	if lease < 59*time.Minute {
 		t.Fatalf("lease after a wake past the lease = %v, want the claim's hour again", lease)
@@ -258,10 +227,7 @@ func TestRenewSwitchesTheExpireAction(t *testing.T) {
 
 func TestForkChildrenInheritOrOverrideTheExpireAction(t *testing.T) {
 	m := newTestManager(t, newFakeEngine())
-	parent, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{OnExpire: types.ExpireArchive})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
+	parent := mustProvision(t, m, testKey, ClaimOptions{OnExpire: types.ExpireArchive})
 	for _, tt := range []struct {
 		requested, want types.ExpireAction
 	}{
@@ -280,14 +246,8 @@ func TestForkChildrenInheritOrOverrideTheExpireAction(t *testing.T) {
 
 func TestCheckpointBranchTakesItsOwnExpireAction(t *testing.T) {
 	m := newTestManager(t, newFakeEngine())
-	src, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{OnExpire: types.ExpireArchive})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
-	ckpt, err := m.Checkpoint(t.Context(), src.ID, Cred{Token: src.Token}, "", "")
-	if err != nil {
-		t.Fatalf("checkpoint: %v", err)
-	}
+	src := mustProvision(t, m, testKey, ClaimOptions{OnExpire: types.ExpireArchive})
+	ckpt := mustCheckpoint(t, m, src, "", "")
 	for _, action := range []types.ExpireAction{"", types.ExpireArchive} {
 		branch, err := m.ClaimCheckpoint(t.Context(), ckpt.ID, ClaimOptions{TTL: time.Hour, OnExpire: action})
 		if err != nil {

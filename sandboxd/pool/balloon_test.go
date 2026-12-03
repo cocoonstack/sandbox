@@ -72,9 +72,7 @@ func TestSetBalloonRefusesWhatItCannotReach(t *testing.T) {
 		{engine.ErrBalloonUnsupported, ErrNoBalloon},
 		{fmt.Errorf("%w: balloon size 4294967296 must be below guest memory 2147483648", engine.ErrBalloonTarget), ErrBalloonTarget},
 	} {
-		eng.mu.Lock()
-		eng.balloonErr = tt.cocoonErr
-		eng.mu.Unlock()
+		eng.edit(func() { eng.balloonErr = tt.cocoonErr })
 		if _, err := m.SetBalloon(t.Context(), asleep.ID, "4G"); !errors.Is(err, tt.want) {
 			t.Errorf("cocoon answering %v: %v, want %v", tt.cocoonErr, err, tt.want)
 		}
@@ -102,9 +100,7 @@ func TestSetBalloonChecksTheVerbAgainAfterAFailedCheck(t *testing.T) {
 	if _, err := m.SetBalloon(t.Context(), sb.ID, "50%"); !errors.Is(err, ErrBalloonOff) {
 		t.Fatalf("set balloon while the check fails: %v, want ErrBalloonOff", err)
 	}
-	eng.mu.Lock()
-	eng.balloonSupportErr = nil
-	eng.mu.Unlock()
+	eng.edit(func() { eng.balloonSupportErr = nil })
 	if _, err := m.SetBalloon(t.Context(), sb.ID, "50%"); err != nil {
 		t.Errorf("set balloon once the check passes: %v, want it set", err)
 	}

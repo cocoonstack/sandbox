@@ -36,10 +36,8 @@ func TestMain(m *testing.M) {
 }
 
 func TestFailoverArchiveWritesTheRow(t *testing.T) {
-	c := newFailoverCluster(t)
-	a := c.node(t, "a", t.TempDir(), keepAnHour)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	c, a := newFailoverNode(t)
+	sb := archivedClaim(t, a, testKey)
 
 	rec, ok, err := c.reg.Get(t.Context(), sb.ID)
 	if err != nil || !ok {
@@ -59,10 +57,8 @@ func TestFailoverArchiveWritesTheRow(t *testing.T) {
 }
 
 func TestFailoverRowWriteFailureKeepsTheClaimHibernated(t *testing.T) {
-	c := newFailoverCluster(t)
-	a := c.node(t, "a", t.TempDir(), keepAnHour)
-	sb := mustClaim(t, a, testKey)
-	hibernateClaim(t, a, sb)
+	c, a := newFailoverNode(t)
+	sb := hibernatedClaim(t, a, testKey)
 	c.reg.SetDown(true)
 	if err := a.archive(t.Context(), sb); !errors.Is(err, ErrArchiveStoreDown) {
 		t.Fatalf("archive with the registry down: %v, want ErrArchiveStoreDown", err)
@@ -83,8 +79,7 @@ func TestFailoverRowWriteFailureKeepsTheClaimHibernated(t *testing.T) {
 }
 
 func TestFailoverEnvRotationReachesTheAdopter(t *testing.T) {
-	c := newFailoverCluster(t)
-	a, b := c.pair(t)
+	c, a, b := newFailoverPair(t)
 	sb := archivedWithEnv(t, a)
 	if rowEnv(t, c, sb) != "old" {
 		t.Fatalf("archive row env %q, want old", rowEnv(t, c, sb))
@@ -114,8 +109,7 @@ func TestFailoverEnvRotationReachesTheAdopter(t *testing.T) {
 }
 
 func TestFailoverEnvRotationWithTheRegistryDownIsLoudAndARetryRepairs(t *testing.T) {
-	c := newFailoverCluster(t)
-	a := c.node(t, "a", t.TempDir(), keepAnHour)
+	c, a := newFailoverNode(t)
 	sb := archivedWithEnv(t, a)
 
 	reg := &hookRegistry{Registry: c.reg, failPut: true}
@@ -137,8 +131,7 @@ func TestFailoverEnvRotationWithTheRegistryDownIsLoudAndARetryRepairs(t *testing
 }
 
 func TestFailoverEnvRotationSurvivesALostReply(t *testing.T) {
-	c := newFailoverCluster(t)
-	a := c.node(t, "a", t.TempDir(), keepAnHour)
+	c, a := newFailoverNode(t)
 	sb := archivedWithEnv(t, a)
 
 	reg := &hookRegistry{Registry: c.reg, losePutReply: true}
@@ -161,8 +154,7 @@ func TestFailoverEnvRotationSurvivesALostReply(t *testing.T) {
 }
 
 func TestFailoverEnvRotationOfAClaimAdoptedElsewhereDropsIt(t *testing.T) {
-	c := newFailoverCluster(t)
-	a, b := c.pair(t)
+	c, a, b := newFailoverPair(t)
 	sb := archivedWithEnv(t, a)
 	c.expire("a")
 	mustAdopt(t, b, sb, "adopt")
@@ -180,15 +172,13 @@ func TestFailoverEnvRotationOfAClaimAdoptedElsewhereDropsIt(t *testing.T) {
 }
 
 func TestFailoverEnvRotationWaitsForATransitionInFlight(t *testing.T) {
-	c := newFailoverCluster(t)
-	a := c.node(t, "a", t.TempDir(), keepAnHour)
+	c, a := newFailoverNode(t)
 	sb := archivedWithEnv(t, a)
 
 	sb.Transition.Lock()
-	done := make(chan error, 1)
-	go func() {
-		done <- a.PatchEnv(t.Context(), sb.ID, types.EnvPatch{"GH_TOKEN": {Value: "new", Guest: hostOnly}}, "")
-	}()
+	done := goErr(func() error {
+		return a.PatchEnv(t.Context(), sb.ID, types.EnvPatch{"GH_TOKEN": {Value: "new", Guest: hostOnly}}, "")
+	})
 	waitFor(t, func() bool { got, _ := sb.HiddenEnv("GH_TOKEN"); return got == "new" })
 	if got := rowEnv(t, c, sb); got != "old" {
 		t.Errorf("row env %q while another transition holds the claim, want old", got)
@@ -203,8 +193,7 @@ func TestFailoverEnvRotationWaitsForATransitionInFlight(t *testing.T) {
 }
 
 func TestFailoverEnvWriteOfARunningClaimLeavesTheRegistryAlone(t *testing.T) {
-	c := newFailoverCluster(t)
-	a := c.node(t, "a", t.TempDir(), keepAnHour)
+	c, a := newFailoverNode(t)
 	sb := mustClaim(t, a, testKey)
 	reg := &hookRegistry{Registry: c.reg, failPut: true}
 	a.archives = reg
@@ -215,15 +204,11 @@ func TestFailoverEnvWriteOfARunningClaimLeavesTheRegistryAlone(t *testing.T) {
 }
 
 func TestFailoverOwnerWakeTakesThenDeletesTheRow(t *testing.T) {
-	c := newFailoverCluster(t)
-	a := c.node(t, "a", t.TempDir(), keepAnHour)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	c, a := newFailoverNode(t)
+	sb := archivedClaim(t, a, testKey)
 	ck := sb.ArchiveCk
 
-	if _, _, _, err := a.WakeAgentSocket(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-		t.Fatalf("wake: %v", err)
-	}
+	wakeForTest(t, a, sb)
 	if _, ok, _ := c.reg.Get(t.Context(), sb.ID); ok || c.reg.Deletes() != 1 {
 		t.Errorf("row present %v after %d deletes, want gone after one", ok, c.reg.Deletes())
 	}
@@ -237,10 +222,8 @@ func TestFailoverOwnerWakeTakesThenDeletesTheRow(t *testing.T) {
 }
 
 func TestFailoverOwnerWakeWithTheRegistryDownFailsClosed(t *testing.T) {
-	c := newFailoverCluster(t)
-	a := c.node(t, "a", t.TempDir(), keepAnHour)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	c, a := newFailoverNode(t)
+	sb := archivedClaim(t, a, testKey)
 	c.reg.SetDown(true)
 	if _, _, _, err := a.WakeAgentSocket(t.Context(), sb.ID, Cred{Token: sb.Token}); !errors.Is(err, ErrArchiveStoreDown) {
 		t.Fatalf("wake: %v, want ErrArchiveStoreDown", err)
@@ -254,10 +237,8 @@ func TestFailoverOwnerWakeWithTheRegistryDownFailsClosed(t *testing.T) {
 }
 
 func TestFailoverAdoptionMovesTheClaimAndTheOldOwnerLetsGo(t *testing.T) {
-	c := newFailoverCluster(t)
-	a, b := c.pair(t)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	c, a, b := newFailoverPair(t)
+	sb := archivedClaim(t, a, testKey)
 	ck := sb.ArchiveCk
 	c.expire("a")
 
@@ -284,11 +265,9 @@ func TestFailoverAdoptionMovesTheClaimAndTheOldOwnerLetsGo(t *testing.T) {
 }
 
 func TestFailoverAnAdoptionThatCannotPersistLeavesTheRowToAPeer(t *testing.T) {
-	c := newFailoverCluster(t)
-	a, b := c.pair(t)
+	c, a, b := newFailoverPair(t)
 	peer := c.node(t, "c", t.TempDir(), keepAnHour)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	sb := archivedClaim(t, a, testKey)
 	c.expire("a")
 	breakStore(t, b)
 	if adopted, err := b.Adopt(t.Context(), sb.ID, Cred{Token: sb.Token}, false); err == nil || adopted {
@@ -305,10 +284,8 @@ func TestFailoverAnAdoptionThatCannotPersistLeavesTheRowToAPeer(t *testing.T) {
 }
 
 func TestFailoverNoAdoptionWhileTheOwnerIsAlive(t *testing.T) {
-	c := newFailoverCluster(t)
-	a, b := c.pair(t)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	c, a, b := newFailoverPair(t)
+	sb := archivedClaim(t, a, testKey)
 
 	mustNotAdopt(t, b, sb, "adopt from a live owner")
 	if rec, _, _ := c.reg.Get(t.Context(), sb.ID); rec.Owner != "a" || rec.Epoch != 1 {
@@ -317,10 +294,8 @@ func TestFailoverNoAdoptionWhileTheOwnerIsAlive(t *testing.T) {
 }
 
 func TestFailoverADrainingNodeDoesNotAdopt(t *testing.T) {
-	c := newFailoverCluster(t)
-	a, b := c.pair(t)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	c, a, b := newFailoverPair(t)
+	sb := archivedClaim(t, a, testKey)
 	c.expire("a")
 	b.Drain(t.Context())
 
@@ -335,8 +310,7 @@ func TestFailoverADrainingNodeDoesNotAdopt(t *testing.T) {
 }
 
 func TestFailoverAdoptionIgnoresClaimCapsAndAWakeStillChecksMaxRunning(t *testing.T) {
-	c := newFailoverCluster(t)
-	a, b := c.pair(t)
+	c, a, b := newFailoverPair(t)
 	for _, m := range []*Manager{a, b} {
 		if err := m.PutTenant(t.Context(), tenants.TenantSpec{Name: "acme", Token: "tok-acme", MaxClaims: 1}); err != nil {
 			t.Fatalf("put tenant: %v", err)
@@ -371,10 +345,8 @@ func TestFailoverAdoptionIgnoresClaimCapsAndAWakeStillChecksMaxRunning(t *testin
 }
 
 func TestFailoverAdoptionNeedsTheToken(t *testing.T) {
-	c := newFailoverCluster(t)
-	a, b := c.pair(t)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	c, a, b := newFailoverPair(t)
+	sb := archivedClaim(t, a, testKey)
 	c.expire("a")
 
 	if adopted, err := b.Adopt(t.Context(), sb.ID, Cred{Token: "wrong"}, false); err != nil || adopted {
@@ -389,11 +361,9 @@ func TestFailoverAdoptionNeedsTheToken(t *testing.T) {
 }
 
 func TestFailoverConcurrentAdoptionsLeaveOneOwner(t *testing.T) {
-	c := newFailoverCluster(t)
-	a := c.node(t, "a", t.TempDir(), keepAnHour)
+	c, a := newFailoverNode(t)
 	b, d := c.node(t, "b", t.TempDir(), keepAnHour), c.node(t, "d", t.TempDir(), keepAnHour)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	sb := archivedClaim(t, a, testKey)
 	c.expire("a")
 
 	adopters := []*Manager{b, d}
@@ -428,8 +398,7 @@ func TestFailoverRestartDropsAClaimAdoptedElsewhere(t *testing.T) {
 	c := newFailoverCluster(t)
 	dirA := t.TempDir()
 	a, b := c.node(t, "a", dirA, keepAnHour), c.node(t, "b", t.TempDir(), keepAnHour)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	sb := archivedClaim(t, a, testKey)
 	c.expire("a")
 	mustAdopt(t, b, sb, "adopt")
 	if _, _, _, err := b.WakeAgentSocket(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
@@ -522,10 +491,8 @@ func TestFailoverRestartReclaimsOnlyTheCheckpointsItPublished(t *testing.T) {
 }
 
 func TestFailoverRestartDropsAClaimWhoseInterruptedArchiveWasAdopted(t *testing.T) {
-	c := newFailoverCluster(t)
-	a := c.node(t, "a", t.TempDir(), keepAnHour)
-	sb := mustClaim(t, a, testKey)
-	hibernateClaim(t, a, sb)
+	c, a := newFailoverNode(t)
+	sb := hibernatedClaim(t, a, testKey)
 	mustFlush(t, a)
 	a.mu.Lock()
 	vm, snap := sb.VMName, sb.HibernateSnap
@@ -556,8 +523,7 @@ func TestFailoverRestartWithTheRegistryDownKeepsEverything(t *testing.T) {
 	c := newFailoverCluster(t)
 	dirA := t.TempDir()
 	a := c.node(t, "a", dirA, keepAnHour)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	sb := archivedClaim(t, a, testKey)
 	mustFlush(t, a)
 
 	c.reg.SetDown(true)
@@ -571,10 +537,8 @@ func TestFailoverRestartWithTheRegistryDownKeepsEverything(t *testing.T) {
 }
 
 func TestFailoverReleaseDropsTheRowThenTheCheckpoint(t *testing.T) {
-	c := newFailoverCluster(t)
-	a := c.node(t, "a", t.TempDir(), keepAnHour)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	c, a := newFailoverNode(t)
+	sb := archivedClaim(t, a, testKey)
 	ck := sb.ArchiveCk
 
 	c.reg.SetDown(true)
@@ -585,19 +549,15 @@ func TestFailoverReleaseDropsTheRowThenTheCheckpoint(t *testing.T) {
 		t.Fatal("a failed release dropped the claim or its checkpoint")
 	}
 	c.reg.SetDown(false)
-	if err := a.Release(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-		t.Fatalf("release: %v", err)
-	}
+	mustRelease(t, a, sb)
 	if _, ok, _ := c.reg.Get(t.Context(), sb.ID); ok || ckExists(t, a, ck) {
 		t.Error("release left the row or the checkpoint")
 	}
 }
 
 func TestFailoverReleaseAfterAdoptionKeepsTheCheckpoint(t *testing.T) {
-	c := newFailoverCluster(t)
-	a, b := c.pair(t)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	c, a, b := newFailoverPair(t)
+	sb := archivedClaim(t, a, testKey)
 	c.expire("a")
 	mustAdopt(t, b, sb, "adopt")
 	if err := a.Release(t.Context(), sb.ID, Cred{Token: sb.Token}); !errors.Is(err, ErrUnknownSandbox) {
@@ -612,8 +572,7 @@ func TestFailoverRetentionPurgeConsumesTheRowFirst(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := newFailoverCluster(t)
 		a := c.node(t, "a", t.TempDir(), 1)
-		sb := mustClaim(t, a, testKey)
-		mustArchive(t, a, sb)
+		sb := archivedClaim(t, a, testKey)
 		ck := sb.ArchiveCk
 		time.Sleep(2 * time.Second)
 
@@ -643,8 +602,7 @@ func TestFailoverSweepPurgesADepartedOwnersArchiveOnce(t *testing.T) {
 		c := newFailoverCluster(t)
 		a := c.node(t, "a", t.TempDir(), 1)
 		b, d := c.node(t, "b", t.TempDir(), 1), c.node(t, "d", t.TempDir(), 1)
-		sb := mustClaim(t, a, testKey)
-		mustArchive(t, a, sb)
+		sb := archivedClaim(t, a, testKey)
 		ck := sb.ArchiveCk
 		time.Sleep(2 * time.Second)
 
@@ -668,10 +626,8 @@ func TestFailoverSweepPurgesADepartedOwnersArchiveOnce(t *testing.T) {
 }
 
 func TestFailoverAdoptionMidWakeFencesTheOwnerOut(t *testing.T) {
-	c := newFailoverCluster(t)
-	a, b := c.pair(t)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	c, a, b := newFailoverPair(t)
+	sb := archivedClaim(t, a, testKey)
 	ck := sb.ArchiveCk
 	a.archives = &hookRegistry{Registry: c.reg, beforeConsume: func() {
 		c.expire("a")
@@ -701,10 +657,8 @@ func TestFailoverAdoptionMidWakeFencesTheOwnerOut(t *testing.T) {
 }
 
 func TestFailoverWakeRollbackRecoversOnTheNextWake(t *testing.T) {
-	c := newFailoverCluster(t)
-	a := c.node(t, "a", t.TempDir(), keepAnHour)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	c, a := newFailoverNode(t)
+	sb := archivedClaim(t, a, testKey)
 	breakStore(t, a)
 	if _, _, _, err := a.WakeAgentSocket(t.Context(), sb.ID, Cred{Token: sb.Token}); err == nil {
 		t.Fatal("wake with claims.json unwritable succeeded")
@@ -755,8 +709,7 @@ func TestFailoverRestartFencesWithOneQuery(t *testing.T) {
 	a := c.node(t, "a", dirA, keepAnHour)
 	var ids []string
 	for range 3 {
-		sb := mustClaim(t, a, testKey)
-		mustArchive(t, a, sb)
+		sb := archivedClaim(t, a, testKey)
 		ids = append(ids, sb.ID)
 	}
 	mustFlush(t, a)
@@ -777,10 +730,8 @@ func TestFailoverRestartFencesWithOneQuery(t *testing.T) {
 }
 
 func TestFailoverArchivePutsTheRowUnderTransition(t *testing.T) {
-	c := newFailoverCluster(t)
-	a := c.node(t, "a", t.TempDir(), keepAnHour)
-	sb := mustClaim(t, a, testKey)
-	hibernateClaim(t, a, sb)
+	c, a := newFailoverNode(t)
+	sb := hibernatedClaim(t, a, testKey)
 	wakeable := false
 	a.archives = &hookRegistry{Registry: c.reg, beforePut: func() {
 		if sb.Transition.TryLock() {
@@ -797,10 +748,8 @@ func TestFailoverArchivePutsTheRowUnderTransition(t *testing.T) {
 }
 
 func TestFailoverWakeAfterALostConsumeReplyKeepsTheClaim(t *testing.T) {
-	c := newFailoverCluster(t)
-	a := c.node(t, "a", t.TempDir(), keepAnHour)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	c, a := newFailoverNode(t)
+	sb := archivedClaim(t, a, testKey)
 	ck := sb.ArchiveCk
 	a.archives = &hookRegistry{Registry: c.reg, loseConsumeReply: true}
 
@@ -819,10 +768,8 @@ func TestFailoverWakeAfterALostConsumeReplyKeepsTheClaim(t *testing.T) {
 }
 
 func TestFailoverRestartAfterAConsumeWithoutCommitKeepsTheClaim(t *testing.T) {
-	c := newFailoverCluster(t)
-	a := c.node(t, "a", t.TempDir(), keepAnHour)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	c, a := newFailoverNode(t)
+	sb := archivedClaim(t, a, testKey)
 	epoch := c.take(t, sb.ID, "a")
 	_, _ = a.commitIfLive(t.Context(), sb, func() { sb.ArchiveEpoch = epoch })
 	c.consume(t, sb.ID, epoch)
@@ -842,8 +789,7 @@ func TestFailoverAnArchiveWokenElsewhereIsDropped(t *testing.T) {
 	c := newFailoverCluster(t)
 	dirA := t.TempDir()
 	a, b := c.node(t, "a", dirA, keepAnHour), c.node(t, "b", t.TempDir(), keepAnHour)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	sb := archivedClaim(t, a, testKey)
 	mustFlush(t, a)
 	c.expire("a")
 	mustAdopt(t, b, sb, "adopt")
@@ -865,10 +811,8 @@ func TestFailoverAnArchiveWokenElsewhereIsDropped(t *testing.T) {
 }
 
 func TestFailoverALeftoverDeleteMarkerSparesTheAdoptersCheckpoint(t *testing.T) {
-	c := newFailoverCluster(t)
-	a, b := c.pair(t)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	c, a, b := newFailoverPair(t)
+	sb := archivedClaim(t, a, testKey)
 	ck := sb.ArchiveCk
 	if err := a.ckMarks.mark(ck); err != nil {
 		t.Fatalf("mark: %v", err)
@@ -886,10 +830,8 @@ func TestFailoverALeftoverDeleteMarkerSparesTheAdoptersCheckpoint(t *testing.T) 
 }
 
 func TestFailoverRestartClearsTheMarkerOfAnAdoptedClaim(t *testing.T) {
-	c := newFailoverCluster(t)
-	a, b := c.pair(t)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	c, a, b := newFailoverPair(t)
+	sb := archivedClaim(t, a, testKey)
 	ck := sb.ArchiveCk
 	if err := a.ckMarks.mark(ck); err != nil {
 		t.Fatalf("mark: %v", err)
@@ -906,10 +848,8 @@ func TestFailoverRestartClearsTheMarkerOfAnAdoptedClaim(t *testing.T) {
 }
 
 func TestFailoverRestartInsideAnAdoptersWakeDropsTheClaim(t *testing.T) {
-	c := newFailoverCluster(t)
-	a, b := c.pair(t)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	c, a, b := newFailoverPair(t)
+	sb := archivedClaim(t, a, testKey)
 	mustFlush(t, a)
 	ck := sb.ArchiveCk
 	c.expire("a")
@@ -938,10 +878,8 @@ func TestFailoverRestartInsideAnAdoptersWakeDropsTheClaim(t *testing.T) {
 }
 
 func TestFailoverRestartAfterAnAdopterReleasedDropsTheClaim(t *testing.T) {
-	c := newFailoverCluster(t)
-	a, b := c.pair(t)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	c, a, b := newFailoverPair(t)
+	sb := archivedClaim(t, a, testKey)
 	mustFlush(t, a)
 	c.expire("a")
 	mustAdopt(t, b, sb, "adopt")
@@ -964,10 +902,8 @@ func TestFailoverRestartAfterAnAdopterReleasedDropsTheClaim(t *testing.T) {
 }
 
 func TestFailoverReleaseDuringAnArchiveLeavesNoRow(t *testing.T) {
-	c := newFailoverCluster(t)
-	a := c.node(t, "a", t.TempDir(), keepAnHour)
-	sb := mustClaim(t, a, testKey)
-	hibernateClaim(t, a, sb)
+	c, a := newFailoverNode(t)
+	sb := hibernatedClaim(t, a, testKey)
 	released := make(chan error, 1)
 	a.archives = &hookRegistry{Registry: c.reg, beforePut: func() {
 		go func() { released <- a.Release(t.Context(), sb.ID, Cred{Token: sb.Token}) }()
@@ -995,10 +931,8 @@ func TestFailoverReleaseDuringAnArchiveLeavesNoRow(t *testing.T) {
 }
 
 func TestFailoverRestartDropsAClaimAdoptedWhileItsInterruptedArchiveSettles(t *testing.T) {
-	c := newFailoverCluster(t)
-	a, b := c.pair(t)
-	sb := mustClaim(t, a, testKey)
-	hibernateClaim(t, a, sb)
+	c, a, b := newFailoverPair(t)
+	sb := hibernatedClaim(t, a, testKey)
 	mustFlush(t, a)
 	const ck = "ar_00000000000000cc"
 	seedArchiveCk(t, a, ck, sb.ID)
@@ -1025,10 +959,8 @@ func TestFailoverRestartDropsAClaimAdoptedWhileItsInterruptedArchiveSettles(t *t
 }
 
 func TestFailoverRestartKeepsAClaimWhoseInterruptedArchiveRowVanished(t *testing.T) {
-	c := newFailoverCluster(t)
-	a := c.node(t, "a", t.TempDir(), keepAnHour)
-	sb := mustClaim(t, a, testKey)
-	hibernateClaim(t, a, sb)
+	c, a := newFailoverNode(t)
+	sb := hibernatedClaim(t, a, testKey)
 	mustFlush(t, a)
 	const ck = "ar_00000000000000dd"
 	seedArchiveCk(t, a, ck, sb.ID)
@@ -1055,14 +987,10 @@ func TestFailoverRestartKeepsAClaimWhoseInterruptedArchiveRowVanished(t *testing
 }
 
 func TestFailoverRestartLeavesItsOwnTombstoneToTheSweep(t *testing.T) {
-	c := newFailoverCluster(t)
-	a := c.node(t, "a", t.TempDir(), keepAnHour)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	c, a := newFailoverNode(t)
+	sb := archivedClaim(t, a, testKey)
 	a.ckpts = &failingDeleteStore{Store: a.ckpts, attempts: make(chan string, 8)}
-	if _, _, _, err := a.WakeAgentSocket(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-		t.Fatalf("wake: %v", err)
-	}
+	wakeForTest(t, a, sb)
 	mustFlush(t, a)
 	before, _, _ := c.reg.Get(t.Context(), sb.ID)
 
@@ -1076,11 +1004,9 @@ func TestFailoverRestartLeavesItsOwnTombstoneToTheSweep(t *testing.T) {
 }
 
 func TestFailoverSweepLeavesADepartedOwnersTombstoneUntilItReturns(t *testing.T) {
-	c := newFailoverCluster(t)
-	a, b := c.pair(t)
+	c, a, b := newFailoverPair(t)
 	d := c.node(t, "d", t.TempDir(), keepAnHour)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	sb := archivedClaim(t, a, testKey)
 	ck := sb.ArchiveCk
 	c.expire("a")
 	mustAdopt(t, b, sb, "adopt")
@@ -1105,16 +1031,12 @@ func TestFailoverSweepLeavesADepartedOwnersTombstoneUntilItReturns(t *testing.T)
 }
 
 func TestFailoverSweepPurgesItsOwnTombstoneNoClaimHolds(t *testing.T) {
-	c := newFailoverCluster(t)
-	a := c.node(t, "a", t.TempDir(), keepAnHour)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	c, a := newFailoverNode(t)
+	sb := archivedClaim(t, a, testKey)
 	ck := sb.ArchiveCk
 	healthy := a.ckpts
 	a.ckpts = &failingDeleteStore{Store: healthy, attempts: make(chan string, 8)}
-	if _, _, _, err := a.WakeAgentSocket(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-		t.Fatalf("wake: %v", err)
-	}
+	wakeForTest(t, a, sb)
 	a.ckpts = healthy
 
 	a.sweepOrphanArchives(t.Context())
@@ -1124,10 +1046,8 @@ func TestFailoverSweepPurgesItsOwnTombstoneNoClaimHolds(t *testing.T) {
 }
 
 func TestFailoverARetriedReleaseAfterALostConsumeReplyCompletes(t *testing.T) {
-	c := newFailoverCluster(t)
-	a := c.node(t, "a", t.TempDir(), keepAnHour)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	c, a := newFailoverNode(t)
+	sb := archivedClaim(t, a, testKey)
 	ck := sb.ArchiveCk
 	a.archives = &hookRegistry{Registry: c.reg, loseConsumeReply: true}
 	if err := a.Release(t.Context(), sb.ID, Cred{Token: sb.Token}); !errors.Is(err, ErrArchiveStoreDown) {
@@ -1144,10 +1064,8 @@ func TestFailoverARetriedReleaseAfterALostConsumeReplyCompletes(t *testing.T) {
 }
 
 func TestFailoverSweepSparesATombstoneItsClaimStillHolds(t *testing.T) {
-	c := newFailoverCluster(t)
-	a := c.node(t, "a", t.TempDir(), keepAnHour)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	c, a := newFailoverNode(t)
+	sb := archivedClaim(t, a, testKey)
 	a.archives = &hookRegistry{Registry: c.reg, loseConsumeReply: true}
 	if _, _, _, err := a.WakeAgentSocket(t.Context(), sb.ID, Cred{Token: sb.Token}); !errors.Is(err, ErrArchiveStoreDown) {
 		t.Fatalf("wake whose consume reply was lost: %v, want ErrArchiveStoreDown", err)
@@ -1165,12 +1083,9 @@ func TestFailoverSweepSparesATombstoneItsClaimStillHolds(t *testing.T) {
 func TestFailoverATombstoneIsNotAdopted(t *testing.T) {
 	c := newFailoverCluster(t)
 	a, d := c.node(t, "a", t.TempDir(), keepAnHour), c.node(t, "d", t.TempDir(), keepAnHour)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	sb := archivedClaim(t, a, testKey)
 	a.ckpts = &failingDeleteStore{Store: a.ckpts, attempts: make(chan string, 8)}
-	if _, _, _, err := a.WakeAgentSocket(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-		t.Fatalf("wake: %v", err)
-	}
+	wakeForTest(t, a, sb)
 	c.expire("a")
 	counted := &countingRegistry{Registry: c.reg}
 	d.archives = counted
@@ -1183,10 +1098,8 @@ func TestFailoverATombstoneIsNotAdopted(t *testing.T) {
 
 func TestFailoverADropClearsTheMarkerBeforeTheCheckpointIsUnpinned(t *testing.T) {
 	for range 20 {
-		c := newFailoverCluster(t)
-		a, b := c.pair(t)
-		sb := mustClaim(t, a, testKey)
-		mustArchive(t, a, sb)
+		c, a, b := newFailoverPair(t)
+		sb := archivedClaim(t, a, testKey)
 		ck := sb.ArchiveCk
 		if err := a.ckMarks.mark(ck); err != nil {
 			t.Fatalf("mark: %v", err)
@@ -1218,25 +1131,19 @@ func TestFailoverADropClearsTheMarkerBeforeTheCheckpointIsUnpinned(t *testing.T)
 }
 
 func TestFailoverReleaseAfterALostTakeReplyLeavesNoLiveRow(t *testing.T) {
-	c := newFailoverCluster(t)
-	a, b := c.pair(t)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	c, a, b := newFailoverPair(t)
+	sb := archivedClaim(t, a, testKey)
 	a.archives = &hookRegistry{Registry: c.reg, loseTakeReply: true}
 	if _, _, _, err := a.WakeAgentSocket(t.Context(), sb.ID, Cred{Token: sb.Token}); !errors.Is(err, ErrArchiveStoreDown) {
 		t.Fatalf("wake whose take reply was lost: %v, want ErrArchiveStoreDown", err)
 	}
-	if err := a.Release(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-		t.Fatalf("release: %v", err)
-	}
+	mustRelease(t, a, sb)
 	assertReleasedForGood(t, c, sb, a, b)
 }
 
 func TestFailoverReleaseAfterALostRearmReplyLeavesNoLiveRow(t *testing.T) {
-	c := newFailoverCluster(t)
-	a, b := c.pair(t)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	c, a, b := newFailoverPair(t)
+	sb := archivedClaim(t, a, testKey)
 	a.archives = &hookRegistry{Registry: c.reg, loseConsumeReply: true}
 	if _, _, _, err := a.WakeAgentSocket(t.Context(), sb.ID, Cred{Token: sb.Token}); !errors.Is(err, ErrArchiveStoreDown) {
 		t.Fatalf("wake whose consume reply was lost: %v, want ErrArchiveStoreDown", err)
@@ -1248,24 +1155,18 @@ func TestFailoverReleaseAfterALostRearmReplyLeavesNoLiveRow(t *testing.T) {
 	if rec, _, _ := c.reg.Get(t.Context(), sb.ID); rec.Consumed {
 		t.Fatal("setup: the re-arm put did not land")
 	}
-	if err := a.Release(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-		t.Fatalf("release: %v", err)
-	}
+	mustRelease(t, a, sb)
 	assertReleasedForGood(t, c, sb, a, b)
 }
 
 func TestFailoverARepeatedAdoptionOfAReleasedClaimIsRefused(t *testing.T) {
-	c := newFailoverCluster(t)
-	a, b := c.pair(t)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	c, a, b := newFailoverPair(t)
+	sb := archivedClaim(t, a, testKey)
 	c.expire("a")
 	mustAdopt(t, b, sb, "adopt")
 	cur, _ := b.byID(sb.ID)
 	ck := cur.ArchiveCk
-	if err := b.Release(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-		t.Fatalf("release: %v", err)
-	}
+	mustRelease(t, b, sb)
 
 	mustNotAdopt(t, b, sb, "repeated adopt of a released claim")
 	if rec, ok, _ := c.reg.Get(t.Context(), sb.ID); ok {
@@ -1277,10 +1178,8 @@ func TestFailoverARepeatedAdoptionOfAReleasedClaimIsRefused(t *testing.T) {
 }
 
 func TestFailoverSweepDropsTheRowOfAnArchiveThatNeverCommitted(t *testing.T) {
-	c := newFailoverCluster(t)
-	a := c.node(t, "a", t.TempDir(), keepAnHour)
-	sb := mustClaim(t, a, testKey)
-	hibernateClaim(t, a, sb)
+	c, a := newFailoverNode(t)
+	sb := hibernatedClaim(t, a, testKey)
 	c.archiveLosingPutReply(t, a, sb)
 	stale, _, _ := c.reg.Get(t.Context(), sb.ID)
 
@@ -1297,10 +1196,8 @@ func TestFailoverSweepDropsTheRowOfAnArchiveThatNeverCommitted(t *testing.T) {
 }
 
 func TestFailoverSweepRearmsATombstoneItsArchivedClaimHolds(t *testing.T) {
-	c := newFailoverCluster(t)
-	a, b := c.pair(t)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	c, a, b := newFailoverPair(t)
+	sb := archivedClaim(t, a, testKey)
 	a.archives = &hookRegistry{Registry: c.reg, loseConsumeReply: true}
 	if _, _, _, err := a.WakeAgentSocket(t.Context(), sb.ID, Cred{Token: sb.Token}); !errors.Is(err, ErrArchiveStoreDown) {
 		t.Fatalf("wake whose consume reply was lost: %v, want ErrArchiveStoreDown", err)
@@ -1308,9 +1205,7 @@ func TestFailoverSweepRearmsATombstoneItsArchivedClaimHolds(t *testing.T) {
 
 	a.sweepOrphanArchives(t.Context())
 	rec, _, _ := c.reg.Get(t.Context(), sb.ID)
-	a.mu.Lock()
-	epoch := sb.ArchiveEpoch
-	a.mu.Unlock()
+	epoch := a.epochOf(sb)
 	if rec.Consumed || rec.Owner != "a" || rec.Epoch != epoch {
 		t.Fatalf("row %+v, local epoch %d, want the tombstone re-armed at the claim's epoch", rec, epoch)
 	}
@@ -1319,10 +1214,8 @@ func TestFailoverSweepRearmsATombstoneItsArchivedClaimHolds(t *testing.T) {
 }
 
 func TestFailoverSweepSkipsAClaimATransitionHoldsUntilItsNextPass(t *testing.T) {
-	c := newFailoverCluster(t)
-	a := c.node(t, "a", t.TempDir(), keepAnHour)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	c, a := newFailoverNode(t)
+	sb := archivedClaim(t, a, testKey)
 	a.archives = &hookRegistry{Registry: c.reg, loseConsumeReply: true}
 	if _, _, _, err := a.WakeAgentSocket(t.Context(), sb.ID, Cred{Token: sb.Token}); !errors.Is(err, ErrArchiveStoreDown) {
 		t.Fatalf("wake whose consume reply was lost: %v, want ErrArchiveStoreDown", err)
@@ -1365,8 +1258,7 @@ func TestFailoverSweepDropsARowItsClaimNoLongerNamesQuietlyUnlessTheRegistryFail
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			logs := captureLogs(t)
-			c := newFailoverCluster(t)
-			a := c.node(t, "a", t.TempDir(), keepAnHour)
+			c, a := newFailoverNode(t)
 			sb := mustClaim(t, a, testKey)
 			rec := unnamedRow(t, c, a, sb, tt.woke)
 			a.archives = &hookRegistry{Registry: c.reg, loseDeleteReply: tt.loseReply}
@@ -1383,10 +1275,8 @@ func TestFailoverSweepDropsARowItsClaimNoLongerNamesQuietlyUnlessTheRegistryFail
 }
 
 func TestFailoverSweepLeavesADepartedOwnersWakeTombstone(t *testing.T) {
-	c := newFailoverCluster(t)
-	a, b := c.pair(t)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	c, a, b := newFailoverPair(t)
+	sb := archivedClaim(t, a, testKey)
 	epoch := c.take(t, sb.ID, "a")
 	c.consume(t, sb.ID, epoch)
 	c.expire("a")
@@ -1398,10 +1288,8 @@ func TestFailoverSweepLeavesADepartedOwnersWakeTombstone(t *testing.T) {
 }
 
 func TestFailoverRestartAfterAConsumeWhileAPeerSweptKeepsTheClaim(t *testing.T) {
-	c := newFailoverCluster(t)
-	a, b := c.pair(t)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	c, a, b := newFailoverPair(t)
+	sb := archivedClaim(t, a, testKey)
 	epoch := c.take(t, sb.ID, "a")
 	_, _ = a.commitIfLive(t.Context(), sb, func() { sb.ArchiveEpoch = epoch })
 	c.consume(t, sb.ID, epoch)
@@ -1420,10 +1308,8 @@ func TestFailoverRestartAfterAConsumeWhileAPeerSweptKeepsTheClaim(t *testing.T) 
 }
 
 func TestFailoverArchiveSweepExportsNothingWhileTheRegistryIsDown(t *testing.T) {
-	c := newFailoverCluster(t)
-	a := c.node(t, "a", t.TempDir(), keepAnHour)
-	sb := mustClaim(t, a, testKey)
-	hibernateClaim(t, a, sb)
+	c, a := newFailoverNode(t)
+	sb := hibernatedClaim(t, a, testKey)
 	c.reg.SetDown(true)
 	for range 3 {
 		backdate(a, sb, time.Minute)
@@ -1439,10 +1325,8 @@ func TestFailoverArchiveSweepExportsNothingWhileTheRegistryIsDown(t *testing.T) 
 }
 
 func TestFailoverArchiveExportsNothingForARowAnotherNodeHolds(t *testing.T) {
-	c := newFailoverCluster(t)
-	a := c.node(t, "a", t.TempDir(), keepAnHour)
-	sb := mustClaim(t, a, testKey)
-	hibernateClaim(t, a, sb)
+	c, a := newFailoverNode(t)
+	sb := hibernatedClaim(t, a, testKey)
 	if _, err := c.reg.Put(t.Context(), archives.Record{ID: sb.ID, Owner: "b", Checkpoint: "ck_00000000000000ee", Claim: []byte(`{}`)}); err != nil {
 		t.Fatalf("put: %v", err)
 	}
@@ -1457,10 +1341,8 @@ func TestFailoverArchiveExportsNothingForARowAnotherNodeHolds(t *testing.T) {
 }
 
 func TestFailoverAWakeKeepsItsFenceAgainstThisNodesOwnAdoption(t *testing.T) {
-	c := newFailoverCluster(t)
-	a, b := c.pair(t)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	c, a, b := newFailoverPair(t)
+	sb := archivedClaim(t, a, testKey)
 	ck := sb.ArchiveCk
 	c.expire("a")
 	mustAdopt(t, b, sb, "adopt")
@@ -1490,8 +1372,7 @@ func TestFailoverAWakeKeepsItsFenceAgainstThisNodesOwnAdoption(t *testing.T) {
 }
 
 func TestFailoverConcurrentAdoptionsOnOneNodeAllAnswerForIt(t *testing.T) {
-	c := newFailoverCluster(t)
-	a, b := c.pair(t)
+	c, a, b := newFailoverPair(t)
 	for _, m := range []*Manager{a, b} {
 		if err := m.PutTenant(t.Context(), tenants.TenantSpec{Name: "acme", Token: "tok-acme"}); err != nil {
 			t.Fatalf("put tenant: %v", err)
@@ -1527,9 +1408,7 @@ func TestFailoverConcurrentAdoptionsOnOneNodeAllAnswerForIt(t *testing.T) {
 	}
 	held, _ := b.byID(sb.ID)
 	rec, _, _ := c.reg.Get(t.Context(), sb.ID)
-	b.mu.Lock()
-	epoch := held.ArchiveEpoch
-	b.mu.Unlock()
+	epoch := b.epochOf(held)
 	if rec.Owner != "b" || epoch != rec.Epoch {
 		t.Errorf("row %s@%d, local epoch %d, want the claim on b at the row's epoch", rec.Owner, rec.Epoch, epoch)
 	}
@@ -1540,10 +1419,8 @@ func TestFailoverConcurrentAdoptionsOnOneNodeAllAnswerForIt(t *testing.T) {
 
 func TestFailoverACoalescedAdoptionStillNeedsTheToken(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := newFailoverCluster(t)
-		a, b := c.pair(t)
-		sb := mustClaim(t, a, testKey)
-		mustArchive(t, a, sb)
+		c, a, b := newFailoverPair(t)
+		sb := archivedClaim(t, a, testKey)
 		c.expire("a")
 		wrong := make(chan bool, 1)
 		b.archives = &hookRegistry{Registry: c.reg, beforeTake: func() {
@@ -1566,10 +1443,8 @@ func TestFailoverACoalescedAdoptionStillNeedsTheToken(t *testing.T) {
 }
 
 func TestFailoverArchivePersistsItsIntentBeforeThePut(t *testing.T) {
-	c := newFailoverCluster(t)
-	a := c.node(t, "a", t.TempDir(), keepAnHour)
-	sb := mustClaim(t, a, testKey)
-	hibernateClaim(t, a, sb)
+	c, a := newFailoverNode(t)
+	sb := hibernatedClaim(t, a, testKey)
 	var intent string
 	a.archives = &hookRegistry{Registry: c.reg, beforePut: func() {
 		stored, err := newClaimStore(a.dataDir, false).load()
@@ -1592,10 +1467,8 @@ func TestFailoverArchivePersistsItsIntentBeforeThePut(t *testing.T) {
 }
 
 func TestFailoverRestartDropsAClaimWhoseInterruptedArchiveWasConsumedElsewhere(t *testing.T) {
-	c := newFailoverCluster(t)
-	a, b := c.pair(t)
-	sb := mustClaim(t, a, testKey)
-	hibernateClaim(t, a, sb)
+	c, a, b := newFailoverPair(t)
+	sb := hibernatedClaim(t, a, testKey)
 	a.mu.Lock()
 	vm := sb.VMName
 	a.mu.Unlock()
@@ -1620,10 +1493,8 @@ func TestFailoverRestartDropsAClaimWhoseInterruptedArchiveWasConsumedElsewhere(t
 }
 
 func TestFailoverRestartKeepsAClaimWhoseArchivePutNeverCommitted(t *testing.T) {
-	c := newFailoverCluster(t)
-	a := c.node(t, "a", t.TempDir(), keepAnHour)
-	sb := mustClaim(t, a, testKey)
-	hibernateClaim(t, a, sb)
+	c, a := newFailoverNode(t)
+	sb := hibernatedClaim(t, a, testKey)
 	ck := interruptArchive(t, a, sb, false)
 
 	restarted := c.restartReconciled(t, a)
@@ -1637,10 +1508,8 @@ func TestFailoverRestartKeepsAClaimWhoseArchivePutNeverCommitted(t *testing.T) {
 }
 
 func TestFailoverRestartKeepsAnIntentWhoseCheckpointItCannotRead(t *testing.T) {
-	c := newFailoverCluster(t)
-	a := c.node(t, "a", t.TempDir(), keepAnHour)
-	sb := mustClaim(t, a, testKey)
-	hibernateClaim(t, a, sb)
+	c, a := newFailoverNode(t)
+	sb := hibernatedClaim(t, a, testKey)
 	ck := interruptArchive(t, a, sb, false)
 
 	restarted := c.restart(t, a)
@@ -1658,10 +1527,8 @@ func TestFailoverRestartKeepsAnIntentWhoseCheckpointItCannotRead(t *testing.T) {
 }
 
 func TestFailoverRestartAfterAnAbandonClearedItsIntentReclaimsTheExport(t *testing.T) {
-	c := newFailoverCluster(t)
-	a := c.node(t, "a", t.TempDir(), keepAnHour)
-	sb := mustClaim(t, a, testKey)
-	hibernateClaim(t, a, sb)
+	c, a := newFailoverNode(t)
+	sb := hibernatedClaim(t, a, testKey)
 	ck := interruptArchive(t, a, sb, false)
 	a.clearArchiveIntent(t.Context(), sb, ck)
 
@@ -1672,10 +1539,8 @@ func TestFailoverRestartAfterAnAbandonClearedItsIntentReclaimsTheExport(t *testi
 }
 
 func TestFailoverAnAbandonKeepsTheExportWhileItsIntentIsDurable(t *testing.T) {
-	c := newFailoverCluster(t)
-	a := c.node(t, "a", t.TempDir(), keepAnHour)
-	sb := mustClaim(t, a, testKey)
-	hibernateClaim(t, a, sb)
+	c, a := newFailoverNode(t)
+	sb := hibernatedClaim(t, a, testKey)
 	ck := interruptArchive(t, a, sb, true)
 	rec, _, _ := c.reg.Get(t.Context(), sb.ID)
 	breakStore(t, a)
@@ -1695,15 +1560,11 @@ func TestFailoverAnAbandonKeepsTheExportWhileItsIntentIsDurable(t *testing.T) {
 }
 
 func TestFailoverAnOwnerReturningWithItsWakeCommittedPurgesItsTombstone(t *testing.T) {
-	c := newFailoverCluster(t)
-	a, b := c.pair(t)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	c, a, b := newFailoverPair(t)
+	sb := archivedClaim(t, a, testKey)
 	ck := sb.ArchiveCk
 	a.ckpts = &failingDeleteStore{Store: a.ckpts, attempts: make(chan string, 8)}
-	if _, _, _, err := a.WakeAgentSocket(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-		t.Fatalf("wake: %v", err)
-	}
+	wakeForTest(t, a, sb)
 	mustFlush(t, a)
 	c.expire("a")
 	b.sweepOrphanArchives(t.Context())
@@ -1720,10 +1581,8 @@ func TestFailoverAnOwnerReturningWithItsWakeCommittedPurgesItsTombstone(t *testi
 }
 
 func TestFailoverRestartDropsAClaimConsumedWhileItSettlesItsInterruptedArchive(t *testing.T) {
-	c := newFailoverCluster(t)
-	a, b := c.pair(t)
-	sb := mustClaim(t, a, testKey)
-	hibernateClaim(t, a, sb)
+	c, a, b := newFailoverPair(t)
+	sb := hibernatedClaim(t, a, testKey)
 	ck := interruptArchive(t, a, sb, true)
 
 	restarted := c.restart(t, a)
@@ -1751,10 +1610,8 @@ func TestFailoverRestartDropsAClaimConsumedWhileItSettlesItsInterruptedArchive(t
 }
 
 func TestFailoverRestartUndoesItsOwnInterruptedArchiveAndItsIntent(t *testing.T) {
-	c := newFailoverCluster(t)
-	a := c.node(t, "a", t.TempDir(), keepAnHour)
-	sb := mustClaim(t, a, testKey)
-	hibernateClaim(t, a, sb)
+	c, a := newFailoverNode(t)
+	sb := hibernatedClaim(t, a, testKey)
 	ck := interruptArchive(t, a, sb, true)
 
 	restarted := c.restartReconciled(t, a)
@@ -1768,14 +1625,10 @@ func TestFailoverRestartUndoesItsOwnInterruptedArchiveAndItsIntent(t *testing.T)
 }
 
 func TestFailoverReleaseAfterALostArchivePutReplyLeavesNothingAdoptable(t *testing.T) {
-	c := newFailoverCluster(t)
-	a, b := c.pair(t)
-	sb := mustClaim(t, a, testKey)
-	hibernateClaim(t, a, sb)
+	c, a, b := newFailoverPair(t)
+	sb := hibernatedClaim(t, a, testKey)
 	c.archiveLosingPutReply(t, a, sb)
-	if err := a.Release(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-		t.Fatalf("release: %v", err)
-	}
+	mustRelease(t, a, sb)
 	if metas, err := a.ckpts.Metas(t.Context(), ""); err != nil || len(metas) != 0 {
 		t.Errorf("store holds %d exports %v after the release, want none", len(metas), err)
 	}
@@ -1783,10 +1636,8 @@ func TestFailoverReleaseAfterALostArchivePutReplyLeavesNothingAdoptable(t *testi
 }
 
 func TestFailoverTheNextArchiveSettlesALostPutReplyFirst(t *testing.T) {
-	c := newFailoverCluster(t)
-	a := c.node(t, "a", t.TempDir(), keepAnHour)
-	sb := mustClaim(t, a, testKey)
-	hibernateClaim(t, a, sb)
+	c, a := newFailoverNode(t)
+	sb := hibernatedClaim(t, a, testKey)
 	c.archiveLosingPutReply(t, a, sb)
 	a.archives = c.reg
 	if err := a.archive(t.Context(), sb); err != nil {
@@ -1800,10 +1651,8 @@ func TestFailoverTheNextArchiveSettlesALostPutReplyFirst(t *testing.T) {
 }
 
 func TestFailoverSweepSettlesALostArchivePutReply(t *testing.T) {
-	c := newFailoverCluster(t)
-	a := c.node(t, "a", t.TempDir(), keepAnHour)
-	sb := mustClaim(t, a, testKey)
-	hibernateClaim(t, a, sb)
+	c, a := newFailoverNode(t)
+	sb := hibernatedClaim(t, a, testKey)
 	c.archiveLosingPutReply(t, a, sb)
 	a.mu.Lock()
 	pending := sb.ArchivePending
@@ -1827,15 +1676,11 @@ func TestFailoverSweepSettlesALostArchivePutReply(t *testing.T) {
 }
 
 func TestFailoverAWakeSettlesALostArchivePutReplyFirst(t *testing.T) {
-	c := newFailoverCluster(t)
-	a := c.node(t, "a", t.TempDir(), keepAnHour)
-	sb := mustClaim(t, a, testKey)
-	hibernateClaim(t, a, sb)
+	c, a := newFailoverNode(t)
+	sb := hibernatedClaim(t, a, testKey)
 	c.archiveLosingPutReply(t, a, sb)
 	a.archives = c.reg
-	if _, _, _, err := a.WakeAgentSocket(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-		t.Fatalf("wake: %v", err)
-	}
+	wakeForTest(t, a, sb)
 	a.mu.Lock()
 	pending := sb.ArchivePending
 	a.mu.Unlock()
@@ -1851,10 +1696,8 @@ func TestFailoverAWakeSettlesALostArchivePutReplyFirst(t *testing.T) {
 }
 
 func TestFailoverAWakeWithoutARegistryKeepsItsPendingIntent(t *testing.T) {
-	c := newFailoverCluster(t)
-	a := c.node(t, "a", t.TempDir(), keepAnHour)
-	sb := mustClaim(t, a, testKey)
-	hibernateClaim(t, a, sb)
+	c, a := newFailoverNode(t)
+	sb := hibernatedClaim(t, a, testKey)
 	c.archiveLosingPutReply(t, a, sb)
 	a.mu.Lock()
 	pending := sb.ArchivePending
@@ -1875,10 +1718,8 @@ func TestFailoverAWakeWithoutARegistryKeepsItsPendingIntent(t *testing.T) {
 }
 
 func TestFailoverAReleaseFindsItsUnsettledArchiveTakenElsewhere(t *testing.T) {
-	c := newFailoverCluster(t)
-	a, b := c.pair(t)
-	sb := mustClaim(t, a, testKey)
-	hibernateClaim(t, a, sb)
+	c, a, b := newFailoverPair(t)
+	sb := hibernatedClaim(t, a, testKey)
 	a.mu.Lock()
 	vm := sb.VMName
 	a.mu.Unlock()
@@ -1903,10 +1744,8 @@ func TestFailoverAReleaseFindsItsUnsettledArchiveTakenElsewhere(t *testing.T) {
 
 func TestALookupRacingAWakeAdoptionTakesTheRowOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := newFailoverCluster(t)
-		a, b := c.pair(t)
-		sb := mustClaim(t, a, testKey)
-		mustArchive(t, a, sb)
+		c, a, b := newFailoverPair(t)
+		sb := archivedClaim(t, a, testKey)
 		rec, _, err := c.reg.Get(t.Context(), sb.ID)
 		if err != nil {
 			t.Fatalf("row: %v", err)
@@ -1964,10 +1803,8 @@ func TestFailoverRowsHoldNoHostOnlyValueWhenMemoryOnly(t *testing.T) {
 func TestFailoverTheRootAdoptsWithoutTheToken(t *testing.T) {
 	for _, room := range []bool{false, true} {
 		t.Run(fmt.Sprintf("room=%v", room), func(t *testing.T) {
-			c := newFailoverCluster(t)
-			a, b := c.pair(t)
-			sb := mustClaim(t, a, testKey)
-			mustArchive(t, a, sb)
+			c, a, b := newFailoverPair(t)
+			sb := archivedClaim(t, a, testKey)
 			c.expire("a")
 			root := Cred{Operator: true}
 
@@ -2003,10 +1840,8 @@ func TestFailoverTheRootAdoptsWithoutTheToken(t *testing.T) {
 }
 
 func TestFailoverARootAdoptedClaimAnswersItsOwnTokenAndThePlaceholderRootReads(t *testing.T) {
-	c := newFailoverCluster(t)
-	a, b := c.pair(t)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	c, a, b := newFailoverPair(t)
+	sb := archivedClaim(t, a, testKey)
 	c.expire("a")
 	sum := mustRootAdopt(t, b, sb)
 	held, _ := b.byID(sb.ID)
@@ -2076,11 +1911,9 @@ func TestFailoverARootAdoptedClaimAnswersItsOwnTokenAndThePlaceholderRootReads(t
 }
 
 func TestFailoverARowRewriteOfARootAdoptedClaimKeepsTheTokenHash(t *testing.T) {
-	c := newFailoverCluster(t)
-	a, b := c.pair(t)
+	c, a, b := newFailoverPair(t)
 	d := c.node(t, "d", t.TempDir(), keepAnHour)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	sb := archivedClaim(t, a, testKey)
 	c.expire("a")
 	sum := mustRootAdopt(t, b, sb)
 	held, _ := b.byID(sb.ID)
@@ -2109,8 +1942,7 @@ func TestFailoverARowRewriteOfARootAdoptedClaimKeepsTheTokenHash(t *testing.T) {
 
 func TestFailoverARootAndATokenLookupRacingKeepOneClaim(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := newFailoverCluster(t)
-		a, b := c.pair(t)
+		c, a, b := newFailoverPair(t)
 		for _, m := range []*Manager{a, b} {
 			if err := m.PutTenant(t.Context(), tenants.TenantSpec{Name: "acme", Token: "tok-acme"}); err != nil {
 				t.Fatalf("put tenant: %v", err)
@@ -2150,18 +1982,14 @@ func TestFailoverARootAndATokenLookupRacingKeepOneClaim(t *testing.T) {
 		}
 		held, _ := b.byID(sb.ID)
 		rec, _, _ := c.reg.Get(t.Context(), sb.ID)
-		b.mu.Lock()
-		epoch := held.ArchiveEpoch
-		b.mu.Unlock()
+		epoch := b.epochOf(held)
 		if epoch != rec.Epoch {
 			t.Errorf("claim epoch %d, row epoch %d, want the claim on its row", epoch, rec.Epoch)
 		}
 		if err = b.rewriteArchiveRow(t.Context(), held, false); err != nil {
 			t.Errorf("row write after the race: %v", err)
 		}
-		if err = b.Release(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-			t.Fatalf("release: %v", err)
-		}
+		mustRelease(t, b, sb)
 		if n := b.TenantClaims()["acme"]; n != 0 {
 			t.Errorf("tenant acme counts %d claims after the release, want 0", n)
 		}
@@ -2179,10 +2007,8 @@ func TestFailoverAReleaseDuringAnAdoptionOnThisNodeLeavesNoPhantom(t *testing.T)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				c := newFailoverCluster(t)
-				a, b := c.pair(t)
-				sb := mustClaim(t, a, testKey)
-				mustArchive(t, a, sb)
+				c, a, b := newFailoverPair(t)
+				sb := archivedClaim(t, a, testKey)
 				c.expire("a")
 				reg := &hookRegistry{Registry: c.reg}
 				b.archives = reg
@@ -2206,15 +2032,11 @@ func TestFailoverAReleaseDuringAnAdoptionOnThisNodeLeavesNoPhantom(t *testing.T)
 				}
 				rec, ok, _ := c.reg.Get(t.Context(), sb.ID)
 				held, _ := b.byID(sb.ID)
-				b.mu.Lock()
-				epoch := held.ArchiveEpoch
-				b.mu.Unlock()
+				epoch := b.epochOf(held)
 				if !ok || rec.Owner != "b" || rec.Epoch != epoch || reg.takes.Load() != 1 || usageEventsOf(t, b, sb.ID) != "adopt" {
 					t.Fatalf("row %v %s@%d, claim epoch %d, takes %d, events %q, want one adoption on its row", ok, rec.Owner, rec.Epoch, epoch, reg.takes.Load(), usageEventsOf(t, b, sb.ID))
 				}
-				if err := b.Release(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-					t.Fatalf("release: %v", err)
-				}
+				mustRelease(t, b, sb)
 				if _, ok, _ = c.reg.Get(t.Context(), sb.ID); ok {
 					t.Error("the release left the row")
 				}
@@ -2243,10 +2065,8 @@ func TestFailoverLookupsSharingAnAdoptionAnswerWithTheirOwnCredential(t *testing
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				c := newFailoverCluster(t)
-				a, b := c.pair(t)
-				sb := mustClaim(t, a, testKey)
-				mustArchive(t, a, sb)
+				c, a, b := newFailoverPair(t)
+				sb := archivedClaim(t, a, testKey)
 				c.expire("a")
 				reg := &hookRegistry{Registry: c.reg}
 				b.archives = reg
@@ -2274,10 +2094,8 @@ func TestFailoverALookupFollowingARefusedAdoptionAdoptsWithItsOwnToken(t *testin
 	for _, wrong := range []int{0, 8} {
 		t.Run(fmt.Sprintf("%d_more_wrong_tokens", wrong), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				c := newFailoverCluster(t)
-				a, b := c.pair(t)
-				sb := mustClaim(t, a, testKey)
-				mustArchive(t, a, sb)
+				c, a, b := newFailoverPair(t)
+				sb := archivedClaim(t, a, testKey)
 				c.expire("a")
 				reg := &hookRegistry{Registry: c.reg}
 				b.archives = reg
@@ -2309,10 +2127,8 @@ func TestFailoverALookupFollowingARefusedAdoptionAdoptsWithItsOwnToken(t *testin
 }
 
 func TestFailoverHeldFenceDropsAnArchivedClaimAnotherNodeOwns(t *testing.T) {
-	c := newFailoverCluster(t)
-	a, b := c.pair(t)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	c, a, b := newFailoverPair(t)
+	sb := archivedClaim(t, a, testKey)
 	held, _ := a.byID(sb.ID)
 	if _, err := c.reg.Release(t.Context(), sb.ID, held.ArchiveEpoch, "a"); err != nil {
 		t.Fatalf("release: %v", err)
@@ -2335,10 +2151,8 @@ func TestFailoverHeldFenceDropsAnArchivedClaimAnotherNodeOwns(t *testing.T) {
 }
 
 func TestFailoverHeldFenceDropsAClaimWhoseRowIsOwnerless(t *testing.T) {
-	c := newFailoverCluster(t)
-	a, b := c.pair(t)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	c, a, b := newFailoverPair(t)
+	sb := archivedClaim(t, a, testKey)
 	held, _ := a.byID(sb.ID)
 	if _, err := c.reg.Release(t.Context(), sb.ID, held.ArchiveEpoch, "a"); err != nil {
 		t.Fatalf("release: %v", err)
@@ -2357,10 +2171,8 @@ func TestFailoverHeldFenceDropsAClaimWhoseRowIsOwnerless(t *testing.T) {
 }
 
 func TestFailoverHeldFenceLeavesAClaimMidTransition(t *testing.T) {
-	c := newFailoverCluster(t)
-	a, _ := c.pair(t)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	c, a, _ := newFailoverPair(t)
+	sb := archivedClaim(t, a, testKey)
 	held, _ := a.byID(sb.ID)
 	if _, err := c.reg.Release(t.Context(), sb.ID, held.ArchiveEpoch, "a"); err != nil {
 		t.Fatalf("release: %v", err)
@@ -2797,9 +2609,7 @@ func unnamedRow(t *testing.T, c *failoverCluster, m *Manager, sb *types.Sandbox,
 	if woke {
 		mustArchive(t, m, sb)
 		rec, _, _ := c.reg.Get(t.Context(), sb.ID)
-		if _, _, _, err := m.WakeAgentSocket(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-			t.Fatalf("wake: %v", err)
-		}
+		wakeForTest(t, m, sb)
 		return rec
 	}
 	hibernateClaim(t, m, sb)

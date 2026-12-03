@@ -27,13 +27,11 @@ const (
 func TestArchivePublishWindowPinsCheckpoint(t *testing.T) {
 	eng := newFakeEngine()
 	m := newTestManager(t, eng, archivePool(keepAnHour))
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
+	sb := hibernatedClaim(t, m, testKey)
 	stall := &stallingStore{Store: m.ckpts, published: make(chan string, 1), release: make(chan struct{})}
 	m.ckpts = stall
 
-	archived := make(chan error, 1)
-	go func() { archived <- m.archive(t.Context(), sb) }()
+	archived := goErr(func() error { return m.archive(t.Context(), sb) })
 	ck := <-stall.published
 
 	if ckpts, err := m.Checkpoints(t.Context(), ""); err != nil || len(ckpts) != 0 {
@@ -54,8 +52,7 @@ func TestArchivePublishWindowPinsCheckpoint(t *testing.T) {
 func TestArchivePublishesUnderTheSandboxLineage(t *testing.T) {
 	eng := newFakeEngine()
 	m := newTestManager(t, eng, archivePool(keepAnHour))
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
+	sb := hibernatedClaim(t, m, testKey)
 	rec := &lineageStore{Store: m.ckpts}
 	m.ckpts = rec
 	if err := m.archive(t.Context(), sb); err != nil {
@@ -69,13 +66,11 @@ func TestArchivePublishesUnderTheSandboxLineage(t *testing.T) {
 func TestArchiveWakeRehibernateWindowAborts(t *testing.T) {
 	eng := newFakeEngine()
 	m := newTestManager(t, eng, archivePool(keepAnHour))
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
+	sb := hibernatedClaim(t, m, testKey)
 	stall := &stallingStore{Store: m.ckpts, published: make(chan string, 1), release: make(chan struct{})}
 	m.ckpts = stall
 
-	archived := make(chan error, 1)
-	go func() { archived <- m.archive(t.Context(), sb) }()
+	archived := goErr(func() error { return m.archive(t.Context(), sb) })
 	ck := <-stall.published
 
 	if _, _, _, err := m.WakeAgentSocket(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
@@ -112,8 +107,7 @@ func TestArchiveWakeRehibernateWindowAborts(t *testing.T) {
 func TestArchiveNeverCapturesAGuestThatWokeBeforeItsExport(t *testing.T) {
 	eng := newFakeEngine()
 	m := newTestManager(t, eng, archivePool(keepAnHour))
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
+	sb := hibernatedClaim(t, m, testKey)
 	m.ckpts = &stagingStore{Store: m.ckpts, onStage: func() {
 		if _, _, release, err := m.WakeAgentSocket(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
 			t.Errorf("wake before the export: %v", err)
@@ -142,8 +136,7 @@ func TestArchiveCkHiddenAcrossNodes(t *testing.T) {
 		return mustManager(t, cfg, newFakeEngine())
 	}
 	mA, mB := mkMgr(), mkMgr()
-	sb := mustClaim(t, mA, testKey)
-	mustArchive(t, mA, sb)
+	sb := archivedClaim(t, mA, testKey)
 	ck := sb.ArchiveCk
 
 	if ckpts, err := mB.Checkpoints(t.Context(), ""); err != nil || len(ckpts) != 0 {
@@ -164,12 +157,7 @@ func TestArchiveCkHiddenAcrossNodes(t *testing.T) {
 
 func TestReconcileReclaimsOrphanArchiveCk(t *testing.T) {
 	eng := newFakeEngine()
-	dataDir := t.TempDir()
-	claims := map[string]*types.Sandbox{
-		"sb_mine": {ID: "sb_mine", VMName: "sbx-gone-1", Key: testKey, Token: "tok"},
-	}
-	seedClaims(t, dataDir, claims)
-	m := newTestManagerAt(t, eng, dataDir)
+	m := seededManager(t, eng, &types.Sandbox{ID: "sb_mine", VMName: "sbx-gone-1", Key: testKey, Token: "tok"})
 	seedArchiveCkBy(t, m, "", "ar_00000000000000aa", "sb_mine")
 	seedArchiveCkBy(t, m, "", "ar_00000000000000bb", "sb_elsewhere")
 
@@ -187,8 +175,7 @@ func TestReconcileReclaimsOrphanArchiveCk(t *testing.T) {
 func TestClaimCheckpointRefusesArchive(t *testing.T) {
 	eng := newFakeEngine()
 	m := newTestManager(t, eng, archivePool(keepAnHour))
-	sb := mustClaim(t, m, testKey)
-	mustArchive(t, m, sb)
+	sb := archivedClaim(t, m, testKey)
 
 	if _, err := m.ClaimCheckpoint(t.Context(), sb.ArchiveCk, ClaimOptions{}); !errors.Is(err, ErrUnknownCheckpoint) {
 		t.Errorf("branch from archive ck: %v, want ErrUnknownCheckpoint", err)
@@ -253,8 +240,7 @@ func TestArchiveLifecycleRoundTrip(t *testing.T) {
 func TestArchivedClaimRefusesCaptureVerbs(t *testing.T) {
 	eng := newFakeEngine()
 	m := newTestManager(t, eng, archivePool(keepAnHour))
-	sb := mustClaim(t, m, testKey)
-	mustArchive(t, m, sb)
+	sb := archivedClaim(t, m, testKey)
 	cred := Cred{Token: sb.Token}
 
 	if _, err := m.Checkpoint(t.Context(), sb.ID, cred, "", ""); !errors.Is(err, ErrArchived) {
@@ -278,10 +264,7 @@ func TestSweepExpiredCheckpointsIsANoopWithoutTTL(t *testing.T) {
 	eng := newFakeEngine()
 	m := newTestManager(t, eng, archivePool(keepAnHour))
 	sb := mustClaim(t, m, testKey)
-	ck, err := m.Checkpoint(t.Context(), sb.ID, Cred{Token: sb.Token}, "", "")
-	if err != nil {
-		t.Fatalf("Checkpoint: %v", err)
-	}
+	ck := mustCheckpoint(t, m, sb, "", "")
 	editView(m, func(v *configView) { v.ckptTTL = 0 })
 	m.sweepExpiredCheckpoints(t.Context())
 	if !ckExists(t, m, ck.ID) {
@@ -365,14 +348,9 @@ func TestArchiveWakeRegrantsTheClaimsLease(t *testing.T) {
 	eng := newFakeEngine()
 	m := newTestManager(t, eng, archivePool(keepAnHour))
 	setTenantCaps(t, m, map[string]int{"acme": 0})
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{TTL: 2 * time.Hour, Tenant: "acme"})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
+	sb := mustProvision(t, m, testKey, ClaimOptions{TTL: 2 * time.Hour, Tenant: "acme"})
 	mustArchive(t, m, sb)
-	if _, _, _, err := m.WakeAgentSocket(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-		t.Fatalf("wake: %v", err)
-	}
+	wakeForTest(t, m, sb)
 	lease := time.Until(m.deadlineOf(sb))
 	if lease < time.Hour || lease > 2*time.Hour {
 		t.Errorf("lease after the wake = %v, want the 2h the claim asked for", lease)
@@ -391,10 +369,7 @@ func TestAnArchivedWakeWhoseClonesStaySilentColdBootsTheLastClone(t *testing.T) 
 		t.Run(tt.name, func(t *testing.T) {
 			eng := newFakeEngine()
 			m := newTestManager(t, eng, archivePool(keepAnHour))
-			sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{TTL: time.Hour, Env: types.Env{"A": {Value: "a"}}})
-			if err != nil {
-				t.Fatalf("claim: %v", err)
-			}
+			sb := mustProvision(t, m, testKey, ClaimOptions{TTL: time.Hour, Env: types.Env{"A": {Value: "a"}}})
 			mustArchive(t, m, sb)
 			ck, clonesBefore := sb.ArchiveCk, eng.cloneCount()
 			eng.probeFails = tt.probeFails
@@ -431,8 +406,7 @@ func TestAnArchivedWakeWhoseClonesStaySilentColdBootsTheLastClone(t *testing.T) 
 func TestAnArchivedWakeWhoseCloneCannotBeStoppedKeepsTheArchive(t *testing.T) {
 	eng := newFakeEngine()
 	m := newTestManager(t, eng, archivePool(keepAnHour))
-	sb := mustClaim(t, m, testKey)
-	mustArchive(t, m, sb)
+	sb := archivedClaim(t, m, testKey)
 	ck, clonesBefore := sb.ArchiveCk, eng.cloneCount()
 	eng.probeFails, eng.stopErr = wakeRestoreTries, errors.New("stop failed")
 
@@ -462,8 +436,7 @@ func TestAnArchivedWakeWhoseCloneCannotBeStoppedKeepsTheArchive(t *testing.T) {
 func TestAnArchivedWakeWhoseColdBootFailsLeavesTheClaimToLiveness(t *testing.T) {
 	eng := newFakeEngine()
 	m := newTestManager(t, eng, archivePool(keepAnHour))
-	sb := mustClaim(t, m, testKey)
-	mustArchive(t, m, sb)
+	sb := archivedClaim(t, m, testKey)
 	ck, clonesBefore := sb.ArchiveCk, eng.cloneCount()
 	eng.probeFails = wakeRestoreTries + 1
 
@@ -501,9 +474,7 @@ func TestAnArchivedWakeGivesAClaimWithNoImageTheClonesImage(t *testing.T) {
 	m.mu.Unlock()
 	mustArchive(t, m, sb)
 
-	if _, _, _, err := m.WakeAgentSocket(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-		t.Fatalf("wake: %v", err)
-	}
+	wakeForTest(t, m, sb)
 	if got, _ := m.byID(sb.ID); want == "" || got.ImageID != want {
 		t.Errorf("image %q, want the clone's %q", got.ImageID, want)
 	}
@@ -576,10 +547,7 @@ func TestArchiveDeleteRetryAfterRestart(t *testing.T) {
 					t.Fatal("failed deletion did not retain the checkpoint and cleanup marker")
 				}
 
-				m2 := newTestManagerAt(t, eng, dataDir, archivePool(keepAnHour))
-				if err := m2.Reconcile(t.Context()); err != nil {
-					t.Fatalf("Reconcile: %v", err)
-				}
+				m2 := restartedAt(t, eng, dataDir, archivePool(keepAnHour))
 				if ckExists(t, m2, ck) || archiveCkMarked(m2, ck) {
 					t.Fatal("restart did not finish archive deletion")
 				}
@@ -594,16 +562,13 @@ func TestArchiveDeleteRetryAfterRestart(t *testing.T) {
 func TestArchiveWakeDeleteFailureRetries(t *testing.T) {
 	eng := newFakeEngine()
 	m := newTestManager(t, eng, archivePool(keepAnHour))
-	sb := mustClaim(t, m, testKey)
-	mustArchive(t, m, sb)
+	sb := archivedClaim(t, m, testKey)
 	ck := sb.ArchiveCk
 	base := m.ckpts
 	failed := &failingDeleteStore{Store: base, attempts: make(chan string, 1)}
 	m.ckpts = failed
 
-	if _, _, _, err := m.WakeAgentSocket(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-		t.Fatalf("wake: %v", err)
-	}
+	wakeForTest(t, m, sb)
 	select {
 	case got := <-failed.attempts:
 		if got != ck {
@@ -626,8 +591,7 @@ func TestArchiveWakeDeleteFailureRetries(t *testing.T) {
 func TestArchiveWakeRequiresDeleteMarker(t *testing.T) {
 	eng := newFakeEngine()
 	m := newTestManager(t, eng, archivePool(keepAnHour))
-	sb := mustClaim(t, m, testKey)
-	mustArchive(t, m, sb)
+	sb := archivedClaim(t, m, testKey)
 	ck := sb.ArchiveCk
 	blocker := filepath.Join(m.dataDir, archiveDeleteDir)
 	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
@@ -668,8 +632,7 @@ func TestArchiveRemovalCommitPinsCheckpoint(t *testing.T) {
 		t.Run(action, func(t *testing.T) {
 			eng := newFakeEngine()
 			m := newTestManager(t, eng, archivePool(keepAnHour))
-			sb := mustClaim(t, m, testKey)
-			mustArchive(t, m, sb)
+			sb := archivedClaim(t, m, testKey)
 			id, token, ck := sb.ID, sb.Token, sb.ArchiveCk
 			if action == testArchiveReap {
 				expire(m, sb)
@@ -768,8 +731,7 @@ func TestArchiveRemovalRequiresDeleteMarker(t *testing.T) {
 func TestArchiveDeleteRetryRechecksWakeRollback(t *testing.T) {
 	eng := newFakeEngine()
 	m := newTestManager(t, eng, archivePool(keepAnHour))
-	sb := mustClaim(t, m, testKey)
-	mustArchive(t, m, sb)
+	sb := archivedClaim(t, m, testKey)
 	id, token, ck := sb.ID, sb.Token, sb.ArchiveCk
 
 	m.store.writeMu.Lock()
@@ -825,8 +787,7 @@ func TestIdleOnceSkipsArchived(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		eng := newFakeEngine()
 		m := newTestManager(t, eng, archivePool(keepAnHour))
-		sb := mustClaim(t, m, testKey)
-		mustArchive(t, m, sb)
+		sb := archivedClaim(t, m, testKey)
 		hibBefore := eng.hibernateCount()
 		backdate(m, sb, time.Hour)
 
@@ -873,8 +834,7 @@ func TestArchivePersistFailureRollsBack(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		eng := newFakeEngine()
 		m := newTestManager(t, eng, archivePool(keepAnHour))
-		sb := mustClaim(t, m, testKey)
-		hibernateClaim(t, m, sb)
+		sb := hibernatedClaim(t, m, testKey)
 		snap, vm := sb.HibernateSnap, sb.VMName
 		breakStore(t, m)
 
@@ -946,8 +906,7 @@ func TestArchivedClaimRollsBackOnPersistFailure(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				m := newTestManager(t, newFakeEngine(), archivePool(keepAnHour))
-				sb := mustClaim(t, m, testKey)
-				mustArchive(t, m, sb)
+				sb := archivedClaim(t, m, testKey)
 				ck := sb.ArchiveCk
 				if tt.setup != nil {
 					tt.setup(m, sb)
@@ -968,8 +927,7 @@ func TestArchiveOnceSkipsInFlight(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		eng := newFakeEngine()
 		m := newTestManager(t, eng, archivePool(keepAnHour))
-		sb := mustClaim(t, m, testKey)
-		hibernateClaim(t, m, sb)
+		sb := hibernatedClaim(t, m, testKey)
 		backdate(m, sb, time.Hour)
 
 		m.mu.Lock()
@@ -1042,8 +1000,7 @@ func TestAClaimWokenWhileItWaitsForItsArchiveRenews(t *testing.T) {
 func TestArchiveWakeEvictsRecLock(t *testing.T) {
 	eng := newFakeEngine()
 	m := newTestManager(t, eng, archivePool(keepAnHour))
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
+	sb := hibernatedClaim(t, m, testKey)
 	base := lockCount(m)
 	if err := m.archive(t.Context(), sb); err != nil {
 		t.Fatalf("archive: %v", err)

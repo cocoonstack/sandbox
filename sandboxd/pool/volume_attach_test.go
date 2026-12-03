@@ -16,12 +16,9 @@ func TestAttachOnlyClaimAttachesWithoutMounting(t *testing.T) {
 	eng := newFakeEngine()
 	m := newVolumeManager(t, eng, []config.VolumeSpec{{Name: "scratch", Path: path, Writable: true}})
 
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Volumes: []types.Volume{
+	sb := mustProvision(t, m, testKey, ClaimOptions{Volumes: []types.Volume{
 		{Name: "scratch", Mode: types.VolumeModeRW, AttachOnly: true},
 	}})
-	if err != nil {
-		t.Fatalf("ClaimProvision: %v", err)
-	}
 	want := []types.Volume{{Name: "scratch", Mode: types.VolumeModeRW, AttachOnly: true}}
 	if !slices.Equal(sb.Volumes, want) {
 		t.Errorf("applied volumes=%v, want %v", sb.Volumes, want)
@@ -39,9 +36,7 @@ func TestAttachOnlyClaimAttachesWithoutMounting(t *testing.T) {
 		t.Errorf("registry=%+v, want the writer counted", holders)
 	}
 
-	if err := m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-		t.Fatalf("Release: %v", err)
-	}
+	mustRelease(t, m, sb)
 	if ops := eng.volumeOpsLog(); slices.ContainsFunc(ops, func(op string) bool {
 		return strings.HasPrefix(op, "umount:") || op == "sync"
 	}) {
@@ -76,10 +71,7 @@ func TestAttachOnlyClaimAttachesEveryVolumeConcurrently(t *testing.T) {
 		}
 		rendezvousAttaches(eng, len(requested))
 
-		sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Volumes: requested})
-		if err != nil {
-			t.Fatalf("ClaimProvision: %v", err)
-		}
+		sb := mustProvision(t, m, testKey, ClaimOptions{Volumes: requested})
 		if !slices.Equal(sb.Volumes, requested) {
 			t.Errorf("volumes=%v, want the request order %v", sb.Volumes, requested)
 		}
@@ -109,11 +101,10 @@ func TestClaimProvisionAttachFailureKeepsHoldsUntilRemoval(t *testing.T) {
 		{Name: "broken", AttachOnly: true},
 	}
 
-	claimErr := make(chan error, 1)
-	go func() {
+	claimErr := goErr(func() error {
 		_, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Volumes: requested})
-		claimErr <- err
-	}()
+		return err
+	})
 	attaches.Wait()
 	vmName, vmCount := soleVM(eng)
 	eng.mu.Lock()
@@ -170,11 +161,10 @@ func TestFinalizeQuotaFailureKeepsHoldsUntilRemoval(t *testing.T) {
 	attaches := rendezvousAttaches(eng, 2)
 	writable := []types.Volume{{Name: "scratch", Mode: types.VolumeModeRW}}
 
-	claimErr := make(chan error, 1)
-	go func() {
+	claimErr := goErr(func() error {
 		_, provisionErr := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Volumes: writable})
-		claimErr <- provisionErr
-	}()
+		return provisionErr
+	})
 	waitFor(t, func() bool { return slices.Contains(eng.volumeOpsLog(), "attach:scratch") })
 	vmName, vmCount := soleVM(eng, filler.VMName)
 	editView(m, func(v *configView) { v.maxClaims = 1 })
@@ -207,9 +197,7 @@ func TestFinalizeQuotaFailureKeepsHoldsUntilRemoval(t *testing.T) {
 		t.Errorf("claim against the surviving VM: %v, want ErrVolumeBusy", err)
 	}
 
-	eng.mu.Lock()
-	eng.removeErrFor = ""
-	eng.mu.Unlock()
+	eng.edit(func() { eng.removeErrFor = "" })
 	m.retryRemovals(t.Context()).Wait()
 
 	if !eng.removed(vmName) {
@@ -237,17 +225,14 @@ func TestFinalizeTenantQuotaFailureQuiescesAndUncountsTenant(t *testing.T) {
 	}
 	attaches := rendezvousAttaches(eng, 2)
 
-	claimErr := make(chan error, 1)
-	go func() {
+	claimErr := goErr(func() error {
 		_, provisionErr := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Tenant: "acme", Volumes: []types.Volume{{Name: "scratch", Mode: types.VolumeModeRW}}})
-		claimErr <- provisionErr
-	}()
+		return provisionErr
+	})
 	waitFor(t, func() bool { return slices.Contains(eng.volumeOpsLog(), "attach:scratch") })
 	vmName, _ := soleVM(eng, filler.VMName)
 	setTenantCaps(t, m, map[string]int{"acme": 1})
-	eng.mu.Lock()
-	eng.attachRendezvous = nil
-	eng.mu.Unlock()
+	eng.edit(func() { eng.attachRendezvous = nil })
 	attaches.Done()
 	err = <-claimErr
 
@@ -303,9 +288,7 @@ func TestAttachOnlyClaimKeepsAdmissionExclusion(t *testing.T) {
 func TestAttachOnlyReadOnlyClaimRefusesDirtyImage(t *testing.T) {
 	path := writeVolumeImage(t, "scratch.img", "data")
 	m := newVolumeManager(t, newFakeEngine(), []config.VolumeSpec{{Name: "scratch", Path: path, Writable: true}})
-	if err := markVolumeDirty(path); err != nil {
-		t.Fatalf("mark dirty: %v", err)
-	}
+	mustMarkDirty(t, path)
 
 	_, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Volumes: []types.Volume{{Name: "scratch", AttachOnly: true}}})
 	if !errors.Is(err, ErrVolumeNeedsRecovery) {
@@ -402,9 +385,7 @@ func assertHoldsUntilRetry(t *testing.T, m *Manager, eng *fakeEngine, vmName str
 	if _, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Volumes: writer}); !errors.Is(err, ErrVolumeBusy) {
 		t.Errorf("claim against surviving VM %s: %v, want ErrVolumeBusy", vmName, err)
 	}
-	eng.mu.Lock()
-	eng.removeErrFor = ""
-	eng.mu.Unlock()
+	eng.edit(func() { eng.removeErrFor = "" })
 	m.retryRemovals(t.Context()).Wait()
 	if !eng.removed(vmName) {
 		t.Errorf("removes=%v, want %s drained", eng.removedNames(), vmName)

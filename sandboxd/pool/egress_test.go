@@ -128,10 +128,7 @@ func TestClaimRecordsItsPolicyLayer(t *testing.T) {
 		t.Errorf("pooled claim layer %q, want %q", sb.Layer, types.LayerPooled)
 	}
 	unpooled := tplKey("promoted-name")
-	sb, err := m.ClaimProvision(t.Context(), unpooled, ClaimOptions{TTL: time.Hour, Tenant: "acme"})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
+	sb := mustProvision(t, m, unpooled, ClaimOptions{TTL: time.Hour, Tenant: "acme"})
 	if sb.Layer != types.LayerUnpooled {
 		t.Errorf("unpooled claim layer %q, want %q", sb.Layer, types.LayerUnpooled)
 	}
@@ -226,12 +223,9 @@ func TestArmFailureEndsTheClaimEventsBeforeTheTeardown(t *testing.T) {
 	stall := make(chan struct{})
 	unstall := sync.OnceFunc(func() { close(stall) })
 	t.Cleanup(unstall)
-	eng.mu.Lock()
-	eng.removeStall = stall
-	eng.mu.Unlock()
+	eng.edit(func() { eng.removeStall = stall })
 	sbs := []*types.Sandbox{{VMName: "sbx-ok", Key: testKey}, {VMName: "sbx-eg", Key: egKey}}
-	done := make(chan error, 1)
-	go func() { done <- m.finalizeBatch(t.Context(), sbs, time.Minute, "", false, nil) }()
+	done := goErr(func() error { return m.finalizeBatch(t.Context(), sbs, time.Minute, "", false, nil) })
 	waitFor(t, func() bool {
 		raw, _ := os.ReadFile(filepath.Join(m.dataDir, usage.JournalFile))
 		return strings.Count(string(raw), `"ev":"release"`) == len(sbs)
@@ -316,9 +310,7 @@ func TestQuarantineFailedRemoveStaysUnswept(t *testing.T) {
 	eng.vms["sbx-q1"] = "/run/sbx-q1.sock"
 	m := egressManager(t, eng, config.PoolSpec{PoolKey: egKey, Egress: egPolicy})
 	sb := &types.Sandbox{ID: "sb_q1", VMName: "sbx-q1", Key: egKey, TAP: "tap-q1"}
-	m.mu.Lock()
-	m.addClaimLocked(sb)
-	m.mu.Unlock()
+	addClaim(m, sb)
 	live := map[string]types.VMRecord{"sbx-q1": {Config: types.VMConfig{Name: "sbx-q1"}, State: vmStateRunning}}
 	removed := map[string]bool{}
 
@@ -386,9 +378,7 @@ func TestSetPoolsPreservesEgressPolicy(t *testing.T) {
 func TestEgressLaneCannotForkOrCheckpoint(t *testing.T) {
 	m := egressManager(t, newFakeEngine(), config.PoolSpec{PoolKey: egKey, Egress: egPolicy})
 	sb := &types.Sandbox{ID: "sb_egb", Key: egKey, Token: "tok", VMName: "sbx-egb"}
-	m.mu.Lock()
-	m.addClaimLocked(sb)
-	m.mu.Unlock()
+	addClaim(m, sb)
 	if _, err := m.Fork(t.Context(), sb.ID, Cred{Token: "tok"}, 1, time.Minute, "", ""); !errors.Is(err, ErrNoEgressFork) {
 		t.Errorf("Fork on egress lane: got %v, want ErrNoEgressFork", err)
 	}
@@ -437,9 +427,7 @@ func TestTrimmedWarmVMClosesItsDoors(t *testing.T) {
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("refill did not bind the door: %v", err)
 	}
-	if err := m.SetPools(t.Context(), []config.PoolSpec{{PoolKey: testKey}}); err != nil {
-		t.Fatalf("SetPools: %v", err)
-	}
+	mustSetPools(t, m, []config.PoolSpec{{PoolKey: testKey}})
 	waitFor(t, func() bool { return eng.removed(warm.VMName) })
 	if _, err := os.Stat(path); err == nil {
 		t.Error("door socket survives its VM")
@@ -452,10 +440,7 @@ func TestAPromotedTemplatesCloneEgressesAsItsSourcePool(t *testing.T) {
 	pol := &egress.Policy{Socks5: true, Allow: []egress.Rule{{Host: "example.com"}}}
 	m := egressManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 1, Egress: pol})
 	parent := mustClaim(t, m, testKey)
-	key, _, err := m.Promote(t.Context(), parent.ID, Cred{Token: parent.Token}, "tpl:egress", "")
-	if err != nil {
-		t.Fatalf("promote: %v", err)
-	}
+	key, _ := mustPromote(t, m, parent, "tpl:egress", "")
 
 	clone, err := m.ClaimProvision(t.Context(), key, ClaimOptions{RequirePromoted: true})
 	if err != nil {
@@ -501,10 +486,7 @@ func TestAPromotedTemplatesCloneInterceptsAsItsSourcePool(t *testing.T) {
 	eng.sockRoot = outboundtest.SockRoot(t)
 	m := egressManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 1, Egress: interceptPolicy()})
 	parent := mustClaim(t, m, testKey)
-	key, _, err := m.Promote(t.Context(), parent.ID, Cred{Token: parent.Token}, "tpl:intercept", "")
-	if err != nil {
-		t.Fatalf("promote: %v", err)
-	}
+	key, _ := mustPromote(t, m, parent, "tpl:intercept", "")
 	clone, err := m.ClaimProvision(t.Context(), key, ClaimOptions{RequirePromoted: true})
 	if err != nil {
 		t.Fatalf("claim the template: %v", err)
@@ -530,10 +512,7 @@ func TestAClaimWithoutEgressGetsNoDoorsWhateverItsPolicy(t *testing.T) {
 		t.Fatalf("warm claim: %v", err)
 	}
 	parent := mustClaim(t, m, testKey)
-	key, _, err := m.Promote(t.Context(), parent.ID, Cred{Token: parent.Token}, "tpl:closed", "")
-	if err != nil {
-		t.Fatalf("promote: %v", err)
-	}
+	key, _ := mustPromote(t, m, parent, "tpl:closed", "")
 	clone, err := m.ClaimProvision(t.Context(), key, ClaimOptions{RequirePromoted: true, NoEgress: true})
 	if err != nil {
 		t.Fatalf("claim the template: %v", err)

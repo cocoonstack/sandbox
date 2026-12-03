@@ -18,9 +18,7 @@ func TestEffectiveTargetTracksDemand(t *testing.T) {
 		t.Fatalf("quiet pool target %d, want the floor", got)
 	}
 
-	for i := range 60 {
-		p.noteArrival(now.Add(time.Duration(i) * 100 * time.Millisecond))
-	}
+	noteArrivals(p, now, 60, 100*time.Millisecond)
 	sustainedEnd := now.Add(6 * time.Second)
 	if got := p.effectiveTarget(sustainedEnd); got != 8 {
 		t.Errorf("sustained 10/s target %d, want warmMax 8", got)
@@ -50,9 +48,7 @@ func TestEffectiveTargetIgnoresATwoClaimBurst(t *testing.T) {
 func TestEffectiveTargetForgetsRateAcrossSilence(t *testing.T) {
 	now := time.Now()
 	p := &pool{key: types.PoolKey{}, floor: 2, warmMax: 8, lead: 500 * time.Millisecond}
-	for i := range 60 {
-		p.noteArrival(now.Add(time.Duration(i) * 100 * time.Millisecond))
-	}
+	noteArrivals(p, now, 60, 100*time.Millisecond)
 	if got := p.effectiveTarget(now.Add(6 * time.Second)); got != 8 {
 		t.Fatalf("sustained target %d, want warmMax 8", got)
 	}
@@ -68,9 +64,7 @@ func TestEffectiveTargetForgetsRateAcrossSilence(t *testing.T) {
 func TestEffectiveTargetOffWithoutWarmMax(t *testing.T) {
 	now := time.Now()
 	p := &pool{floor: 1, lead: time.Second}
-	for i := range 50 {
-		p.noteArrival(now.Add(time.Duration(i) * 10 * time.Millisecond))
-	}
+	noteArrivals(p, now, 50, 10*time.Millisecond)
 	if got := p.effectiveTarget(now.Add(time.Second)); got != 1 {
 		t.Errorf("target %d with warm_max unset, want the static floor", got)
 	}
@@ -79,9 +73,7 @@ func TestEffectiveTargetOffWithoutWarmMax(t *testing.T) {
 func TestEffectiveTargetGrowsAnEmptyPoolAndReturnsItToEmpty(t *testing.T) {
 	now := time.Now()
 	p := &pool{key: types.PoolKey{}, warmMax: 8}
-	for i := range 60 {
-		p.noteArrival(now.Add(time.Duration(i) * 100 * time.Millisecond))
-	}
+	noteArrivals(p, now, 60, 100*time.Millisecond)
 	busy := now.Add(6 * time.Second)
 	if got := p.effectiveTarget(busy); got != 1 {
 		t.Fatalf("target %d under demand with no measured lead, want 1 so a refill can measure it", got)
@@ -110,9 +102,7 @@ func TestRefillGrowsAnEmptyPoolOnDemand(t *testing.T) {
 	p.goldenDir = "/goldens/x"
 	start := time.Now().Add(-3 * time.Second)
 	m.mu.Lock()
-	for i := range 30 {
-		p.noteArrival(start.Add(time.Duration(i) * 100 * time.Millisecond))
-	}
+	noteArrivals(p, start, 30, 100*time.Millisecond)
 	m.mu.Unlock()
 
 	m.refillOnce(t.Context())
@@ -162,9 +152,7 @@ func TestShrinkRestartsTheDwellWhenDemandReturns(t *testing.T) {
 	p := warmPool(4)
 	p.shrink(now)
 
-	for i := range 60 {
-		p.noteArrival(now.Add(time.Duration(i) * 100 * time.Millisecond))
-	}
+	noteArrivals(p, now, 60, 100*time.Millisecond)
 	hot := now.Add(6 * time.Second)
 	if trimmed := p.shrink(hot); trimmed != nil || !p.overTargetSince.IsZero() {
 		t.Fatalf("trimmed %v with the target back at warmMax, want the dwell cleared", trimmed)

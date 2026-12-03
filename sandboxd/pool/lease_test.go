@@ -544,9 +544,7 @@ func TestLeaseUnfenceOfManyClaimsLiftsInsideTheWindowOverASlowRegistry(t *testin
 				t.Fatalf("put: %v", err)
 			}
 			sb.ArchiveEpoch = epoch
-			a.mu.Lock()
-			a.addClaimLocked(sb)
-			a.mu.Unlock()
+			addClaim(a, sb)
 			sbs[i] = sb
 		}
 		a.archives = &slowRegistry{Registry: c.reg, rtt: 100 * time.Millisecond}
