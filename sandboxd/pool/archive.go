@@ -88,6 +88,10 @@ func (m *Manager) archivingLocked(sb *types.Sandbox) bool {
 	return marked && (!taken || !runningShaped(sb))
 }
 
+func (m *Manager) archiveTakenLocked(id string) bool {
+	return m.archiving[id] && !m.evacuatingLocked(id)
+}
+
 func (m *Manager) markArchiveTakenLocked(id string) {
 	if _, marked := m.archiving[id]; marked {
 		m.archiving[id] = true
@@ -113,12 +117,14 @@ func (m *Manager) archive(ctx context.Context, sb *types.Sandbox) (err error) {
 	}
 	sb.Transition.Lock()
 	err = m.resolveIntent(ctx, sb)
-	snap := sb.HibernateSnap
+	m.mu.Lock()
+	snap, taken := sb.HibernateSnap, m.archiveTakenLocked(sb.ID)
+	m.mu.Unlock()
 	sb.Transition.Unlock()
 	if err != nil {
 		return fmt.Errorf("archive %s: settle intent: %w", sb.ID, err)
 	}
-	if snap == "" {
+	if snap == "" || taken {
 		return errWokeMeanwhile
 	}
 	if err = m.checkArchiveRow(ctx, sb.ID); err != nil {

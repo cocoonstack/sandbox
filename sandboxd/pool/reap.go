@@ -173,7 +173,7 @@ func (m *Manager) archivesAtDeadline(sb *types.Sandbox) bool {
 func (m *Manager) pauseArchive(ctx context.Context, sb *types.Sandbox) error {
 	sb.Transition.Lock()
 	m.mu.Lock()
-	live := m.holdsLocked(sb) && sb.ArchiveCk == ""
+	live := m.holdsLocked(sb) && sb.ArchiveCk == "" && !m.archiveTakenLocked(sb.ID)
 	m.mu.Unlock()
 	var err error
 	if live {

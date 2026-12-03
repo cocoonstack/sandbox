@@ -171,90 +171,92 @@ func TestAWakeOfAClaimWhoseArchiveJobIsTearingDownIsNotArchiving(t *testing.T) {
 	})
 }
 
-func TestAReapPauseOfAClaimAWakeTookStaysArchiving(t *testing.T) {
+func TestAReapPauseLeavesAClaimAWakeTookSinceItWasMarked(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		eng := newFakeEngine()
-		m := newTestManager(t, eng, archivePool(keepAnHour))
-		sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{TTL: time.Hour, OnExpire: types.ExpireArchive})
-		if err != nil {
-			t.Fatalf("claim: %v", err)
-		}
-		m.mu.Lock()
-		m.archiving[sb.ID] = false
-		m.mu.Unlock()
+		m, sb := newExpiredArchiveClaim(t, eng)
+		markArchiving(m, sb)
 		hibernateClaim(t, m, sb)
-		if err := m.Wake(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-			t.Fatalf("wake: %v", err)
-		}
-		paused := make(chan struct{})
-		eng.mu.Lock()
-		eng.hibernateStall = paused
-		eng.mu.Unlock()
-		stall := &stallingStore{Store: m.ckpts, published: make(chan string, 1), release: make(chan struct{})}
-		m.ckpts = stall
-		done := make(chan error, 1)
-		go func() { done <- m.pauseArchive(t.Context(), sb) }()
-		synctest.Wait()
-		m.mu.Lock()
-		pending := sb.PendingSnap
-		m.mu.Unlock()
-		if pending == "" {
-			t.Fatal("the pause is not held after its hibernate intent")
-		}
-		if _, err := m.Renew(t.Context(), sb.ID, Cred{Token: sb.Token}, 24*time.Hour, ""); !errors.Is(err, ErrArchived) {
-			t.Errorf("renew mid-hibernate: %v, want ErrArchived", err)
-		}
+		lease := wakeLapsedClaim(t, m, sb)
+		hibernates, exports := len(eng.hibernates), eng.exportCount()
 
-		close(paused)
-		<-stall.published
-		if _, err := m.Renew(t.Context(), sb.ID, Cred{Token: sb.Token}, 24*time.Hour, ""); !errors.Is(err, ErrArchived) {
-			t.Errorf("renew mid-export: %v, want ErrArchived", err)
-		}
-
-		close(stall.release)
-		if err := <-done; err != nil {
-			t.Fatalf("pause archive: %v", err)
+		if err := m.pauseArchive(t.Context(), sb); !errors.Is(err, errWokeMeanwhile) {
+			t.Errorf("pause archive: %v, want errWokeMeanwhile", err)
 		}
 		m.mu.Lock()
-		archived, deadline := sb.ArchiveCk, sb.Deadline
+		_, marked := m.archiving[sb.ID]
+		running, deadline := runningShaped(sb), sb.Deadline
 		m.mu.Unlock()
-		if retention := time.Now().Add(keepAnHour * time.Second); archived == "" || !deadline.Equal(retention) {
-			t.Errorf("after the export ck=%q deadline %v, want archived with the retention deadline %v", archived, deadline, retention)
+		if len(eng.hibernates) != hibernates || eng.exportCount() != exports {
+			t.Errorf("hibernates %d exports %d, want %d and %d: the job must leave the claim", len(eng.hibernates), eng.exportCount(), hibernates, exports)
+		}
+		if marked || !running || !deadline.Equal(lease) {
+			t.Errorf("after the job mark=%t running=%t deadline %v, want no mark and the claim running with the wake's lease %v", marked, running, deadline, lease)
+		}
+
+		granted, err := m.Renew(t.Context(), sb.ID, Cred{Token: sb.Token}, 24*time.Hour, "")
+		if err != nil {
+			t.Fatalf("renew after the job: %v", err)
+		}
+		m.mu.Lock()
+		deadline = sb.Deadline
+		m.mu.Unlock()
+		if !deadline.Equal(granted) {
+			t.Errorf("deadline %v, want the granted %v", deadline, granted)
 		}
 	})
 }
 
-func TestAnArchiveOfAClaimAWakeTookAndHibernatedAgainStaysArchiving(t *testing.T) {
+func TestAnArchiveLeavesAClaimAWakeTookSinceItWasMarked(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		m := newTestManager(t, newFakeEngine(), archivePool(keepAnHour))
-		sb := mustClaim(t, m, testKey)
+		eng := newFakeEngine()
+		m, sb := newExpiredArchiveClaim(t, eng)
+		hibernateClaim(t, m, sb)
+		markArchiving(m, sb)
+		lease := wakeLapsedClaim(t, m, sb)
 		hibernateClaim(t, m, sb)
 		m.mu.Lock()
-		m.archiving[sb.ID] = false
+		snap := sb.HibernateSnap
 		m.mu.Unlock()
-		if err := m.Wake(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-			t.Fatalf("wake: %v", err)
-		}
-		hibernateClaim(t, m, sb)
-		stall := &stallingStore{Store: m.ckpts, published: make(chan string, 1), release: make(chan struct{})}
-		m.ckpts = stall
-		done := make(chan error, 1)
-		go func() { done <- m.archive(t.Context(), sb) }()
-		<-stall.published
-
+		exports := eng.exportCount()
 		if _, err := m.Renew(t.Context(), sb.ID, Cred{Token: sb.Token}, time.Hour, ""); !errors.Is(err, ErrArchived) {
-			t.Errorf("renew mid-export: %v, want ErrArchived", err)
+			t.Errorf("renew of the hibernated claim before the job: %v, want ErrArchived", err)
 		}
 
-		close(stall.release)
-		if err := <-done; err != nil {
-			t.Fatalf("archive: %v", err)
+		if err := m.archive(t.Context(), sb); !errors.Is(err, errWokeMeanwhile) {
+			t.Errorf("archive: %v, want errWokeMeanwhile", err)
+		}
+		m.mu.Lock()
+		_, marked := m.archiving[sb.ID]
+		archived, kept, deadline := sb.ArchiveCk, sb.HibernateSnap, sb.Deadline
+		m.mu.Unlock()
+		if marked || archived != "" || kept != snap || eng.exportCount() != exports {
+			t.Errorf("after the job mark=%t ck=%q snap=%q exports %d, want no mark, not archived, snap %q, %d exports", marked, archived, kept, eng.exportCount(), snap, exports)
+		}
+		if !deadline.Equal(lease) {
+			t.Errorf("deadline %v, want the wake's lease %v, not the retention deadline", deadline, lease)
+		}
+	})
+}
+
+func TestAReapPauseOfAClaimUnderEvacuationArchivesItThoughAWakeTookIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m, sb := newExpiredArchiveClaim(t, newFakeEngine())
+		markArchiving(m, sb)
+		hibernateClaim(t, m, sb)
+		wakeLapsedClaim(t, m, sb)
+		m.mu.Lock()
+		m.evac = &evacuation{pending: map[string]*types.Sandbox{sb.ID: sb}, stop: func() {}}
+		m.mu.Unlock()
+
+		if err := m.pauseArchive(t.Context(), sb); err != nil {
+			t.Fatalf("pause archive: %v", err)
 		}
 		m.mu.Lock()
 		archived := sb.ArchiveCk
 		m.mu.Unlock()
 		if archived == "" {
-			t.Error("the held export did not archive the claim")
+			t.Error("the evacuation's pause did not archive the claim")
 		}
 	})
 }
@@ -307,4 +309,35 @@ func newArchiveDueClaim(t *testing.T, eng *fakeEngine) (*Manager, *types.Sandbox
 	hibernateClaim(t, m, sb)
 	backdate(m, sb, time.Hour)
 	return m, sb
+}
+
+func newExpiredArchiveClaim(t *testing.T, eng *fakeEngine) (*Manager, *types.Sandbox) {
+	t.Helper()
+	m := newTestManager(t, eng, archivePool(keepAnHour))
+	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{TTL: 2 * time.Hour, OnExpire: types.ExpireArchive})
+	if err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	expire(m, sb)
+	return m, sb
+}
+
+func markArchiving(m *Manager, sb *types.Sandbox) {
+	m.mu.Lock()
+	m.archiving[sb.ID] = false
+	m.mu.Unlock()
+}
+
+func wakeLapsedClaim(t *testing.T, m *Manager, sb *types.Sandbox) time.Time {
+	t.Helper()
+	if err := m.Wake(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
+		t.Fatalf("wake: %v", err)
+	}
+	m.mu.Lock()
+	lease := sb.Deadline
+	m.mu.Unlock()
+	if !lease.After(time.Now()) {
+		t.Fatalf("lease %v after the wake, want the lapsed lease renewed", lease)
+	}
+	return lease
 }
