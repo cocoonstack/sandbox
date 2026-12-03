@@ -173,7 +173,8 @@ func TestAWakeOfAClaimWhoseArchiveJobIsTearingDownIsNotArchiving(t *testing.T) {
 
 func TestAReapPauseOfAClaimAWakeTookStaysArchiving(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		m := newTestManager(t, newFakeEngine(), archivePool(keepAnHour))
+		eng := newFakeEngine()
+		m := newTestManager(t, eng, archivePool(keepAnHour))
 		sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{TTL: time.Hour, OnExpire: types.ExpireArchive})
 		if err != nil {
 			t.Fatalf("claim: %v", err)
@@ -185,12 +186,27 @@ func TestAReapPauseOfAClaimAWakeTookStaysArchiving(t *testing.T) {
 		if err := m.Wake(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
 			t.Fatalf("wake: %v", err)
 		}
+		paused := make(chan struct{})
+		eng.mu.Lock()
+		eng.hibernateStall = paused
+		eng.mu.Unlock()
 		stall := &stallingStore{Store: m.ckpts, published: make(chan string, 1), release: make(chan struct{})}
 		m.ckpts = stall
 		done := make(chan error, 1)
 		go func() { done <- m.pauseArchive(t.Context(), sb) }()
-		<-stall.published
+		synctest.Wait()
+		m.mu.Lock()
+		pending := sb.PendingSnap
+		m.mu.Unlock()
+		if pending == "" {
+			t.Fatal("the pause is not held after its hibernate intent")
+		}
+		if _, err := m.Renew(t.Context(), sb.ID, Cred{Token: sb.Token}, 24*time.Hour, ""); !errors.Is(err, ErrArchived) {
+			t.Errorf("renew mid-hibernate: %v, want ErrArchived", err)
+		}
 
+		close(paused)
+		<-stall.published
 		if _, err := m.Renew(t.Context(), sb.ID, Cred{Token: sb.Token}, 24*time.Hour, ""); !errors.Is(err, ErrArchived) {
 			t.Errorf("renew mid-export: %v, want ErrArchived", err)
 		}
@@ -204,6 +220,41 @@ func TestAReapPauseOfAClaimAWakeTookStaysArchiving(t *testing.T) {
 		m.mu.Unlock()
 		if retention := time.Now().Add(keepAnHour * time.Second); archived == "" || !deadline.Equal(retention) {
 			t.Errorf("after the export ck=%q deadline %v, want archived with the retention deadline %v", archived, deadline, retention)
+		}
+	})
+}
+
+func TestAnArchiveOfAClaimAWakeTookAndHibernatedAgainStaysArchiving(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := newTestManager(t, newFakeEngine(), archivePool(keepAnHour))
+		sb := mustClaim(t, m, testKey)
+		hibernateClaim(t, m, sb)
+		m.mu.Lock()
+		m.archiving[sb.ID] = false
+		m.mu.Unlock()
+		if err := m.Wake(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
+			t.Fatalf("wake: %v", err)
+		}
+		hibernateClaim(t, m, sb)
+		stall := &stallingStore{Store: m.ckpts, published: make(chan string, 1), release: make(chan struct{})}
+		m.ckpts = stall
+		done := make(chan error, 1)
+		go func() { done <- m.archive(t.Context(), sb) }()
+		<-stall.published
+
+		if _, err := m.Renew(t.Context(), sb.ID, Cred{Token: sb.Token}, time.Hour, ""); !errors.Is(err, ErrArchived) {
+			t.Errorf("renew mid-export: %v, want ErrArchived", err)
+		}
+
+		close(stall.release)
+		if err := <-done; err != nil {
+			t.Fatalf("archive: %v", err)
+		}
+		m.mu.Lock()
+		archived := sb.ArchiveCk
+		m.mu.Unlock()
+		if archived == "" {
+			t.Error("the held export did not archive the claim")
 		}
 	})
 }
