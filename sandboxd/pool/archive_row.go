@@ -283,9 +283,9 @@ func (m *Manager) unrowExpired(ctx context.Context, sb *types.Sandbox) {
 	defer sb.Transition.Unlock()
 	var err error
 	m.mu.Lock()
-	held, replicaHeld := m.holdsLocked(sb), sb.HasReplica()
+	held, replicaHeld, taken := m.holdsLocked(sb), sb.HasReplica(), m.archiveTakenLocked(sb.ID)
 	m.mu.Unlock()
-	if !held {
+	if !held || taken {
 		return
 	}
 	if replicaHeld {

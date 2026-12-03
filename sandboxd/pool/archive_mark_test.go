@@ -6,6 +6,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/cocoonstack/sandbox/sandboxd/config"
 	"github.com/cocoonstack/sandbox/sandboxd/store"
 	"github.com/cocoonstack/sandbox/sandboxd/types"
 )
@@ -259,6 +260,48 @@ func TestAReapPauseOfAClaimUnderEvacuationArchivesItThoughAWakeTookIt(t *testing
 			t.Error("the evacuation's pause did not archive the claim")
 		}
 	})
+}
+
+func TestAnExpiredRowJobLeavesAClaimAWakeTookSinceItWasMarked(t *testing.T) {
+	c := newReplicaCluster(t)
+	a := c.node(t, "a", t.TempDir(), keepAnHour)
+	sb := mustClaim(t, a, testKey)
+	replicateNow(t, a, sb)
+	replica := a.replicaOf(sb)
+	hibernateClaim(t, a, sb)
+	mustSetPools(t, a, []config.PoolSpec{{PoolKey: testKey, Warm: 1}})
+	expire(a, sb)
+	a.mu.Lock()
+	drops := a.expiryDropsRow(sb)
+	a.mu.Unlock()
+	if !drops {
+		t.Fatal("the expired hibernated claim does not take the replica arm of the reap")
+	}
+	markArchiving(a, sb)
+	if err := a.Wake(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
+		t.Fatalf("wake: %v", err)
+	}
+	granted, err := a.Renew(t.Context(), sb.ID, Cred{Token: sb.Token}, time.Hour, "")
+	if err != nil {
+		t.Fatalf("renew of the woken claim: %v", err)
+	}
+
+	a.unrowExpired(t.Context(), sb)
+
+	rec, ok, err := c.reg.Get(t.Context(), sb.ID)
+	if err != nil || !ok || rec.Consumed || rec.Checkpoint != replica {
+		t.Errorf("row %+v present %v err %v, want the replica's row %s unconsumed", rec, ok, err, replica)
+	}
+	if a.replicaOf(sb) != replica || !ckExists(t, a, replica) {
+		t.Errorf("replica %q ck kept %v, want %s kept", a.replicaOf(sb), ckExists(t, a, replica), replica)
+	}
+	a.mu.Lock()
+	_, marked := a.archiving[sb.ID]
+	running, deadline := runningShaped(sb), sb.Deadline
+	a.mu.Unlock()
+	if marked || !running || !deadline.Equal(granted) {
+		t.Errorf("after the job mark=%t running=%t deadline %v, want no mark and the claim running with the renewed lease %v", marked, running, deadline, granted)
+	}
 }
 
 func TestAResizeUndoneDuringAnArchiveExportStaysArchiving(t *testing.T) {
