@@ -71,7 +71,6 @@ func (c *Conn) scan() error {
 	return cmp.Or(c.sc.Err(), io.EOF)
 }
 
-// sendBulk renders a data/stdin frame into the reused buffer.
 func (c *Conn) sendBulk(op string, payload []byte) error {
 	c.wmu.Lock()
 	defer c.wmu.Unlock()

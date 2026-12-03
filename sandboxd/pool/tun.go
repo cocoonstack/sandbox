@@ -39,8 +39,8 @@ type tunState struct {
 }
 
 type tunPlan struct {
-	prev, next tunState
-	assign     bool
+	prev, next    tunState
+	assign, rowed bool
 }
 
 // SetTun updates a claim's tun state without waking a hibernated or archived claim.
@@ -76,7 +76,7 @@ func (m *Manager) setTun(ctx context.Context, sb *types.Sandbox, locked bool, en
 		}
 	}
 	if plan.next == plan.prev {
-		if m.tunRowed(sb) {
+		if plan.rowed {
 			return m.rewriteArchiveRow(ctx, sb, locked)
 		}
 		return nil
@@ -228,12 +228,6 @@ func (m *Manager) tunState(sb *types.Sandbox) outbound.TunState {
 	return outbound.TunState{On: !sb.TunOff, Addr: sb.TunAddr, Profile: sb.TunProfile, Bytes: sb.TunBytes, Sock: sb.VsockSocket}
 }
 
-func (m *Manager) tunRowed(sb *types.Sandbox) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.rowRewriteDue(sb)
-}
-
 func (m *Manager) planTun(sb *types.Sandbox, locked bool, enabled *bool, profile *string) (tunPlan, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -253,7 +247,7 @@ func (m *Manager) planTun(sb *types.Sandbox, locked bool, enabled *bool, profile
 		return tunPlan{}, ErrPaused
 	}
 	assign := !next.off && !prev.addr.IsValid() && !sb.NoEgress && m.tunAddrs != nil && m.view.Load().out.Tun(sb.PolicyKey())
-	return tunPlan{prev: prev, next: next, assign: assign}, nil
+	return tunPlan{prev: prev, next: next, assign: assign, rowed: m.rowRewriteDue(sb)}, nil
 }
 
 // commitTun persists next on sb and returns the running guest's socket, empty when it is not running or a capture holds it.

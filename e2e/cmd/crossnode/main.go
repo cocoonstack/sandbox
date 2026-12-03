@@ -6,7 +6,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -22,10 +21,7 @@ func main() {
 	template := flag.String("template", "ghcr.io/cocoonstack/sandbox/python:3.12", "template present only on node A")
 	flag.Parse()
 
-	if err := run(*addrA, *addrB, *token, *template); err != nil {
-		fmt.Fprintln(os.Stderr, "crossnode:", err)
-		os.Exit(1)
-	}
+	harness.Exit("crossnode", run(*addrA, *addrB, *token, *template))
 	fmt.Println("CROSSNODE PASS")
 }
 

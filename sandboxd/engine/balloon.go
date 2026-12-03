@@ -3,7 +3,6 @@ package engine
 import (
 	"bytes"
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"strings"
@@ -47,9 +46,5 @@ func (e *Engine) Balloon(ctx context.Context, vmName, target string) (types.VMBa
 	default:
 		return types.VMBalloon{}, err
 	}
-	var b types.VMBalloon
-	if err := json.Unmarshal(out, &b); err != nil {
-		return types.VMBalloon{}, fmt.Errorf("parse vm balloon: %w", err)
-	}
-	return b, nil
+	return decodeJSON[types.VMBalloon](out, "vm balloon")
 }

@@ -34,10 +34,7 @@ func (h *halfCloseSink) serve(addr string) {
 
 func (h *halfCloseSink) greetThenRead(conn net.Conn) {
 	defer func() { _ = conn.Close() }()
-	tcp, ok := conn.(*net.TCPConn)
-	if !ok {
-		return
-	}
+	tcp := conn.(*net.TCPConn)
 	if _, err := io.WriteString(tcp, "greeting"); err != nil {
 		return
 	}

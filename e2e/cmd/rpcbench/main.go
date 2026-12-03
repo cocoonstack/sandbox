@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cocoonstack/sandbox/e2e/internal/harness"
 	"github.com/cocoonstack/sandbox/protocol/wire"
 	sandbox "github.com/cocoonstack/sandbox/sdk/go"
 	"github.com/cocoonstack/sandbox/sdk/go/silkd"
@@ -35,10 +36,7 @@ func main() {
 	n := flag.Int("n", 200, "RPCs per mode")
 	caCert := flag.String("cacert", "", "PEM roots for an https address")
 	flag.Parse()
-	if err := run(*addr, *token, *template, *caCert, *n); err != nil {
-		fmt.Fprintln(os.Stderr, "rpcbench:", err)
-		os.Exit(1)
-	}
+	harness.Exit("rpcbench", run(*addr, *token, *template, *caCert, *n))
 }
 
 func run(addr, token, template, caCert string, n int) error {

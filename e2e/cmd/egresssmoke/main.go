@@ -9,7 +9,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
@@ -28,10 +27,7 @@ func main() {
 	echo := flag.String("echo", "postman-echo.com", "public HTTP host echoing request headers at /get, for the injection check")
 	flag.Parse()
 
-	if err := run(*addr, *token, *template, *wantToken, *netShape, *reach, *nicAddr, *echo); err != nil {
-		fmt.Fprintln(os.Stderr, "egresssmoke:", err)
-		os.Exit(1)
-	}
+	harness.Exit("egresssmoke", run(*addr, *token, *template, *wantToken, *netShape, *reach, *nicAddr, *echo))
 	fmt.Println("EGRESSSMOKE PASS")
 }
 

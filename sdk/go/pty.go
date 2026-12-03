@@ -55,7 +55,6 @@ func (p *Pty) ExitCode() (code int, ok bool) {
 	return p.exitCode, p.exited
 }
 
-// drain relays response frames into the output pipe and terminal state, releasing the relay when they end.
 func (p *Pty) drain(ctx context.Context, pw *io.PipeWriter, stop func()) {
 	defer stop()
 	unarm := context.AfterFunc(ctx, func() { _ = pw.CloseWithError(ctx.Err()) })
@@ -91,19 +90,10 @@ func (p *Pty) drain(ctx context.Context, pw *io.PipeWriter, stop func()) {
 // OpenPty starts a shell whose lifetime is governed by ctx or Close.
 func (s *Sandbox) OpenPty(ctx context.Context, opts wire.PtyOpen) (*Pty, error) {
 	var p *Pty
-	err := s.retryMoved(ctx, func() error {
-		conn, l, err := s.call(ctx, &opts)
-		if err != nil {
-			return err
-		}
-		started, err := expect[wire.Started](ctx, conn)
-		if err != nil {
-			return l.done(err)
-		}
+	err := s.open[wire.Started](ctx, &opts, func(conn *silkd.Conn, l *lease, started *wire.Started) {
 		pr, pw := io.Pipe()
 		p = &Pty{PID: started.PID, sb: s, conn: conn, stop: l.close, out: pr}
 		go p.drain(ctx, pw, l.close)
-		return nil
 	})
 	return p, err
 }

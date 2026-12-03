@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -94,6 +95,13 @@ func Claim(ctx context.Context, addr, token, template string, opts ...sandbox.Op
 		return nil, nil, fmt.Errorf("claim: %w", err)
 	}
 	return client, sb, nil
+}
+
+func Exit(tool string, err error) {
+	if err != nil {
+		fmt.Fprintln(os.Stderr, tool+":", err)
+		os.Exit(1)
+	}
 }
 
 func Poll(ctx context.Context, budget, every time.Duration, try func() error) error {

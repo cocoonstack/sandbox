@@ -177,7 +177,6 @@ func (m *Manager) applyVolumes(ctx context.Context, sb *types.Sandbox, volumes [
 	return nil
 }
 
-// applyVolume keeps one volume's steps strictly ordered; siblings overlap freely.
 func (m *Manager) applyVolume(ctx context.Context, sb *types.Sandbox, volume resolvedVolume, live bool) error {
 	attachOnly := volume.applied.AttachOnly
 	// Write-ahead: the marker must be durable before any guest write can be.

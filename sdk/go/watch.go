@@ -38,7 +38,6 @@ func (w *Watcher) Err() error {
 	return w.err
 }
 
-// drain relays event frames into the channel until the stream ends or w.closed fires.
 func (w *Watcher) drain(ctx context.Context, conn *silkd.Conn) {
 	defer close(w.events)
 	defer w.stop()
@@ -85,21 +84,13 @@ func (w *Watcher) setErr(err error) {
 // Watch returns once armed and streams events under path, excluding directories whose own watch fails.
 func (s *Sandbox) Watch(ctx context.Context, path string, recursive bool) (*Watcher, error) {
 	var w *Watcher
-	err := s.retryMoved(ctx, func() error {
-		conn, l, err := s.call(ctx, &wire.FsWatch{Path: path, Recursive: recursive})
-		if err != nil {
-			return err
-		}
-		if _, err = expect[wire.Ready](ctx, conn); err != nil {
-			return l.done(err)
-		}
+	err := s.open[wire.Ready](ctx, &wire.FsWatch{Path: path, Recursive: recursive}, func(conn *silkd.Conn, l *lease, _ *wire.Ready) {
 		w = &Watcher{
 			events: make(chan wire.Event, 16),
 			stop:   l.close,
 			closed: make(chan struct{}),
 		}
 		go w.drain(ctx, conn)
-		return nil
 	})
 	return w, err
 }

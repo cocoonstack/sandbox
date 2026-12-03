@@ -7,7 +7,6 @@ import (
 	"encoding/json/v2"
 	"flag"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -27,10 +26,7 @@ func main() {
 	template := flag.String("template", "ghcr.io/cocoonstack/sandbox/browser:24.04", "browser template ref")
 	flag.Parse()
 
-	if err := run(*addr, *token, *template); err != nil {
-		fmt.Fprintln(os.Stderr, "browsersmoke:", err)
-		os.Exit(1)
-	}
+	harness.Exit("browsersmoke", run(*addr, *token, *template))
 	fmt.Println("BROWSERSMOKE PASS")
 }
 

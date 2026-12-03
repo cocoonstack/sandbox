@@ -37,10 +37,7 @@ func main() {
 	listener := flag.String("listener", "", "path to the guestserver binary uploaded into the sandbox")
 	flag.Parse()
 
-	if err := run(*addr, *token, *template, *listener); err != nil {
-		fmt.Fprintln(os.Stderr, "portsmoke:", err)
-		os.Exit(1)
-	}
+	harness.Exit("portsmoke", run(*addr, *token, *template, *listener))
 	fmt.Println("PORTSMOKE PASS")
 }
 

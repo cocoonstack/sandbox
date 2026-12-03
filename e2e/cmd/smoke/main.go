@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"io"
 	"net/textproto"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -33,10 +32,7 @@ func main() {
 	lspTemplate := flag.String("lsp-template", "", "python-flavor template ref; when set, adds the LSP broker step")
 	flag.Parse()
 
-	if err := run(*addr, *token, *template, *lspTemplate, *egress); err != nil {
-		fmt.Fprintln(os.Stderr, "smoke:", err)
-		os.Exit(1)
-	}
+	harness.Exit("smoke", run(*addr, *token, *template, *lspTemplate, *egress))
 	fmt.Println("SMOKE PASS")
 }
 
@@ -249,7 +245,6 @@ func smokeGit(ctx context.Context, sb *sandbox.Sandbox) error {
 	if st.Branch != "main" {
 		return fmt.Errorf("branch %q, want main", st.Branch)
 	}
-	// quotePath=false: a non-ASCII filename must come back raw, not C-quoted.
 	if err = sb.WriteFile(ctx, "/work/café.txt", []byte("x"), nil); err != nil {
 		return err
 	}
@@ -257,16 +252,10 @@ func smokeGit(ctx context.Context, sb *sandbox.Sandbox) error {
 	if err != nil {
 		return err
 	}
-	var found bool
-	for _, f := range st2.Files {
-		if f.Path == "café.txt" {
-			found = true
-		}
-		if strings.Contains(f.Path, `\`) {
-			return fmt.Errorf("path C-quoted (quotePath not disabled): %q", f.Path)
-		}
+	if i := slices.IndexFunc(st2.Files, func(f wire.GitFileStatus) bool { return strings.Contains(f.Path, `\`) }); i >= 0 {
+		return fmt.Errorf("path C-quoted (quotePath not disabled): %q", st2.Files[i].Path)
 	}
-	if !found {
+	if !slices.ContainsFunc(st2.Files, func(f wire.GitFileStatus) bool { return f.Path == "café.txt" }) {
 		return fmt.Errorf("non-ASCII file not in status: %+v", st2.Files)
 	}
 

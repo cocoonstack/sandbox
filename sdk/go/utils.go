@@ -135,6 +135,21 @@ func (s *Sandbox) streamRPC[T any, PT respPtr[T]](ctx context.Context, req wire.
 	}
 }
 
+func (s *Sandbox) open[T any, PT respPtr[T]](ctx context.Context, req wire.Request, start func(*silkd.Conn, *lease, *T)) error {
+	return s.retryMoved(ctx, func() error {
+		conn, l, err := s.call(ctx, req)
+		if err != nil {
+			return err
+		}
+		first, err := expect[T, PT](ctx, conn)
+		if err != nil {
+			return l.done(err)
+		}
+		start(conn, l, first)
+		return nil
+	})
+}
+
 // pumpStdio copies stdout/stderr frames to the writers until the terminal frame: exit carries the code, done means the stream ended without one; pid is the one started reported, zero before it.
 func pumpStdio(ctx context.Context, conn *silkd.Conn, stdout, stderr io.Writer) (pid uint32, code int32, exited bool, err error) {
 	stdout = cmp.Or(stdout, io.Discard)
@@ -194,7 +209,6 @@ func terminalErr(ctx context.Context, conn *silkd.Conn) error {
 	return err
 }
 
-// expect reads one frame as a *T; an error frame becomes a Go error.
 func expect[T any, PT respPtr[T]](ctx context.Context, conn *silkd.Conn) (*T, error) {
 	resp, err := recv(ctx, conn)
 	if err != nil {

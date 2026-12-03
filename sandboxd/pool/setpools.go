@@ -33,7 +33,7 @@ func (m *Manager) SetPools(ctx context.Context, specs []config.PoolSpec) error {
 func (m *Manager) desiredPools(specs []config.PoolSpec) (map[types.PoolKey]config.PoolSpec, error) {
 	desired := make(map[types.PoolKey]config.PoolSpec, len(specs))
 	for _, spec := range specs {
-		spec = normalizePoolSpec(spec)
+		spec.PoolKey = spec.Defaulted()
 		if err := m.validate(spec.PoolKey); err != nil {
 			return nil, err
 		}
@@ -122,10 +122,4 @@ func (m *Manager) followCellPools(ctx context.Context) {
 			logger.Warnf(ctx, "cell pool set not applied (%v); the current pools keep serving until it next changes", err)
 		}
 	}
-}
-
-// normalizePoolSpec fills the wire defaults; config files stay explicit.
-func normalizePoolSpec(spec config.PoolSpec) config.PoolSpec {
-	spec.PoolKey = spec.Defaulted()
-	return spec
 }

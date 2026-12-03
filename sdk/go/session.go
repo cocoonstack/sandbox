@@ -18,13 +18,10 @@ type Session struct {
 func (sess *Session) Exec(ctx context.Context, argv ...string) (string, error) {
 	var out strings.Builder
 	code, err := sess.sb.Run(ctx, Cmd{Argv: argv, Session: sess.ID, Stdout: &out, Stderr: &out})
-	if err != nil {
-		return out.String(), err
+	if err == nil && code != 0 {
+		err = &ExitError{Code: code, Stderr: out.String()}
 	}
-	if code != 0 {
-		return out.String(), &ExitError{Code: code, Stderr: out.String()}
-	}
-	return out.String(), nil
+	return out.String(), err
 }
 
 // Close terminates the session's shell and its process group.

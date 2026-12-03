@@ -499,9 +499,7 @@ func (c *Config) applyDefaults() {
 	c.AdvertiseAddr = cmp.Or(c.AdvertiseAddr, c.Listen)
 	c.PreviewAdvertise = cmp.Or(c.PreviewAdvertise, c.PreviewListen)
 	c.MaxForkCount = cmp.Or(c.MaxForkCount, DefaultMaxForkCount)
-	if c.RefillConcurrency == 0 {
-		c.RefillConcurrency = autoRefillConcurrency(runtime.NumCPU())
-	}
+	c.RefillConcurrency = cmp.Or(c.RefillConcurrency, autoRefillConcurrency(runtime.NumCPU()))
 	for i := range c.Pools {
 		if !c.Pools[i].warmSet && c.Pools[i].Warm == 0 && c.Pools[i].WarmMax == 0 {
 			c.Pools[i].Warm = defaultWarm

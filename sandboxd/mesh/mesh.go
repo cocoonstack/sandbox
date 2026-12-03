@@ -206,10 +206,7 @@ func (m *Mesh) warmCandidates(keyHash string, match nodeMatch) []string {
 	}
 	var pool []cand
 	for id, st := range m.view {
-		if id == m.self.NodeID {
-			continue
-		}
-		if st.Pools[keyHash] > 0 && match(st) {
+		if id != m.self.NodeID && st.Pools[keyHash] > 0 && match(st) {
 			pool = append(pool, cand{st.Addr, st.Pools[keyHash]})
 		}
 	}
@@ -245,7 +242,6 @@ func (m *Mesh) owners(match nodeMatch) []string {
 	return owners[:min(len(owners), 2)]
 }
 
-// publish applies change under a fresh epoch.
 func (m *Mesh) publish(change func(*NodeState) bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
