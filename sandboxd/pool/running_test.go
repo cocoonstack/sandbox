@@ -32,9 +32,7 @@ func TestMaxRunningRefusesPastCapAndIgnoresSleepingClaims(t *testing.T) {
 	if _, g := m.Info(); g.Claimed != 3 || g.Running != 2 || g.MaxRunning != 2 || g.Hibernated != 1 {
 		t.Fatalf("gauges %+v, want 3 claimed, 2 running of 2, 1 hibernated", g)
 	}
-	if err := m.Release(t.Context(), second.ID, Cred{Token: second.Token}); err != nil {
-		t.Fatalf("release: %v", err)
-	}
+	mustRelease(t, m, second)
 	if err := wakeClaim(t, m, first); err != nil {
 		t.Fatalf("wake under cap: %v", err)
 	}
@@ -78,8 +76,7 @@ func TestMaxRunningCountsEveryForkChild(t *testing.T) {
 }
 
 func TestARefusedWakeOfAnArchivedClaimKeepsItsRow(t *testing.T) {
-	c := newFailoverCluster(t)
-	a := c.node(t, "a", t.TempDir(), keepAnHour)
+	c, a := newFailoverNode(t)
 	sb, other := mustClaim(t, a, testKey), mustClaim(t, a, testKey)
 	mustArchive(t, a, sb)
 	before, ok, err := c.reg.Get(t.Context(), sb.ID)
@@ -94,9 +91,7 @@ func TestARefusedWakeOfAnArchivedClaimKeepsItsRow(t *testing.T) {
 	if err != nil || !ok || after.Consumed || after.Owner != before.Owner || after.Checkpoint != before.Checkpoint || sb.ArchiveCk == "" {
 		t.Fatalf("row %+v present %v err %v, claim checkpoint %q, want the archive untouched", after, ok, err, sb.ArchiveCk)
 	}
-	if err := a.Release(t.Context(), other.ID, Cred{Token: other.Token}); err != nil {
-		t.Fatalf("release: %v", err)
-	}
+	mustRelease(t, a, other)
 	if err := wakeClaim(t, a, sb); err != nil {
 		t.Fatalf("wake under cap: %v", err)
 	}
@@ -146,8 +141,7 @@ func TestConcurrentWakesStayUnderMaxRunning(t *testing.T) {
 func TestAFailedWakeGivesBackItsSlot(t *testing.T) {
 	eng := newFakeEngine()
 	m := newTestManager(t, eng)
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
+	sb := hibernatedClaim(t, m, testKey)
 	editView(m, func(v *configView) { v.maxRunning = 1 })
 	eng.restoreErr = errors.New("restore failed")
 	if err := wakeClaim(t, m, sb); err == nil || errors.Is(err, ErrQuota) {
@@ -170,9 +164,7 @@ func TestAFailedClaimHoldsNoSlotUntilItsWake(t *testing.T) {
 	if err := m.Wake(t.Context(), sb.ID, Cred{Operator: true}); !errors.Is(err, ErrQuota) {
 		t.Fatalf("wake of a failed claim past cap: %v, want ErrQuota", err)
 	}
-	if err := m.Release(t.Context(), other.ID, Cred{Token: other.Token}); err != nil {
-		t.Fatalf("release: %v", err)
-	}
+	mustRelease(t, m, other)
 	if err := m.Wake(t.Context(), sb.ID, Cred{Operator: true}); err != nil {
 		t.Fatalf("wake under cap: %v", err)
 	}
@@ -187,10 +179,7 @@ func TestARestartRecountsRunningClaims(t *testing.T) {
 	m := newTestManagerAt(t, eng, dir)
 	mustClaim(t, m, testKey)
 	hibernateClaim(t, m, mustClaim(t, m, testKey))
-	restarted := newTestManagerAt(t, eng, dir)
-	if err := restarted.Reconcile(t.Context()); err != nil {
-		t.Fatalf("reconcile: %v", err)
-	}
+	restarted := restartedAt(t, eng, dir)
 	if _, g := restarted.Info(); g.Claimed != 2 || g.Running != 1 {
 		t.Errorf("gauges %+v after a restart, want 2 claimed and 1 running", g)
 	}
@@ -224,8 +213,7 @@ func TestAReloadAppliesTheClaimCapsWithoutStoppingAClaim(t *testing.T) {
 func TestARefusedWakeIsCountedByTheLimitThatRefusedIt(t *testing.T) {
 	m := newTestManager(t, newFakeEngine())
 	editView(m, func(v *configView) { v.maxRunning = 1 })
-	sleeper := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sleeper)
+	sleeper := hibernatedClaim(t, m, testKey)
 	mustClaim(t, m, testKey)
 	if err := wakeClaim(t, m, sleeper); !errors.Is(err, ErrQuota) {
 		t.Fatalf("wake past max_running: %v, want ErrQuota", err)
@@ -244,8 +232,7 @@ func TestARefusedWakeIsCountedByTheLimitThatRefusedIt(t *testing.T) {
 func TestAnArchivedWakeOnAFullOwnerMovesToAPeerWithRoom(t *testing.T) {
 	c := newFailoverCluster(t)
 	a, b := c.node(t, "a", t.TempDir(), keepAnHour), c.node(t, "b", t.TempDir(), keepAnHour)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	sb := archivedClaim(t, a, testKey)
 	mustClaim(t, a, testKey)
 	editView(a, func(v *configView) { v.maxRunning = 1 })
 	if err := wakeClaim(t, a, sb); !errors.Is(err, ErrUnknownSandbox) {
@@ -271,8 +258,7 @@ func TestAnArchivedWakeOnAFullOwnerMovesToAPeerWithRoom(t *testing.T) {
 func TestAFullPeerLeavesTheWakeOnItsOwnerAndTheRetryAsksNoPeer(t *testing.T) {
 	c := newFailoverCluster(t)
 	a, b := c.node(t, "a", t.TempDir(), keepAnHour), c.node(t, "b", t.TempDir(), keepAnHour)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	sb := archivedClaim(t, a, testKey)
 	mustClaim(t, a, testKey)
 	mustClaim(t, b, testKey)
 	editView(a, func(v *configView) { v.maxRunning = 1 })
@@ -298,8 +284,7 @@ func TestAFullPeerLeavesTheWakeOnItsOwnerAndTheRetryAsksNoPeer(t *testing.T) {
 
 func TestOneHandOffRunsAtATimeAndItsCooldownStartsWhenItFails(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := newFailoverCluster(t)
-		a := c.node(t, "a", t.TempDir(), keepAnHour)
+		_, a := newFailoverNode(t)
 		slow, next := mustClaim(t, a, testKey), mustClaim(t, a, testKey)
 		mustArchive(t, a, slow)
 		mustArchive(t, a, next)
@@ -338,9 +323,7 @@ func TestQuotaRefusesClaimsPastCap(t *testing.T) {
 		t.Fatalf("claim past cap: %v, want ErrQuota", err)
 	}
 
-	if err := m.Release(t.Context(), first.ID, Cred{Token: first.Token}); err != nil {
-		t.Fatalf("Release: %v", err)
-	}
+	mustRelease(t, m, first)
 	if _, err := claimAny(t.Context(), m, testKey, ClaimOptions{TTL: time.Hour}); err != nil {
 		t.Errorf("claim after release: %v", err)
 	}

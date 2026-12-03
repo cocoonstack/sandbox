@@ -99,11 +99,10 @@ func TestDeleteVetoesInFlightHeal(t *testing.T) {
 		m, puller := newHealManager(t)
 		puller.release = make(chan struct{})
 
-		healDone := make(chan error, 1)
-		go func() {
+		healDone := goErr(func() error {
 			_, err := m.ClaimCheckpointHeal(t.Context(), healID, ClaimOptions{TTL: time.Hour})
-			healDone <- err
-		}()
+			return err
+		})
 		waitFor(t, func() bool { return puller.count() >= 1 })
 
 		if err := m.DeleteCheckpoint(t.Context(), healID, "", DeleteLocal); !errors.Is(err, ErrUnknownCheckpoint) {
@@ -125,11 +124,10 @@ func TestDeleteOfAPublishedRecordVetoesInFlightHeal(t *testing.T) {
 		m, puller := newHealManager(t)
 		puller.release = make(chan struct{})
 
-		healDone := make(chan error, 1)
-		go func() {
+		healDone := goErr(func() error {
 			_, err := m.ClaimCheckpointHeal(t.Context(), healID, ClaimOptions{TTL: time.Hour})
-			healDone <- err
-		}()
+			return err
+		})
 		waitFor(t, func() bool { return puller.count() >= 1 })
 		staging, err := m.ckpts.Stage(healID)
 		if err != nil {
@@ -160,11 +158,7 @@ func TestClaimCheckpointHealCtxCancelReturnsPromptly(t *testing.T) {
 		puller.release = make(chan struct{})
 
 		ctx, cancel := context.WithCancel(t.Context())
-		done := make(chan error, 1)
-		go func() {
-			_, err := m.ClaimCheckpointHeal(ctx, healID, ClaimOptions{TTL: time.Hour})
-			done <- err
-		}()
+		done := goErr(func() error { _, err := m.ClaimCheckpointHeal(ctx, healID, ClaimOptions{TTL: time.Hour}); return err })
 		waitFor(t, func() bool { return puller.count() >= 1 })
 
 		cancel()
@@ -226,10 +220,7 @@ func TestHasCheckpointAnswersOnlyForABranchableRecord(t *testing.T) {
 	m := newTestManager(t, eng, archivePool(keepAnHour))
 	src := mustClaim(t, m, testKey)
 
-	ckpt, err := m.Checkpoint(t.Context(), src.ID, Cred{Token: src.Token}, "", "")
-	if err != nil {
-		t.Fatalf("checkpoint: %v", err)
-	}
+	ckpt := mustCheckpoint(t, m, src, "", "")
 	if !m.HasCheckpoint(t.Context(), ckpt.ID) {
 		t.Errorf("HasCheckpoint(%s) = false, want true for a published record", ckpt.ID)
 	}
@@ -237,8 +228,7 @@ func TestHasCheckpointAnswersOnlyForABranchableRecord(t *testing.T) {
 		t.Error("HasCheckpoint = true for a missing id, want false")
 	}
 
-	sb := mustClaim(t, m, testKey)
-	mustArchive(t, m, sb)
+	sb := archivedClaim(t, m, testKey)
 	if m.HasCheckpoint(t.Context(), sb.ArchiveCk) {
 		t.Errorf("HasCheckpoint(%s) = true for an archive wake image, want false", sb.ArchiveCk)
 	}
@@ -248,10 +238,7 @@ func TestClaimCheckpointQuotaDoesNotMaskMiss(t *testing.T) {
 	eng := newFakeEngine()
 	m := newTestManager(t, eng)
 	src := mustClaim(t, m, testKey)
-	ckpt, err := m.Checkpoint(t.Context(), src.ID, Cred{Token: src.Token}, "", "")
-	if err != nil {
-		t.Fatalf("checkpoint: %v", err)
-	}
+	ckpt := mustCheckpoint(t, m, src, "", "")
 	m.draining = true
 
 	if _, err := m.ClaimCheckpoint(t.Context(), "ck_00000000000000ff", ClaimOptions{TTL: time.Hour}); !errors.Is(err, ErrUnknownCheckpoint) {
@@ -281,11 +268,10 @@ func TestClaimCheckpointHealConcurrencyCapRejectsExtra(t *testing.T) {
 	puller := &blockingPuller{markStarted: sync.OnceFunc(func() { close(started) }), release: make(chan struct{})}
 	m.heals.peers = peer.NewHealer(func(string) []string { return []string{"peer-a:7777"} }, puller)
 
-	done := make(chan error, 1)
-	go func() {
+	done := goErr(func() error {
 		_, err := m.ClaimCheckpointHeal(t.Context(), "ck_00000000000000aa", ClaimOptions{TTL: time.Hour})
-		done <- err
-	}()
+		return err
+	})
 	<-started
 
 	if _, err := m.ClaimCheckpointHeal(t.Context(), "ck_00000000000000bb", ClaimOptions{TTL: time.Hour}); !errors.Is(err, ErrHealBusy) {
@@ -344,15 +330,12 @@ func TestDeleteCheckpointBroadcastsOnlyAcrossAFleet(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			m := newTestManager(t, newFakeEngine())
 			src := mustClaim(t, m, testKey)
-			ckpt, err := m.Checkpoint(t.Context(), src.ID, Cred{Token: src.Token}, "", "")
-			if err != nil {
-				t.Fatalf("checkpoint: %v", err)
-			}
+			ckpt := mustCheckpoint(t, m, src, "", "")
 			m.ckptsShared = tt.shared
 			var calls []string
 			m.peerDelete = func(_ context.Context, id string) { calls = append(calls, id) }
 
-			if err = m.DeleteCheckpoint(t.Context(), ckpt.ID, "", tt.scope); err != nil {
+			if err := m.DeleteCheckpoint(t.Context(), ckpt.ID, "", tt.scope); err != nil {
 				t.Fatalf("DeleteCheckpoint: %v", err)
 			}
 			if len(calls) != tt.calls || tt.calls == 1 && calls[0] != ckpt.ID {

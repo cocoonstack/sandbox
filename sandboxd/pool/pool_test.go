@@ -92,8 +92,7 @@ func TestClaimClampsTTL(t *testing.T) {
 
 func TestClaimMissClonesFromGolden(t *testing.T) {
 	eng := newFakeEngine()
-	m := newTestManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 1})
-	m.pools[testKey].goldenDir = "/goldens/x"
+	m := newGoldenManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 1})
 
 	sb := mustClaim(t, m, testKey)
 	if len(eng.clones) != 1 || len(eng.colds) != 0 {
@@ -202,9 +201,7 @@ func TestReleaseValidatesToken(t *testing.T) {
 	if err := m.Release(t.Context(), "sb_nope", Cred{Token: sb.Token}); !errors.Is(err, ErrUnknownSandbox) {
 		t.Errorf("got %v, want ErrUnknownSandbox", err)
 	}
-	if err := m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-		t.Fatalf("Release: %v", err)
-	}
+	mustRelease(t, m, sb)
 	if !slices.Contains(eng.removes, sb.VMName) {
 		t.Errorf("removes=%v, want %s", eng.removes, sb.VMName)
 	}
@@ -246,11 +243,8 @@ func TestReleaseRecordsItsUsageEventBeforeTheTeardown(t *testing.T) {
 	stall := make(chan struct{})
 	unstall := sync.OnceFunc(func() { close(stall) })
 	t.Cleanup(unstall)
-	eng.mu.Lock()
-	eng.removeStall = stall
-	eng.mu.Unlock()
-	done := make(chan error, 1)
-	go func() { done <- m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}) }()
+	eng.edit(func() { eng.removeStall = stall })
+	done := goErr(func() error { return m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}) })
 	waitFor(t, func() bool { return strings.HasSuffix(usageEventsOf(t, m, sb.ID), "release") })
 	unstall()
 	if err := <-done; err != nil {
@@ -265,9 +259,7 @@ func TestReleaseDelayQueuesTeardown(t *testing.T) {
 		editView(m, func(v *configView) { v.releaseDelay = 2 * time.Second })
 		sb := mustClaim(t, m, testKey)
 
-		if err := m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-			t.Fatalf("release: %v", err)
-		}
+		mustRelease(t, m, sb)
 		if _, g := m.Info(); g.Claimed != 0 {
 			t.Fatalf("claimed=%d after release, want 0", g.Claimed)
 		}
@@ -364,8 +356,7 @@ func TestAnEmptyTokenNeverAuthenticatesATokenlessClaim(t *testing.T) {
 
 func TestTheRootWakesAHibernatedClaimsAgentSocket(t *testing.T) {
 	m := newTestManager(t, newFakeEngine())
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
+	sb := hibernatedClaim(t, m, testKey)
 
 	sock, _, done, err := m.WakeAgentSocket(t.Context(), sb.ID, Cred{Operator: true})
 	if err != nil {
@@ -525,9 +516,7 @@ func TestSetPoolsRemovalShedsArchivePolicy(t *testing.T) {
 	m.pools[testKey].refilling = 1
 	m.mu.Unlock()
 
-	if err := m.SetPools(t.Context(), nil); err != nil {
-		t.Fatalf("SetPools: %v", err)
-	}
+	mustSetPools(t, m, nil)
 	m.mu.Lock()
 	p := m.pools[testKey]
 	if p == nil {
@@ -555,9 +544,7 @@ func TestSetPoolsRemovalDeletesTheIdlePoolsGolden(t *testing.T) {
 		t.Fatalf("setup: %v", err)
 	}
 
-	if err := m.SetPools(t.Context(), nil); err != nil {
-		t.Fatalf("SetPools: %v", err)
-	}
+	mustSetPools(t, m, nil)
 	for _, path := range []string{g, g + goldenStampSuffix} {
 		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("%s survived the removal of its idle pool: %v", path, err)
@@ -610,9 +597,7 @@ func TestARemovedPoolKeepsItsGoldenUntilItSettles(t *testing.T) {
 			tt.busy(p)
 			m.mu.Unlock()
 
-			if err := m.SetPools(t.Context(), nil); err != nil {
-				t.Fatalf("SetPools: %v", err)
-			}
+			mustSetPools(t, m, nil)
 			if !dirExists(g) {
 				t.Fatalf("golden deleted while the removed pool's %s was in flight", tt.name)
 			}
@@ -639,15 +624,9 @@ func TestAClaimCloneHoldsTheGoldenOfItsRemovedPool(t *testing.T) {
 	m.pools[testKey].goldenDir = g
 	m.mu.Unlock()
 
-	cloned := make(chan error, 1)
-	go func() {
-		_, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{})
-		cloned <- err
-	}()
+	cloned := goErr(func() error { _, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{}); return err })
 	waitFor(t, func() bool { return eng.cloneCount() == 1 })
-	if err := m.SetPools(t.Context(), nil); err != nil {
-		t.Fatalf("SetPools: %v", err)
-	}
+	mustSetPools(t, m, nil)
 	if !dirExists(g) {
 		t.Fatal("golden deleted under a claim that is cloning from it")
 	}
@@ -676,9 +655,7 @@ func TestSetPoolsWarmZeroKeepsTheGolden(t *testing.T) {
 		t.Fatalf("setup: %v", err)
 	}
 
-	if err := m.SetPools(t.Context(), []config.PoolSpec{{PoolKey: testKey, Warm: 0}}); err != nil {
-		t.Fatalf("SetPools: %v", err)
-	}
+	mustSetPools(t, m, []config.PoolSpec{{PoolKey: testKey, Warm: 0}})
 	for _, path := range []string{marker, g + goldenStampSuffix} {
 		if _, err := os.Stat(path); err != nil {
 			t.Errorf("%s of a key kept at warm 0 is gone: %v", path, err)
@@ -768,17 +745,14 @@ func TestRefillProbeFailureCleansUp(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		eng := newFakeEngine()
 		eng.probeErr = errors.New("never ready")
-		m := newTestManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 1})
-		m.pools[testKey].goldenDir = "/goldens/x"
+		m := newGoldenManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 1})
 
 		m.refillOnce(t.Context())
 		waitFor(t, func() bool {
 			infos, _ := m.Info()
 			return infos[0].Warm == 0 && infos[0].Refilling == 0 && len(eng.removedNames()) == 1
 		})
-		eng.mu.Lock()
-		eng.probeErr = nil
-		eng.mu.Unlock()
+		eng.edit(func() { eng.probeErr = nil })
 		m.refillOnce(t.Context())
 		waitWarm(t, m, 1)
 	})
@@ -836,8 +810,7 @@ func TestRefillBudgetFollowsConfig(t *testing.T) {
 func TestRefillReactivelyFillsToTarget(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		eng := newFakeEngine()
-		m := newTestManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 10})
-		m.pools[testKey].goldenDir = "/goldens/x"
+		m := newGoldenManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 10})
 
 		m.refillOnce(t.Context())
 		waitWarm(t, m, 10)
@@ -935,9 +908,7 @@ func TestReapBatchDoesNotStallTheLoop(t *testing.T) {
 		}
 
 		stall := make(chan struct{})
-		eng.mu.Lock()
-		eng.removeStall = stall
-		eng.mu.Unlock()
+		eng.edit(func() { eng.removeStall = stall })
 
 		done := make(chan struct{})
 		go func() { m.reapOnce(t.Context()); close(done) }()
@@ -986,10 +957,7 @@ func TestRenewExtendsTheLease(t *testing.T) {
 	sb := mustClaim(t, m, testKey)
 	before := sb.Deadline
 
-	got, err := m.Renew(t.Context(), sb.ID, Cred{Token: sb.Token}, time.Hour, "")
-	if err != nil {
-		t.Fatalf("renew: %v", err)
-	}
+	got := mustRenew(t, m, sb, time.Hour, "")
 	if !got.After(before) {
 		t.Errorf("deadline %v, want after %v", got, before)
 	}
@@ -1010,9 +978,7 @@ func TestClaimedAtIsTheFirstGrant(t *testing.T) {
 	}
 	claimed := sb.ClaimedAt
 
-	if _, err := m.Renew(t.Context(), sb.ID, Cred{Token: sb.Token}, time.Hour, ""); err != nil {
-		t.Fatalf("renew: %v", err)
-	}
+	mustRenew(t, m, sb, time.Hour, "")
 	if !sb.ClaimedAt.Equal(claimed) {
 		t.Errorf("renew moved claimed_at to %v, want %v", sb.ClaimedAt, claimed)
 	}
@@ -1034,19 +1000,12 @@ func TestRenewClampsAndDefaults(t *testing.T) {
 	m := newTestManager(t, newFakeEngine())
 	sb := mustClaim(t, m, testKey)
 
-	if _, err := m.Renew(t.Context(), sb.ID, Cred{Token: sb.Token}, time.Hour, ""); err != nil {
-		t.Fatalf("renew: %v", err)
-	}
-	if _, err := m.Renew(t.Context(), sb.ID, Cred{Token: sb.Token}, 0, ""); err != nil {
-		t.Fatalf("renew: %v", err)
-	}
+	mustRenew(t, m, sb, time.Hour, "")
+	mustRenew(t, m, sb, 0, "")
 	if want := int(defaultTTL / time.Second); sb.LeaseSeconds != want {
 		t.Errorf("zero ttl granted %ds, want the %ds default", sb.LeaseSeconds, want)
 	}
-	got, err := m.Renew(t.Context(), sb.ID, Cred{Token: sb.Token}, 999*time.Hour, "")
-	if err != nil {
-		t.Fatalf("renew: %v", err)
-	}
+	got := mustRenew(t, m, sb, 999*time.Hour, "")
 	if want := int(maxTTL / time.Second); sb.LeaseSeconds != want {
 		t.Errorf("oversized ttl granted %ds, want the %ds cap", sb.LeaseSeconds, want)
 	}
@@ -1152,8 +1111,7 @@ func TestOperatorPortDialNeverWakesAPausedSandbox(t *testing.T) {
 	m := newTestManager(t, eng)
 	operator := Cred{Operator: true}
 
-	paused := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, paused)
+	paused := hibernatedClaim(t, m, testKey)
 	restores := len(eng.restores)
 	if _, err := m.DialPort(t.Context(), paused.ID, operator, 49983); !errors.Is(err, ErrPaused) {
 		t.Errorf("hibernated: %v, want ErrPaused", err)
@@ -1189,8 +1147,7 @@ func TestNoWakePortDialLeavesAPausedSandboxAsleep(t *testing.T) {
 	eng := newFakeEngine()
 	m := newTestManager(t, eng)
 
-	paused := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, paused)
+	paused := hibernatedClaim(t, m, testKey)
 	restores := len(eng.restores)
 	for name, cred := range map[string]Cred{"sandbox token": {Token: paused.Token}, "operator": {Operator: true}} {
 		if _, err := m.DialPortAwake(t.Context(), paused.ID, cred, 49983); !errors.Is(err, ErrPaused) {
@@ -1203,11 +1160,10 @@ func TestNoWakePortDialLeavesAPausedSandboxAsleep(t *testing.T) {
 
 	running := mustClaim(t, m, testKey)
 	running.Transition.Lock()
-	dialed := make(chan error, 1)
-	go func() {
+	dialed := goErr(func() error {
 		_, err := m.DialPortAwake(t.Context(), running.ID, Cred{Token: running.Token}, 49983)
-		dialed <- err
-	}()
+		return err
+	})
 	waitLockWaiter(t, "pool.(*Manager).dialRunning")
 	m.mu.Lock()
 	running.PendingSnap = "snap"
@@ -1315,8 +1271,7 @@ func TestOperatorPortDialStreamsWithoutStampingActivity(t *testing.T) {
 func TestTokenPortDialStillWakesAHibernatedSandbox(t *testing.T) {
 	eng := newFakeEngine()
 	m := newTestManager(t, eng)
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
+	sb := hibernatedClaim(t, m, testKey)
 	restores := len(eng.restores)
 	_, _ = m.DialPort(t.Context(), sb.ID, Cred{Token: sb.Token}, 49983)
 	if len(eng.restores) != restores+1 || sb.HibernateSnap != "" {
@@ -1412,8 +1367,7 @@ func TestAClaimForASlotAnotherClaimHoldsTakesNoVM(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			eng := newFakeEngine()
-			m := newTestManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 2})
-			m.pools[testKey].goldenDir = "/goldens/x"
+			m := newGoldenManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 2})
 			m.refillOnce(t.Context())
 			waitWarm(t, m, 2)
 			tt.cap(t, m)
@@ -1437,8 +1391,7 @@ func TestAClaimForASlotAnotherClaimHoldsTakesNoVM(t *testing.T) {
 
 func TestABurstForTheLastSlotDestroysNoWarmVM(t *testing.T) {
 	eng := newFakeEngine()
-	m := newTestManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 8})
-	m.pools[testKey].goldenDir = "/goldens/x"
+	m := newGoldenManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 8})
 	m.refillOnce(t.Context())
 	waitWarm(t, m, 8)
 	editView(m, func(v *configView) { v.maxClaims = 1 })
@@ -2518,6 +2471,12 @@ func (f *fakeEngine) snapRemoved(name string) bool {
 	return slices.Contains(f.snapRemoves, name)
 }
 
+func (f *fakeEngine) edit(fn func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	fn()
+}
+
 func (m *Manager) deadlineOf(sb *types.Sandbox) time.Time {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -2573,6 +2532,92 @@ func hibernateClaim(t *testing.T, m *Manager, sb *types.Sandbox) {
 	if err := m.Hibernate(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
 		t.Fatalf("hibernate: %v", err)
 	}
+}
+
+func archivedClaim(t *testing.T, m *Manager, key types.PoolKey) *types.Sandbox {
+	t.Helper()
+	sb := mustClaim(t, m, key)
+	mustArchive(t, m, sb)
+	return sb
+}
+
+func hibernatedClaim(t *testing.T, m *Manager, key types.PoolKey) *types.Sandbox {
+	t.Helper()
+	sb := mustClaim(t, m, key)
+	hibernateClaim(t, m, sb)
+	return sb
+}
+
+func mustProvision(t *testing.T, m *Manager, key types.PoolKey, o ClaimOptions) *types.Sandbox {
+	t.Helper()
+	sb, err := m.ClaimProvision(t.Context(), key, o)
+	if err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	return sb
+}
+
+func mustRelease(t *testing.T, m *Manager, sb *types.Sandbox) {
+	t.Helper()
+	if err := m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+}
+
+func mustCheckpoint(t *testing.T, m *Manager, sb *types.Sandbox, name, tenant string) types.Checkpoint {
+	t.Helper()
+	ck, err := m.Checkpoint(t.Context(), sb.ID, Cred{Token: sb.Token}, name, tenant)
+	if err != nil {
+		t.Fatalf("checkpoint: %v", err)
+	}
+	return ck
+}
+
+func mustRenew(t *testing.T, m *Manager, sb *types.Sandbox, ttl time.Duration, onExpire types.ExpireAction) time.Time {
+	t.Helper()
+	deadline, err := m.Renew(t.Context(), sb.ID, Cred{Token: sb.Token}, ttl, onExpire)
+	if err != nil {
+		t.Fatalf("renew: %v", err)
+	}
+	return deadline
+}
+
+func mustFork(t *testing.T, m *Manager, sb *types.Sandbox, count int, ttl time.Duration, onExpire types.ExpireAction, prefix string) []*types.Sandbox {
+	t.Helper()
+	children, err := m.Fork(t.Context(), sb.ID, Cred{Token: sb.Token}, count, ttl, onExpire, prefix)
+	if err != nil {
+		t.Fatalf("fork: %v", err)
+	}
+	return children
+}
+
+func mustSetPools(t *testing.T, m *Manager, specs []config.PoolSpec) {
+	t.Helper()
+	if err := m.SetPools(t.Context(), specs); err != nil {
+		t.Fatalf("SetPools: %v", err)
+	}
+}
+
+func mustResize(t *testing.T, m *Manager, id string, size types.Size) {
+	t.Helper()
+	if err := m.Resize(t.Context(), id, size); err != nil {
+		t.Fatalf("resize: %v", err)
+	}
+}
+
+func evacuateSettled(t *testing.T, m *Manager) {
+	t.Helper()
+	m.Evacuate(t.Context())
+	synctest.Wait()
+}
+
+func restartedAt(t *testing.T, eng *fakeEngine, dataDir string, pools ...config.PoolSpec) *Manager {
+	t.Helper()
+	m := newTestManagerAt(t, eng, dataDir, pools...)
+	if err := m.Reconcile(t.Context()); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	return m
 }
 
 func auditLines(t *testing.T, dir string) []string {
@@ -2857,6 +2902,17 @@ func waitFor(t *testing.T, cond func() bool) {
 	t.Fatal("condition not met within 3s")
 }
 
+func warmedPool(t *testing.T, warm int) (*fakeEngine, *Manager, string) {
+	t.Helper()
+	eng := newFakeEngine()
+	eng.imageIDs = map[string]string{testKey.Template: imageA}
+	m := newTestManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: warm})
+	golden := seedGolden(t, m, testKey, imageA)
+	m.refillOnce(t.Context())
+	waitWarm(t, m, warm)
+	return eng, m, golden
+}
+
 func waitWarm(t *testing.T, m *Manager, n int) {
 	t.Helper()
 	waitFor(t, func() bool {
@@ -3056,6 +3112,117 @@ func replicateNow(t *testing.T, m *Manager, sb *types.Sandbox) {
 	}
 }
 
+func newFailoverPair(t *testing.T) (*failoverCluster, *Manager, *Manager) {
+	t.Helper()
+	c := newFailoverCluster(t)
+	a, b := c.pair(t)
+	return c, a, b
+}
+
+func newFailoverNode(t *testing.T) (*failoverCluster, *Manager) {
+	t.Helper()
+	c := newFailoverCluster(t)
+	return c, c.node(t, "a", t.TempDir(), keepAnHour)
+}
+
+func sleepingReaderClaim(t *testing.T, eng *fakeEngine, vms ...string) (*Manager, *types.Sandbox) {
+	t.Helper()
+	m := newReaderManager(t, eng)
+	sb := hibernatedClaim(t, m, testKey)
+	seedReaderVMs(m, testKey, vms...)
+	return m, sb
+}
+
+func tunClaim(t *testing.T) (*Manager, *types.Sandbox) {
+	t.Helper()
+	m := tunManager(t, newFakeEngine(), &fakeAddrs{}, config.PoolSpec{PoolKey: testKey, Tun: true, Egress: anyPolicy})
+	return m, mustClaim(t, m, testKey)
+}
+
+func hibernatedResizable(t *testing.T) (*Manager, *fakeEngine, *types.Sandbox) {
+	t.Helper()
+	eng := newFakeEngine()
+	m := newResizeManager(t, eng, "")
+	return m, eng, hibernatedClaim(t, m, testKey)
+}
+
+func newGoldenManager(t *testing.T, eng *fakeEngine, spec config.PoolSpec) *Manager {
+	t.Helper()
+	m := newTestManager(t, eng, spec)
+	m.pools[testKey].goldenDir = "/goldens/x"
+	return m
+}
+
+func addClaim(m *Manager, sb *types.Sandbox) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.addClaimLocked(sb)
+}
+
+func idsOf(rows []SandboxSummary) []string {
+	var ids []string
+	for _, row := range rows {
+		ids = append(ids, row.ID)
+	}
+	return ids
+}
+
+func noteArrivals(p *pool, start time.Time, n int, step time.Duration) {
+	for i := range n {
+		p.noteArrival(start.Add(time.Duration(i) * step))
+	}
+}
+
+func openJournal(t *testing.T, path string) *journal {
+	t.Helper()
+	j, err := newJournal(path)
+	if err != nil {
+		t.Fatalf("new journal: %v", err)
+	}
+	return j
+}
+
+func fillWarm(t *testing.T, m *Manager, n int) {
+	t.Helper()
+	seedGolden(t, m, testKey, "")
+	mustSetPools(t, m, []config.PoolSpec{{PoolKey: testKey, Warm: n}})
+	m.refillOnce(t.Context())
+	waitFor(t, func() bool {
+		infos, _ := m.Info()
+		return len(infos) == 1 && infos[0].Warm == n
+	})
+}
+
+func coldBootingManager(t *testing.T, eng *fakeEngine, snap, failed string, env types.Env) *Manager {
+	t.Helper()
+	dataDir := t.TempDir()
+	seedClaims(t, dataDir, map[string]*types.Sandbox{"sb_cb": {
+		ID: "sb_cb", VMName: "sbx-cb-1", Key: testKey, Token: "tok", VsockSocket: "/vsock/cb",
+		HibernateSnap: snap, Failed: failed, ColdBooting: true, Env: env,
+	}})
+	return mustManager(t, &config.Config{DataDir: dataDir}, eng)
+}
+
+func seededManager(t *testing.T, eng *fakeEngine, sb *types.Sandbox, pools ...config.PoolSpec) *Manager {
+	t.Helper()
+	dataDir := t.TempDir()
+	seedClaims(t, dataDir, map[string]*types.Sandbox{sb.ID: sb})
+	return newTestManagerAt(t, eng, dataDir, pools...)
+}
+
+func goErr(fn func() error) <-chan error {
+	done := make(chan error, 1)
+	go func() { done <- fn() }()
+	return done
+}
+
+func mustMove(t *testing.T, mc *moveCluster, id string) {
+	t.Helper()
+	if _, err := mc.s.Move(t.Context(), id, "b", time.Minute); err != nil {
+		t.Fatalf("move: %v", err)
+	}
+}
+
 func newReplicaCluster(t *testing.T) *failoverCluster {
 	t.Helper()
 	c := newFailoverCluster(t)
@@ -3073,6 +3240,59 @@ func newVolumeManagerAt(t *testing.T, eng *fakeEngine, dataDir string, volumes [
 	t.Helper()
 	cfg := &config.Config{DataDir: dataDir, Volumes: volumes}
 	return mustManager(t, cfg, eng)
+}
+
+func restartedVolumesAt(t *testing.T, eng *fakeEngine, dataDir string, volumes []config.VolumeSpec) *Manager {
+	t.Helper()
+	m := newVolumeManagerAt(t, eng, dataDir, volumes)
+	if err := m.Reconcile(t.Context()); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	return m
+}
+
+func mustSetVolumes(t *testing.T, m *Manager, id, tenant string, want []types.Volume) {
+	t.Helper()
+	if _, err := m.SetVolumes(t.Context(), id, tenant, want); err != nil {
+		t.Fatalf("SetVolumes: %v", err)
+	}
+}
+
+func mustFailSetVolumes(t *testing.T, m *Manager, id, tenant string, want []types.Volume, msg string) {
+	t.Helper()
+	if _, err := m.SetVolumes(t.Context(), id, tenant, want); err == nil {
+		t.Fatal(msg)
+	}
+}
+
+func mustRegisterVolume(t *testing.T, m *Manager, name string, spec types.VolumeRegistration) {
+	t.Helper()
+	if err := m.RegisterVolume(t.Context(), name, spec); err != nil {
+		t.Fatalf("RegisterVolume: %v", err)
+	}
+}
+
+func mustUnregisterVolume(t *testing.T, m *Manager, name string) {
+	t.Helper()
+	if err := m.UnregisterVolume(t.Context(), name); err != nil {
+		t.Fatalf("UnregisterVolume: %v", err)
+	}
+}
+
+func mustMarkDirty(t *testing.T, path string) {
+	t.Helper()
+	if err := markVolumeDirty(path); err != nil {
+		t.Fatalf("mark dirty: %v", err)
+	}
+}
+
+func mustDialReader(t *testing.T, m *Manager, sb *types.Sandbox) net.Conn {
+	t.Helper()
+	conn, _, err := m.DialReader(t.Context(), sb.ID, sb.Token)
+	if err != nil {
+		t.Fatalf("DialReader: %v", err)
+	}
+	return conn
 }
 
 func liveCatalog(t *testing.T) []config.VolumeSpec {

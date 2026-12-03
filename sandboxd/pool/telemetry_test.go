@@ -31,14 +31,9 @@ import (
 func TestUsageJournalRecordsLifecycle(t *testing.T) {
 	eng := newFakeEngine()
 	m := newTestManager(t, eng)
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
-	if _, _, _, err := m.WakeAgentSocket(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-		t.Fatalf("Wake: %v", err)
-	}
-	if err := m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-		t.Fatalf("Release: %v", err)
-	}
+	sb := hibernatedClaim(t, m, testKey)
+	wakeForTest(t, m, sb)
+	mustRelease(t, m, sb)
 
 	if got, want := usageEventsOf(t, m, sb.ID), "claim,hibernate,wake,release"; got != want {
 		t.Errorf("events %s, want %s", got, want)
@@ -85,16 +80,11 @@ func TestClaimLatencyCountsPoolClaimsByTierOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("warm claim: %v", err)
 	}
-	if _, err = m.Fork(t.Context(), warm.ID, Cred{Token: warm.Token}, 1, 0, "", ""); err != nil {
-		t.Fatalf("fork: %v", err)
-	}
+	mustFork(t, m, warm, 1, 0, "", "")
 	if _, err = m.ClaimProvision(t.Context(), testKey, ClaimOptions{TTL: time.Hour}); err != nil {
 		t.Fatalf("clone claim: %v", err)
 	}
-	ckpt, err := m.Checkpoint(t.Context(), warm.ID, Cred{Token: warm.Token}, "", "")
-	if err != nil {
-		t.Fatalf("checkpoint: %v", err)
-	}
+	ckpt := mustCheckpoint(t, m, warm, "", "")
 	if _, err = m.ClaimCheckpoint(t.Context(), ckpt.ID, ClaimOptions{TTL: time.Hour}); err != nil {
 		t.Fatalf("claim checkpoint: %v", err)
 	}
@@ -165,23 +155,20 @@ func TestTenantStampedInJournals(t *testing.T) {
 		t.Errorf("persisted claim %+v, want tenant acme", claims[sb.ID])
 	}
 
-	found := false
-	for _, ev := range usageJournal(t, m) {
-		if ev.Event == "claim" && ev.ID == sb.ID {
-			found = true
-			if ev.Tenant != "acme" {
-				t.Errorf("claim event tenant %q, want acme", ev.Tenant)
-			}
-			if ev.Template != testKey.Template || ev.Net != string(testKey.Net) || ev.Size != string(testKey.Size) {
-				t.Errorf("claim event template %q net %q size %q, want the key %+v", ev.Template, ev.Net, ev.Size, testKey)
-			}
-			if !ev.Deadline.Equal(sb.Deadline) {
-				t.Errorf("claim event deadline %v, want %v", ev.Deadline, sb.Deadline)
-			}
-		}
+	evs := usageJournal(t, m)
+	i := slices.IndexFunc(evs, func(ev usage.Event) bool { return ev.Event == "claim" && ev.ID == sb.ID })
+	if i < 0 {
+		t.Fatal("no claim event for the tenant claim")
 	}
-	if !found {
-		t.Error("no claim event for the tenant claim")
+	ev := evs[i]
+	if ev.Tenant != "acme" {
+		t.Errorf("claim event tenant %q, want acme", ev.Tenant)
+	}
+	if ev.Template != testKey.Template || ev.Net != string(testKey.Net) || ev.Size != string(testKey.Size) {
+		t.Errorf("claim event template %q net %q size %q, want the key %+v", ev.Template, ev.Net, ev.Size, testKey)
+	}
+	if !ev.Deadline.Equal(sb.Deadline) {
+		t.Errorf("claim event deadline %v, want %v", ev.Deadline, sb.Deadline)
 	}
 }
 
@@ -268,8 +255,7 @@ func TestEveryEventThatMovesTheDeadlineStatesIt(t *testing.T) {
 
 func TestAPurgeReapStatesTheRetentionEnd(t *testing.T) {
 	m := newTestManager(t, newFakeEngine(), archivePool(keepAnHour))
-	sb := mustClaim(t, m, testKey)
-	mustArchive(t, m, sb)
+	sb := archivedClaim(t, m, testKey)
 	expire(m, sb)
 	want := m.deadlineOf(sb)
 	m.reapOnce(t.Context())
@@ -282,8 +268,7 @@ func TestAPurgeReapStatesTheRetentionEnd(t *testing.T) {
 
 func TestAnArchiveKeptForeverStatesNoDeadline(t *testing.T) {
 	m := newTestManager(t, newFakeEngine(), archivePool(0))
-	sb := mustClaim(t, m, testKey)
-	mustArchive(t, m, sb)
+	archivedClaim(t, m, testKey)
 	evs := usageJournal(t, m)
 	if last := evs[len(evs)-1]; last.Event != "archive" || !last.Deadline.IsZero() {
 		t.Errorf("last event %s deadline %v, want an archive without one", last.Event, last.Deadline)
@@ -295,14 +280,10 @@ func TestArchiveEventPrecedesAWakeDuringItsTeardown(t *testing.T) {
 		eng := newFakeEngine()
 		m := newTestManager(t, eng, archivePool(keepAnHour))
 		ctx := t.Context()
-		sb := mustClaim(t, m, testKey)
-		hibernateClaim(t, m, sb)
+		sb := hibernatedClaim(t, m, testKey)
 		stall := make(chan struct{})
-		eng.mu.Lock()
-		eng.removeStall = stall
-		eng.mu.Unlock()
-		archived := make(chan error, 1)
-		go func() { archived <- m.archive(ctx, sb) }()
+		eng.edit(func() { eng.removeStall = stall })
+		archived := goErr(func() error { return m.archive(ctx, sb) })
 		synctest.Wait()
 		if _, _, _, err := m.WakeAgentSocket(ctx, sb.ID, Cred{Token: sb.Token}); err != nil {
 			t.Fatalf("wake: %v", err)
@@ -325,10 +306,7 @@ func TestReconcileRecordsTheEndOfTheClaimsItDrops(t *testing.T) {
 	kept := mustClaim(t, m, testKey)
 	delete(eng.vms, lost.VMName)
 
-	m2 := newTestManagerAt(t, eng, dir)
-	if err := m2.Reconcile(t.Context()); err != nil {
-		t.Fatalf("Reconcile: %v", err)
-	}
+	m2 := restartedAt(t, eng, dir)
 	if got, want := usageEventsOf(t, m2, lost.ID), "claim,reap"; got != want {
 		t.Errorf("events of the dropped claim %s, want %s", got, want)
 	}
@@ -345,14 +323,10 @@ func TestReconcileRecordsTheWakeACrashLost(t *testing.T) {
 	eng := newFakeEngine()
 	dir := t.TempDir()
 	m := newTestManagerAt(t, eng, dir)
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
+	sb := hibernatedClaim(t, m, testKey)
 	delete(eng.stopped, sb.VMName)
 
-	m2 := newTestManagerAt(t, eng, dir)
-	if err := m2.Reconcile(t.Context()); err != nil {
-		t.Fatalf("Reconcile: %v", err)
-	}
+	m2 := restartedAt(t, eng, dir)
 	if got, want := usageEventsOf(t, m2, sb.ID), "claim,hibernate,wake"; got != want {
 		t.Errorf("events %s, want %s", got, want)
 	}
@@ -379,10 +353,7 @@ func TestReconcileRecordsTheEndOnceTheDropIsDurable(t *testing.T) {
 	}
 	restore()
 
-	m3 := newTestManagerAt(t, eng, dir)
-	if err := m3.Reconcile(t.Context()); err != nil {
-		t.Fatalf("Reconcile: %v", err)
-	}
+	m3 := restartedAt(t, eng, dir)
 	if got, want := usageEventsOf(t, m3, sb.ID), "claim,reap"; got != want {
 		t.Errorf("events after the next boot %s, want %s", got, want)
 	}
@@ -429,10 +400,7 @@ func TestSandboxesFilterByClaimRef(t *testing.T) {
 		{"", "team-a/missing", nil},
 		{"", "", []string{a.ID, b.ID, unnamed.ID}},
 	} {
-		var got []string
-		for _, row := range m.Sandboxes(tt.tenant, tt.claimRef, nil, "", 0) {
-			got = append(got, row.ID)
-		}
+		got := idsOf(m.Sandboxes(tt.tenant, tt.claimRef, nil, "", 0))
 		slices.Sort(tt.want)
 		if !slices.Equal(got, tt.want) {
 			t.Errorf("Sandboxes(%q, %q) = %v, want %v", tt.tenant, tt.claimRef, got, tt.want)
@@ -510,10 +478,7 @@ func TestSandboxesEchoAndFilterMetadata(t *testing.T) {
 		{types.Metadata{"team": "a", "env": "dev"}, []string{b.ID}},
 		{types.Metadata{"team": "b"}, nil},
 	} {
-		var got []string
-		for _, row := range m.Sandboxes("", "", tt.filter, "", 0) {
-			got = append(got, row.ID)
-		}
+		got := idsOf(m.Sandboxes("", "", tt.filter, "", 0))
 		slices.Sort(tt.want)
 		if !slices.Equal(got, tt.want) {
 			t.Errorf("Sandboxes(metadata %v) = %v, want %v", tt.filter, got, tt.want)
@@ -541,10 +506,7 @@ func TestSandboxPagesListEveryLiveClaimOnceWhileClaimsComeAndGo(t *testing.T) {
 		t.Fatalf("first page %d rows, want 3", len(first))
 	}
 	cursor := first[2].ID
-	var seen []string
-	for _, row := range first {
-		seen = append(seen, row.ID)
-	}
+	seen := idsOf(first)
 
 	ahead := slices.Sorted(maps.Keys(live))[3]
 	for _, id := range []string{first[0].ID, ahead} {
@@ -608,10 +570,7 @@ func TestSandboxPagesMatchTheFullListUnderEveryFilter(t *testing.T) {
 		{"acme", "ns/x", nil, 1},
 		{"beta", "ns/x", nil, 0},
 	} {
-		var full []string
-		for _, row := range m.Sandboxes(tt.tenant, tt.claimRef, tt.filter, "", 0) {
-			full = append(full, row.ID)
-		}
+		full := idsOf(m.Sandboxes(tt.tenant, tt.claimRef, tt.filter, "", 0))
 		got := pageAll(m, tt.tenant, tt.claimRef, tt.filter, "", 2)
 		if len(full) != tt.want || !slices.Equal(got, full) {
 			t.Errorf("tenant %q ref %q metadata %v: pages %v, full list %v, want %d rows", tt.tenant, tt.claimRef, tt.filter, got, full, tt.want)
@@ -640,14 +599,8 @@ func TestClaimMetadataSurvivesARestart(t *testing.T) {
 	eng := newFakeEngine()
 	dir := t.TempDir()
 	m := newTestManagerAt(t, eng, dir)
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{TTL: time.Hour, Metadata: types.Metadata{"team": "a"}})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
-	m2 := newTestManagerAt(t, eng, dir)
-	if err := m2.Reconcile(t.Context()); err != nil {
-		t.Fatalf("Reconcile: %v", err)
-	}
+	sb := mustProvision(t, m, testKey, ClaimOptions{TTL: time.Hour, Metadata: types.Metadata{"team": "a"}})
+	m2 := restartedAt(t, eng, dir)
 	if row, ok := m2.Sandbox(sb.ID); !ok || row.Metadata["team"] != "a" {
 		t.Errorf("after restart %+v (found %t), want metadata team=a", row, ok)
 	}
@@ -800,9 +753,7 @@ func pageAll(m *Manager, tenant, claimRef string, metadata types.Metadata, after
 	var ids []string
 	for range 20 {
 		rows := m.Sandboxes(tenant, claimRef, metadata, after, limit)
-		for _, row := range rows {
-			ids = append(ids, row.ID)
-		}
+		ids = append(ids, idsOf(rows)...)
 		if len(rows) < limit {
 			break
 		}

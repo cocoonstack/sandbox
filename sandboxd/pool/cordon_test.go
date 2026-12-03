@@ -16,16 +16,8 @@ func TestCordonRefusesClaimsTrimsWarmAndSurvivesARestart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		eng := newFakeEngine()
 		m := newTestManager(t, eng)
-		seedGolden(t, m, testKey, "")
 		spec := config.PoolSpec{PoolKey: testKey, Warm: 2}
-		if err := m.SetPools(t.Context(), []config.PoolSpec{spec}); err != nil {
-			t.Fatalf("SetPools: %v", err)
-		}
-		m.refillOnce(t.Context())
-		waitFor(t, func() bool {
-			infos, _ := m.Info()
-			return len(infos) == 1 && infos[0].Warm == 2
-		})
+		fillWarm(t, m, 2)
 
 		if err := m.Cordon(t.Context()); err != nil {
 			t.Fatalf("cordon: %v", err)
@@ -75,8 +67,7 @@ func TestACloneInFlightAtCordonIsNotKept(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		eng := newFakeEngine()
 		eng.cloneStall = make(chan struct{})
-		m := newTestManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 1})
-		m.pools[testKey].goldenDir = "/goldens/x"
+		m := newGoldenManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 1})
 		m.refillOnce(t.Context())
 		synctest.Wait()
 		if err := m.Cordon(t.Context()); err != nil {
@@ -97,16 +88,13 @@ func TestACordonedNodeStillDropsAPoolRemovedMidClone(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		eng := newFakeEngine()
 		eng.cloneStall = make(chan struct{})
-		m := newTestManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 1})
-		m.pools[testKey].goldenDir = "/goldens/x"
+		m := newGoldenManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 1})
 		m.refillOnce(t.Context())
 		synctest.Wait()
 		if err := m.Cordon(t.Context()); err != nil {
 			t.Fatalf("cordon: %v", err)
 		}
-		if err := m.SetPools(t.Context(), nil); err != nil {
-			t.Fatalf("SetPools: %v", err)
-		}
+		mustSetPools(t, m, nil)
 		close(eng.cloneStall)
 		waitFor(t, func() bool {
 			m.mu.Lock()
@@ -127,17 +115,14 @@ func TestACordonedNodeStillDropsAPoolRemovedMidClone(t *testing.T) {
 func TestCordonRefusesForksAndCheckpointClaims(t *testing.T) {
 	m := newTestManager(t, newFakeEngine())
 	src := mustClaim(t, m, testKey)
-	ckpt, err := m.Checkpoint(t.Context(), src.ID, Cred{Token: src.Token}, "step-1", "")
-	if err != nil {
-		t.Fatalf("checkpoint: %v", err)
-	}
-	if err = m.Cordon(t.Context()); err != nil {
+	ckpt := mustCheckpoint(t, m, src, "step-1", "")
+	if err := m.Cordon(t.Context()); err != nil {
 		t.Fatalf("cordon: %v", err)
 	}
-	if _, err = m.Fork(t.Context(), src.ID, Cred{Token: src.Token}, 1, 0, "", ""); !isCordonErr(err) {
+	if _, err := m.Fork(t.Context(), src.ID, Cred{Token: src.Token}, 1, 0, "", ""); !isCordonErr(err) {
 		t.Errorf("fork: %v, want node cordoned", err)
 	}
-	if _, err = m.ClaimCheckpoint(t.Context(), ckpt.ID, ClaimOptions{}); !isCordonErr(err) {
+	if _, err := m.ClaimCheckpoint(t.Context(), ckpt.ID, ClaimOptions{}); !isCordonErr(err) {
 		t.Errorf("checkpoint claim: %v, want node cordoned", err)
 	}
 }
@@ -161,19 +146,15 @@ func TestACordonedNodeKeepsServingItsOwnClaims(t *testing.T) {
 	if _, _, _, err := m.WakeAgentSocket(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
 		t.Fatalf("wake archived: %v", err)
 	}
-	if err := m.Release(t.Context(), gone.ID, Cred{Token: gone.Token}); err != nil {
-		t.Fatalf("release: %v", err)
-	}
+	mustRelease(t, m, gone)
 	if _, g := m.Info(); !g.Cordoned || g.Claimed != 1 {
 		t.Errorf("gauges %+v, want cordoned with one claim", g)
 	}
 }
 
 func TestACordonedNodeAdoptsALostOwnersRow(t *testing.T) {
-	c := newFailoverCluster(t)
-	a, b := c.pair(t)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	c, a, b := newFailoverPair(t)
+	sb := archivedClaim(t, a, testKey)
 	if err := b.Cordon(t.Context()); err != nil {
 		t.Fatalf("cordon: %v", err)
 	}
@@ -205,16 +186,14 @@ func TestAMoveLandsOnACordonedNode(t *testing.T) {
 
 func TestAnEvacuationLandsOnACordonedPeer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := newFailoverCluster(t)
-		a, b := c.pair(t)
+		c, a, b := newFailoverPair(t)
 		running, archived := mustClaim(t, a, testKey), mustClaim(t, a, testKey)
 		mustArchive(t, a, archived)
 		if err := b.Cordon(t.Context()); err != nil {
 			t.Fatalf("cordon: %v", err)
 		}
 
-		a.Evacuate(t.Context())
-		synctest.Wait()
+		evacuateSettled(t, a)
 
 		assertEvacuation(t, a, 0, 0)
 		for _, id := range []string{running.ID, archived.ID} {
@@ -230,10 +209,8 @@ func TestAnEvacuationLandsOnACordonedPeer(t *testing.T) {
 }
 
 func TestAFullOwnerHandsAnArchivedWakeToACordonedPeer(t *testing.T) {
-	c := newFailoverCluster(t)
-	a, b := c.pair(t)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	_, a, b := newFailoverPair(t)
+	sb := archivedClaim(t, a, testKey)
 	mustClaim(t, a, testKey)
 	editView(a, func(v *configView) { v.maxRunning = 1 })
 	if err := b.Cordon(t.Context()); err != nil {
@@ -249,10 +226,8 @@ func TestAFullOwnerHandsAnArchivedWakeToACordonedPeer(t *testing.T) {
 }
 
 func TestACordonedOwnerWakesItsArchivedClaimItself(t *testing.T) {
-	c := newFailoverCluster(t)
-	a, b := c.pair(t)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	_, a, b := newFailoverPair(t)
+	sb := archivedClaim(t, a, testKey)
 	if err := a.Cordon(t.Context()); err != nil {
 		t.Fatalf("cordon: %v", err)
 	}

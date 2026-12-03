@@ -59,8 +59,7 @@ func TestOperatorReadsRaceFreeUnderHibernate(t *testing.T) {
 func TestStatsHibernatedIsUnmeasured(t *testing.T) {
 	eng := newFakeEngine()
 	m := newTestManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 1})
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
+	sb := hibernatedClaim(t, m, testKey)
 	before := eng.lookupCalls()
 
 	st, ok := m.Stats(t.Context(), sb.ID)
@@ -172,8 +171,7 @@ func TestAllStatsFailsWhenTheListingFails(t *testing.T) {
 
 func TestStatsMarkAnArchivedClaim(t *testing.T) {
 	m := newTestManager(t, newFakeEngine(), config.PoolSpec{PoolKey: testKey, Warm: 1})
-	sb := mustClaim(t, m, testKey)
-	mustArchive(t, m, sb)
+	sb := archivedClaim(t, m, testKey)
 	st, ok := m.Stats(t.Context(), sb.ID)
 	if !ok || !st.Archived || st.Hibernated || st.MemUsedMeasured || st.CPUMeasured {
 		t.Errorf("Stats = %+v %v, want archived and unmeasured", st, ok)

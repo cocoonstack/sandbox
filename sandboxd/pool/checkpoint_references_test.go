@@ -129,8 +129,7 @@ func TestClaimCheckpointReferencesOutliveUnacknowledgedWrites(t *testing.T) {
 				if err := syscall.Mkfifo(s.path+".tmp", 0o600); err != nil {
 					t.Fatalf("Mkfifo: %v", err)
 				}
-				done := make(chan error, 1)
-				go func() { done <- s.commit(snap) }()
+				done := goErr(func() error { return s.commit(snap) })
 				waitFor(t, func() bool {
 					s.mu.Lock()
 					defer s.mu.Unlock()

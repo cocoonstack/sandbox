@@ -171,9 +171,7 @@ func TestAWakeAfterAFailedSettleResumesTheGuestBeforeClearingTheIntent(t *testin
 		if row := journaled(t, m)[sb.ID]; row.PendingSnap != interruptedHib || len(eng.starts) != 0 {
 			t.Fatalf("intent %q starts %q, want the intent kept after the settle gave up", row.PendingSnap, eng.starts)
 		}
-		eng.mu.Lock()
-		eng.snapListErr = nil
-		eng.mu.Unlock()
+		eng.edit(func() { eng.snapListErr = nil })
 		if _, _, release, err := m.WakeAgentSocket(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
 			t.Fatalf("wake: %v", err)
 		} else {
@@ -285,8 +283,7 @@ func TestAFailedCaptureAnswersWithoutWaitingForTheGuest(t *testing.T) {
 	m := newTestManager(t, eng)
 	sb := mustClaim(t, m, testKey)
 	eng.hibernateErr = errors.New("signal: killed")
-	done := make(chan error, 1)
-	go func() { done <- m.Hibernate(t.Context(), sb.ID, Cred{Token: sb.Token}) }()
+	done := goErr(func() error { return m.Hibernate(t.Context(), sb.ID, Cred{Token: sb.Token}) })
 	select {
 	case err := <-done:
 		if err == nil {
@@ -451,9 +448,7 @@ func TestReconcileWithoutASnapshotListSettlesAStoppedHibernate(t *testing.T) {
 				eng.vmStates = map[string]string{interruptedVM: "stopped"}
 				eng.snapListErr = errors.New("cocoon unreachable")
 				_, sb := reconcileInterrupted(t, eng, interruptedHib, "", tt.listed)
-				eng.mu.Lock()
-				eng.snapListErr = nil
-				eng.mu.Unlock()
+				eng.edit(func() { eng.snapListErr = nil })
 				time.Sleep(2 * captureResumeRetry)
 				synctest.Wait()
 				if sb.HibernateSnap != tt.want || sb.PendingSnap != "" {
@@ -482,9 +477,7 @@ func TestACaptureSettlesTheIntentAFailedHibernateLeft(t *testing.T) {
 			eng := newFakeEngine()
 			m := newTestManager(t, eng)
 			sb := mustClaim(t, m, testKey)
-			eng.mu.Lock()
-			eng.snapshots = append(eng.snapshots, interruptedHib)
-			eng.mu.Unlock()
+			eng.edit(func() { eng.snapshots = append(eng.snapshots, interruptedHib) })
 			m.mu.Lock()
 			sb.PendingSnap = interruptedHib
 			m.mu.Unlock()

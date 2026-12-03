@@ -21,10 +21,7 @@ func TestCheckpointThenBranch(t *testing.T) {
 	m := newTestManager(t, eng)
 	src := mustClaim(t, m, testKey)
 
-	ckpt, err := m.Checkpoint(t.Context(), src.ID, Cred{Token: src.Token}, "step-1", "")
-	if err != nil {
-		t.Fatalf("Checkpoint: %v", err)
-	}
+	ckpt := mustCheckpoint(t, m, src, "step-1", "")
 	if !strings.HasPrefix(ckpt.ID, "ck_") || ckpt.SandboxID != src.ID || ckpt.Key != src.Key {
 		t.Fatalf("record %+v, want ck_* id bound to source", ckpt)
 	}
@@ -62,11 +59,10 @@ func TestCheckpointExportLetsADialReachTheRunningSource(t *testing.T) {
 	m := newTestManager(t, eng)
 	src := mustClaim(t, m, testKey)
 
-	done := make(chan error, 1)
-	go func() {
+	done := goErr(func() error {
 		_, err := m.Checkpoint(context.WithoutCancel(t.Context()), src.ID, Cred{Token: src.Token}, "", "")
-		done <- err
-	}()
+		return err
+	})
 	waitFor(t, func() bool { return eng.exportCount() == 1 })
 	dialed := make(chan error, 1)
 	go func() {
@@ -93,10 +89,7 @@ func TestCheckpointExportLetsADialReachTheRunningSource(t *testing.T) {
 func TestCheckpointClaimsLeaveNoRecordLock(t *testing.T) {
 	m := newTestManager(t, newFakeEngine())
 	src := mustClaim(t, m, testKey)
-	ckpt, err := m.Checkpoint(t.Context(), src.ID, Cred{Token: src.Token}, "step-1", "")
-	if err != nil {
-		t.Fatalf("Checkpoint: %v", err)
-	}
+	ckpt := mustCheckpoint(t, m, src, "step-1", "")
 	for range 3 {
 		if _, err := m.ClaimCheckpoint(t.Context(), ckpt.ID, ClaimOptions{TTL: time.Hour}); err != nil {
 			t.Fatalf("ClaimCheckpoint: %v", err)
@@ -109,14 +102,8 @@ func TestCheckpointClaimsLeaveNoRecordLock(t *testing.T) {
 
 func TestCheckpointBranchTakesItsOwnMetadata(t *testing.T) {
 	m := newTestManager(t, newFakeEngine())
-	src, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Metadata: types.Metadata{"role": "source"}})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
-	ckpt, err := m.Checkpoint(t.Context(), src.ID, Cred{Token: src.Token}, "", "")
-	if err != nil {
-		t.Fatalf("Checkpoint: %v", err)
-	}
+	src := mustProvision(t, m, testKey, ClaimOptions{Metadata: types.Metadata{"role": "source"}})
+	ckpt := mustCheckpoint(t, m, src, "", "")
 	branch, err := m.ClaimCheckpoint(t.Context(), ckpt.ID, ClaimOptions{TTL: time.Hour, Metadata: types.Metadata{"role": "branch"}})
 	if err != nil {
 		t.Fatalf("ClaimCheckpoint: %v", err)
@@ -194,8 +181,7 @@ func TestRetentionSweepsExpiredCheckpoints(t *testing.T) {
 func TestRunRefillsWhileTheRetentionSweepBlocks(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		eng := newFakeEngine()
-		m := newTestManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 1})
-		m.pools[testKey].goldenDir = "/goldens/x"
+		m := newGoldenManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 1})
 		editView(m, func(v *configView) { v.ckptTTL = time.Hour })
 		stall := &stallingMetasStore{Store: m.ckpts, entered: make(chan struct{}, 1), release: make(chan struct{})}
 		m.ckpts = stall
@@ -223,8 +209,7 @@ func TestRunRefillsWhileTheRetentionSweepBlocks(t *testing.T) {
 func TestRunRefillsWhileTheGenerationSweepBlocks(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		eng := newFakeEngine()
-		m := newTestManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 1})
-		m.pools[testKey].goldenDir = "/goldens/x"
+		m := newGoldenManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 1})
 		stall := &stallingSweepStore{Store: m.ckpts, entered: make(chan struct{}, 1), release: make(chan struct{})}
 		m.ckpts = stall
 
@@ -297,10 +282,7 @@ func TestCheckpointDeleteEvictsRecLock(t *testing.T) {
 
 	var ids []string
 	for range 5 {
-		ckpt, err := m.Checkpoint(t.Context(), src.ID, Cred{Token: src.Token}, "", "")
-		if err != nil {
-			t.Fatalf("checkpoint: %v", err)
-		}
+		ckpt := mustCheckpoint(t, m, src, "", "")
 		ids = append(ids, ckpt.ID)
 	}
 	for _, id := range ids {
@@ -333,10 +315,7 @@ func TestRejectedCheckpointOpsLeakNoRecLock(t *testing.T) {
 	}
 
 	src := mustClaim(t, m, testKey)
-	ckpt, err := m.Checkpoint(t.Context(), src.ID, Cred{Token: src.Token}, "", "acme")
-	if err != nil {
-		t.Fatalf("checkpoint: %v", err)
-	}
+	ckpt := mustCheckpoint(t, m, src, "", "acme")
 	before := lockCount(m)
 	if err := m.DeleteCheckpoint(t.Context(), ckpt.ID, "other", DeleteFleet); !errors.Is(err, ErrUnknownCheckpoint) {
 		t.Errorf("wrong-tenant delete: %v, want ErrUnknownCheckpoint", err)

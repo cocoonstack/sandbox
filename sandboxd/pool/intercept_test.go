@@ -118,9 +118,7 @@ func TestColdProvisionFailsClosedOnCAInstallError(t *testing.T) {
 func TestInterceptPoolAllowsPromote(t *testing.T) {
 	m := egressManager(t, newFakeEngine(), config.PoolSpec{PoolKey: testKey, Warm: 1, Egress: interceptPolicy()})
 	sb := &types.Sandbox{ID: "sb_i", Key: testKey, Token: "tok", VMName: "sbx-i"}
-	m.mu.Lock()
-	m.addClaimLocked(sb)
-	m.mu.Unlock()
+	addClaim(m, sb)
 
 	if _, _, err := m.Promote(t.Context(), sb.ID, Cred{Token: "tok"}, "tpl:x", ""); err != nil {
 		t.Errorf("Promote of an interception-pool sandbox: %v, want success", err)

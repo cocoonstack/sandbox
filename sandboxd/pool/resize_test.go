@@ -39,9 +39,7 @@ func TestResizeMovesAHibernatedClaimToTheTargetPoolAndColdBootsIt(t *testing.T) 
 		t.Fatalf("engine resizes %v before any accepted resize, want none", eng.resizes)
 	}
 
-	if err := m.Resize(t.Context(), sb.ID, types.SizeXLarge); err != nil {
-		t.Fatalf("resize: %v", err)
-	}
+	mustResize(t, m, sb.ID, types.SizeXLarge)
 
 	if want := []string{sb.VMName + " 4/8G 40G"}; !slices.Equal(eng.resizes, want) {
 		t.Errorf("engine resizes %v, want %v", eng.resizes, want)
@@ -92,9 +90,7 @@ func TestResizeGrowsTheDiskOnlyToAPoolStorageAboveIt(t *testing.T) {
 			eng.vmStorage = map[string]int64{sb.VMName: tc.disk}
 			hibernateClaim(t, m, sb)
 
-			if err := m.Resize(t.Context(), sb.ID, types.SizeXLarge); err != nil {
-				t.Fatalf("resize: %v", err)
-			}
+			mustResize(t, m, sb.ID, types.SizeXLarge)
 
 			if want := []string{sb.VMName + " " + tc.want}; !slices.Equal(eng.resizes, want) {
 				t.Errorf("engine resizes %v, want %v", eng.resizes, want)
@@ -104,10 +100,7 @@ func TestResizeGrowsTheDiskOnlyToAPoolStorageAboveIt(t *testing.T) {
 }
 
 func TestAResizeWhoseColdBootFailsLeavesAClaimOnlyAColdBootCanRun(t *testing.T) {
-	eng := newFakeEngine()
-	m := newResizeManager(t, eng, "")
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
+	m, eng, sb := hibernatedResizable(t)
 	snap := sb.HibernateSnap
 	eng.startFails = 1
 
@@ -134,16 +127,11 @@ func TestAResizeWhoseColdBootFailsLeavesAClaimOnlyAColdBootCanRun(t *testing.T) 
 
 func TestAResizePastTheLeaseRenewsItByTheRuleOfThePoolTheClaimLeaves(t *testing.T) {
 	m := newTestManager(t, newFakeEngine(), config.PoolSpec{PoolKey: testKey, ArchiveAfterSeconds: 3600}, config.PoolSpec{PoolKey: xlargeKey})
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{TTL: time.Hour})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
+	sb := mustProvision(t, m, testKey, ClaimOptions{TTL: time.Hour})
 	hibernateClaim(t, m, sb)
 	expire(m, sb)
 
-	if err = m.Resize(t.Context(), sb.ID, types.SizeXLarge); err != nil {
-		t.Fatalf("resize: %v", err)
-	}
+	mustResize(t, m, sb.ID, types.SizeXLarge)
 
 	got, _ := m.Sandbox(sb.ID)
 	if lease := time.Until(got.Deadline); lease < 59*time.Minute {
@@ -167,18 +155,13 @@ func TestAClaimMadeWithoutAPoolLayerTakesTheLayerOfThePoolAResizeMovesItInto(t *
 	editEgress(t, m, func(cfg *config.Config) {
 		cfg.EgressClasses = []config.EgressClass{{Name: "desk", Egress: &egress.Policy{Allow: []egress.Rule{{Host: "b.test"}}}}}
 	})
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Tenant: "acme", EgressClass: "desk"})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
+	sb := mustProvision(t, m, testKey, ClaimOptions{Tenant: "acme", EgressClass: "desk"})
 	if _, ok := m.view.Load().out.Resolve(sb); !ok || sb.Layer != types.LayerUnpooled {
 		t.Fatalf("layer %q before the resize, want a claim of a key in no pool with its class's policy", sb.Layer)
 	}
 	hibernateClaim(t, m, sb)
 
-	if err = m.Resize(t.Context(), sb.ID, types.SizeXLarge); err != nil {
-		t.Fatalf("resize: %v", err)
-	}
+	mustResize(t, m, sb.ID, types.SizeXLarge)
 
 	next, _ := m.byID(sb.ID)
 	if _, ok := m.view.Load().out.Resolve(next); ok || next.Layer != types.LayerPooled {
@@ -188,15 +171,12 @@ func TestAClaimMadeWithoutAPoolLayerTakesTheLayerOfThePoolAResizeMovesItInto(t *
 		t.Errorf("journaled %+v, want the pooled layer so a restart keeps it", row)
 	}
 
-	clone, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Tenant: "acme", EgressClass: "desk"})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
+	clone := mustProvision(t, m, testKey, ClaimOptions{Tenant: "acme", EgressClass: "desk"})
 	m.mu.Lock()
 	clone.PolicySource = types.PoolKey{Template: "promoted-from", Net: testKey.Net, Size: testKey.Size}
 	m.mu.Unlock()
 	hibernateClaim(t, m, clone)
-	if err = m.Resize(t.Context(), clone.ID, types.SizeXLarge); err != nil {
+	if err := m.Resize(t.Context(), clone.ID, types.SizeXLarge); err != nil {
 		t.Fatalf("resize of a promoted template's clone: %v", err)
 	}
 	if next, _ = m.byID(clone.ID); next.Layer != types.LayerUnpooled {
@@ -220,10 +200,7 @@ func TestAResizeNeedsTheTargetPoolToInterceptEveryInjectHost(t *testing.T) {
 			eng := newFakeEngine()
 			eng.sockRoot = outboundtest.SockRoot(t)
 			m := egressManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 1, Egress: interceptPolicy()}, config.PoolSpec{PoolKey: xlargeKey, Egress: tc.target})
-			sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Env: injectEnv("k", "api.github.com")})
-			if err != nil {
-				t.Fatalf("claim: %v", err)
-			}
+			sb := mustProvision(t, m, testKey, ClaimOptions{Env: injectEnv("k", "api.github.com")})
 			hibernateClaim(t, m, sb)
 			if tc.reload {
 				editEgress(t, m, func(cfg *config.Config) {
@@ -233,7 +210,7 @@ func TestAResizeNeedsTheTargetPoolToInterceptEveryInjectHost(t *testing.T) {
 				})
 			}
 
-			err = m.Resize(t.Context(), sb.ID, types.SizeXLarge)
+			err := m.Resize(t.Context(), sb.ID, types.SizeXLarge)
 
 			if tc.want == "" {
 				if err != nil {
@@ -256,10 +233,7 @@ func TestAResizeNeedsTheTargetPoolToInterceptEveryInjectHost(t *testing.T) {
 }
 
 func TestAResizeRefusesAClaimThatHoldsVolumes(t *testing.T) {
-	eng := newFakeEngine()
-	m := newResizeManager(t, eng, "")
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
+	m, eng, sb := hibernatedResizable(t)
 	m.mu.Lock()
 	sb.VolumesWant = []types.Volume{{Name: "v"}}
 	m.mu.Unlock()
@@ -281,13 +255,10 @@ func TestAResizeIsRefusedWhenThePoolLayerItTakesDropsAnInjectHost(t *testing.T) 
 	editEgress(t, m, func(cfg *config.Config) {
 		cfg.EgressClasses = []config.EgressClass{{Name: "desk", Egress: interceptPolicy()}}
 	})
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Tenant: "acme", EgressClass: "desk", Env: injectEnv("k", "api.github.com")})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
+	sb := mustProvision(t, m, testKey, ClaimOptions{Tenant: "acme", EgressClass: "desk", Env: injectEnv("k", "api.github.com")})
 	hibernateClaim(t, m, sb)
 
-	err = m.Resize(t.Context(), sb.ID, types.SizeXLarge)
+	err := m.Resize(t.Context(), sb.ID, types.SizeXLarge)
 
 	if !errors.Is(err, ErrNotResizable) || !strings.Contains(err.Error(), "KEY: api.github.com is not intercepted") {
 		t.Errorf("resize = %v, want ErrNotResizable: the policy-less pool's layer leaves the claim no egress", err)
@@ -301,17 +272,14 @@ func TestAResizeRechecksAnInjectEntryWrittenWhileCocoonResized(t *testing.T) {
 	eng := newFakeEngine()
 	eng.sockRoot = outboundtest.SockRoot(t)
 	m := egressManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 1, Egress: interceptPolicy()}, config.PoolSpec{PoolKey: xlargeKey, Egress: &egress.Policy{Allow: []egress.Rule{{Host: "api.github.com"}}}})
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
+	sb := mustProvision(t, m, testKey, ClaimOptions{})
 	hibernateClaim(t, m, sb)
 	var patchErr error
 	eng.resizeHook = func() {
 		patchErr = m.PatchEnv(t.Context(), sb.ID, injectPatch("X-Api-Key", "api.github.com"), "")
 	}
 
-	err = m.Resize(t.Context(), sb.ID, types.SizeXLarge)
+	err := m.Resize(t.Context(), sb.ID, types.SizeXLarge)
 
 	if patchErr != nil {
 		t.Fatalf("patch during the resize: %v, want it admitted under the small pool's policy", patchErr)
@@ -326,10 +294,7 @@ func TestAResizeRechecksAnInjectEntryWrittenWhileCocoonResized(t *testing.T) {
 }
 
 func TestCallsThatMeetAResizeNeverRestoreTheOldMemoryImage(t *testing.T) {
-	eng := newFakeEngine()
-	m := newResizeManager(t, eng, "")
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
+	m, eng, sb := hibernatedResizable(t)
 	cred := Cred{Token: sb.Token}
 	results, waited, again := make(chan error, 3), make(chan error, 4), make(chan error, 1)
 	eng.resizeHook = func() {
@@ -344,9 +309,7 @@ func TestCallsThatMeetAResizeNeverRestoreTheOldMemoryImage(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	if err := m.Resize(t.Context(), sb.ID, types.SizeXLarge); err != nil {
-		t.Fatalf("resize: %v", err)
-	}
+	mustResize(t, m, sb.ID, types.SizeXLarge)
 
 	for range cap(results) {
 		if err := <-results; err != nil && !errors.Is(err, ErrReplaced) {
@@ -367,10 +330,7 @@ func TestCallsThatMeetAResizeNeverRestoreTheOldMemoryImage(t *testing.T) {
 }
 
 func TestAResizeThatAnEvacuationOvertakesLeavesTheClaimForIt(t *testing.T) {
-	eng := newFakeEngine()
-	m := newResizeManager(t, eng, "")
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
+	m, eng, sb := hibernatedResizable(t)
 	eng.resizeHook = func() {
 		m.mu.Lock()
 		m.evac = &evacuation{pending: maps.Clone(m.claimed), stop: func() {}}
@@ -393,9 +353,7 @@ func TestAFailoverBeforeTheNextReplicaBringsAResizedClaimBackAtItsOldShape(t *te
 	sb := mustClaim(t, a, testKey)
 	replicateNow(t, a, sb)
 	hibernateClaim(t, a, sb)
-	if err := a.Resize(t.Context(), sb.ID, types.SizeXLarge); err != nil {
-		t.Fatalf("resize: %v", err)
-	}
+	mustResize(t, a, sb.ID, types.SizeXLarge)
 	resized, _ := a.byID(sb.ID)
 	hibernateClaim(t, a, resized)
 	if _, err := a.Renew(t.Context(), sb.ID, Cred{Token: sb.Token}, time.Hour, ""); err != nil {
@@ -445,8 +403,7 @@ func TestAResizeIntoAReplicatingPoolIsRefusedWhileTheNodeIsFenced(t *testing.T) 
 		{"a promoted template's clone keeps a policy key that does not replicate", false, true, nil, 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			c := newFailoverCluster(t)
-			a := c.node(t, "a", t.TempDir(), keepAnHour)
+			_, a := newFailoverNode(t)
 			if err := a.SetPools(t.Context(), []config.PoolSpec{{PoolKey: xlargeKey}}); err != nil {
 				t.Fatalf("add the xlarge pool: %v", err)
 			}
@@ -484,10 +441,7 @@ func TestAResizeIntoAReplicatingPoolIsRefusedWhileTheNodeIsFenced(t *testing.T) 
 }
 
 func TestAVolumeChangeThatMeetsAResizeAnswersTheRetry(t *testing.T) {
-	eng := newFakeEngine()
-	m := newResizeManager(t, eng, "")
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
+	m, eng, sb := hibernatedResizable(t)
 	var run *volumeRun
 	eng.resizeHook = func() {
 		var err error
@@ -495,9 +449,7 @@ func TestAVolumeChangeThatMeetsAResizeAnswersTheRetry(t *testing.T) {
 			t.Errorf("begin a volume run on the hibernated claim: %v", err)
 		}
 	}
-	if err := m.Resize(t.Context(), sb.ID, types.SizeXLarge); err != nil {
-		t.Fatalf("resize: %v", err)
-	}
+	mustResize(t, m, sb.ID, types.SizeXLarge)
 
 	if err := m.checkVolumeRun(t.Context(), sb); !errors.Is(err, ErrReplaced) {
 		t.Errorf("a volume change that began before the resize = %v, want ErrReplaced", err)
@@ -512,10 +464,7 @@ func TestAVolumeChangeThatMeetsAResizeAnswersTheRetry(t *testing.T) {
 }
 
 func TestAResizeThatCocoonRefusesChangesNothing(t *testing.T) {
-	eng := newFakeEngine()
-	m := newResizeManager(t, eng, "")
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
+	m, eng, sb := hibernatedResizable(t)
 	eng.resizeErr = errors.New("vm resize: vm is not stopped; run vm stop first")
 
 	if err := m.Resize(t.Context(), sb.ID, types.SizeXLarge); err == nil {
@@ -528,8 +477,7 @@ func TestAResizeThatCocoonRefusesChangesNothing(t *testing.T) {
 func TestAResizeWhoseJournalWriteFailsIsUndone(t *testing.T) {
 	eng := newFakeEngine()
 	m := newTestManager(t, eng, config.PoolSpec{PoolKey: testKey, ArchiveAfterSeconds: 3600}, config.PoolSpec{PoolKey: xlargeKey})
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
+	sb := hibernatedClaim(t, m, testKey)
 	expire(m, sb)
 	snap, deadline := sb.HibernateSnap, sb.Deadline
 	breakStore(t, m)
@@ -549,10 +497,7 @@ func TestAResizeWhoseJournalWriteFailsIsUndone(t *testing.T) {
 }
 
 func TestResizeNeedsACocoonWithVMResize(t *testing.T) {
-	eng := newFakeEngine()
-	m := newResizeManager(t, eng, "")
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
+	m, eng, sb := hibernatedResizable(t)
 	eng.resizeSupportErr = errors.New("resize requires Cocoon >= v0.8.1; installed version is v0.8.0")
 
 	if err := m.Resize(t.Context(), sb.ID, types.SizeXLarge); !errors.Is(err, ErrNotResizable) {
@@ -579,13 +524,8 @@ func TestCallsOnARecordAResizeReplacedAnswerTheRetry(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			eng := newFakeEngine()
-			m := newResizeManager(t, eng, "")
-			sb := mustClaim(t, m, testKey)
-			hibernateClaim(t, m, sb)
-			if err := m.Resize(t.Context(), sb.ID, types.SizeXLarge); err != nil {
-				t.Fatalf("resize: %v", err)
-			}
+			m, _, sb := hibernatedResizable(t)
+			mustResize(t, m, sb.ID, types.SizeXLarge)
 
 			err := tc.call(m, sb)
 
@@ -600,22 +540,18 @@ func TestCallsOnARecordAResizeReplacedAnswerTheRetry(t *testing.T) {
 }
 
 func TestAReleaseThatMeetsAResizeReleasesTheResizedClaim(t *testing.T) {
-	c := newFailoverCluster(t)
-	m := c.node(t, "a", t.TempDir(), keepAnHour)
+	_, m := newFailoverNode(t)
 	if err := m.SetPools(t.Context(), []config.PoolSpec{{PoolKey: xlargeKey}}); err != nil {
 		t.Fatalf("add the xlarge pool: %v", err)
 	}
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
+	sb := hibernatedClaim(t, m, testKey)
 	released := make(chan error, 1)
 	fakeOf(m).resizeHook = func() {
 		go func() { released <- m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}) }()
 		waitLockWaiter(t, "pool.(*Manager).releaseRowed")
 	}
 
-	if err := m.Resize(t.Context(), sb.ID, types.SizeXLarge); err != nil {
-		t.Fatalf("resize: %v", err)
-	}
+	mustResize(t, m, sb.ID, types.SizeXLarge)
 
 	if err := <-released; err != nil {
 		t.Errorf("release that met the resize = %v, want nil", err)
@@ -632,15 +568,12 @@ func TestARenewThatMeetsAResizeAnswersTheRetry(t *testing.T) {
 	eng := newFakeEngine()
 	m := newResizeManager(t, eng, "")
 	setTenantCaps(t, m, map[string]int{"acme": 0})
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Tenant: "acme"})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
+	sb := mustProvision(t, m, testKey, ClaimOptions{Tenant: "acme"})
 	hibernateClaim(t, m, sb)
 	var resizeErr error
 	m.tenants = &resizingTenants{Source: m.tenants, resize: func() { resizeErr = m.Resize(t.Context(), sb.ID, types.SizeXLarge) }}
 
-	_, err = m.Renew(t.Context(), sb.ID, Cred{Token: sb.Token}, time.Hour, "")
+	_, err := m.Renew(t.Context(), sb.ID, Cred{Token: sb.Token}, time.Hour, "")
 
 	if resizeErr != nil {
 		t.Fatalf("resize during the tenant lookup: %v", resizeErr)
@@ -670,9 +603,7 @@ func TestAReplicaPassThatMeetsAResizedRecordLeavesTheRowAlone(t *testing.T) {
 			sb := mustClaim(t, a, testKey)
 			replicateNow(t, a, sb)
 			hibernateClaim(t, a, sb)
-			if err := a.Resize(t.Context(), sb.ID, types.SizeXLarge); err != nil {
-				t.Fatalf("resize: %v", err)
-			}
+			mustResize(t, a, sb.ID, types.SizeXLarge)
 
 			tc.pass(a, sb)
 

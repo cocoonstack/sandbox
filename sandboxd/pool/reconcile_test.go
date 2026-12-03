@@ -30,13 +30,8 @@ func TestReconcileJournalsAnAdoptedHibernate(t *testing.T) {
 		t.Fatalf("journal intent: %v", err)
 	}
 
-	restarted := newTestManagerAt(t, eng, dir, config.PoolSpec{PoolKey: testKey, Warm: 1})
-	if err := restarted.Reconcile(t.Context()); err != nil {
-		t.Fatalf("reconcile: %v", err)
-	}
-	if _, _, _, err := restarted.WakeAgentSocket(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-		t.Fatalf("wake: %v", err)
-	}
+	restarted := restartedAt(t, eng, dir, config.PoolSpec{PoolKey: testKey, Warm: 1})
+	wakeForTest(t, restarted, sb)
 	if got, want := usageEventsOf(t, restarted, sb.ID), "claim,hibernate,wake"; got != want {
 		t.Errorf("events %s, want %s", got, want)
 	}
@@ -195,10 +190,7 @@ func TestReconcileSweepsInterruptedForkExports(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(stale, "disk.img"), []byte("x"), 0o600); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
-	m := newTestManagerAt(t, newFakeEngine(), dir)
-	if err := m.Reconcile(t.Context()); err != nil {
-		t.Fatalf("Reconcile: %v", err)
-	}
+	restartedAt(t, newFakeEngine(), dir)
 	if _, err := os.Stat(filepath.Dir(stale)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("fork export dir survived Reconcile: %v", err)
 	}
@@ -253,10 +245,7 @@ func TestARestartKeepsEachClaimsIdleClockFromTheShutdownFlush(t *testing.T) {
 		t.Fatalf("flush: %v", err)
 	}
 
-	restarted := newTestManagerAt(t, eng, dir, config.PoolSpec{PoolKey: testKey, Warm: 2})
-	if err := restarted.Reconcile(t.Context()); err != nil {
-		t.Fatalf("reconcile: %v", err)
-	}
+	restarted := restartedAt(t, eng, dir, config.PoolSpec{PoolKey: testKey, Warm: 2})
 	for id, at := range want {
 		sb, ok := restarted.byID(id)
 		if !ok {
@@ -279,10 +268,7 @@ func TestAShutdownFlushCountsAClaimWithAConnectionOpenAsSeenThen(t *testing.T) {
 	if err := m.FlushClaims(); err != nil {
 		t.Fatalf("flush: %v", err)
 	}
-	restarted := newTestManagerAt(t, eng, dir, config.PoolSpec{PoolKey: testKey, Warm: 1})
-	if err := restarted.Reconcile(t.Context()); err != nil {
-		t.Fatalf("reconcile: %v", err)
-	}
+	restarted := restartedAt(t, eng, dir, config.PoolSpec{PoolKey: testKey, Warm: 1})
 	got, ok := restarted.byID(sb.ID)
 	if !ok {
 		t.Fatal("claim lost across the restart")
@@ -307,10 +293,7 @@ func TestAClaimWrittenAfterTheShutdownFlushKeepsItsIdleClock(t *testing.T) {
 	if err := m.store.commit(js); err != nil {
 		t.Fatalf("late commit: %v", err)
 	}
-	restarted := newTestManagerAt(t, eng, dir, config.PoolSpec{PoolKey: testKey, Warm: 1})
-	if err := restarted.Reconcile(t.Context()); err != nil {
-		t.Fatalf("reconcile: %v", err)
-	}
+	restarted := restartedAt(t, eng, dir, config.PoolSpec{PoolKey: testKey, Warm: 1})
 	got, ok := restarted.byID(sb.ID)
 	if !ok {
 		t.Fatal("claim lost across the restart")

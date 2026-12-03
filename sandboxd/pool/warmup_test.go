@@ -97,8 +97,7 @@ func TestRefillWarmsEveryClone(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		eng := newFakeEngine()
 		argv := []string{"node", "-e", "0"}
-		m := newTestManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 2, Warmup: argv})
-		m.pools[testKey].goldenDir = "/goldens/x"
+		m := newGoldenManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 2, Warmup: argv})
 
 		m.refillOnce(t.Context())
 		waitWarm(t, m, 2)
@@ -118,17 +117,14 @@ func TestRefillCloneWarmupFailureCleansUp(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		eng := newFakeEngine()
 		eng.warmupErr = errors.New("node: not found")
-		m := newTestManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 1, Warmup: []string{"node", "-e", "0"}})
-		m.pools[testKey].goldenDir = "/goldens/x"
+		m := newGoldenManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 1, Warmup: []string{"node", "-e", "0"}})
 
 		m.refillOnce(t.Context())
 		waitFor(t, func() bool {
 			infos, _ := m.Info()
 			return infos[0].Warm == 0 && infos[0].Refilling == 0 && len(eng.removedNames()) == 1
 		})
-		eng.mu.Lock()
-		eng.warmupErr = nil
-		eng.mu.Unlock()
+		eng.edit(func() { eng.warmupErr = nil })
 		m.refillOnce(t.Context())
 		waitWarm(t, m, 1)
 	})

@@ -30,9 +30,7 @@ var (
 func TestPersistedPoolsSurviveRestart(t *testing.T) {
 	dir := t.TempDir()
 	m := newTestManagerAt(t, newFakeEngine(), dir, config.PoolSpec{PoolKey: seedKey, Warm: 1})
-	if err := m.SetPools(t.Context(), []config.PoolSpec{{PoolKey: apiKey, Warm: 3}}); err != nil {
-		t.Fatalf("SetPools: %v", err)
-	}
+	mustSetPools(t, m, []config.PoolSpec{{PoolKey: apiKey, Warm: 3}})
 
 	m2 := newTestManagerAt(t, newFakeEngine(), dir, config.PoolSpec{PoolKey: seedKey, Warm: 1})
 	m2.mu.Lock()
@@ -50,9 +48,7 @@ func TestPersistedPoolsSurviveRestart(t *testing.T) {
 func TestDeletingPoolsFileRestoresConfigSeed(t *testing.T) {
 	dir := t.TempDir()
 	m := newTestManagerAt(t, newFakeEngine(), dir, config.PoolSpec{PoolKey: seedKey, Warm: 1})
-	if err := m.SetPools(t.Context(), []config.PoolSpec{{PoolKey: apiKey, Warm: 3}}); err != nil {
-		t.Fatalf("SetPools: %v", err)
-	}
+	mustSetPools(t, m, []config.PoolSpec{{PoolKey: apiKey, Warm: 3}})
 	if err := os.Remove(filepath.Join(dir, "pools.json")); err != nil {
 		t.Fatalf("remove pools.json: %v", err)
 	}

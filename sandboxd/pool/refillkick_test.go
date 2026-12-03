@@ -118,8 +118,7 @@ func TestNodeAtCapacityParksRefillInsteadOfRetrying(t *testing.T) {
 		eng.cloneErr = errors.New(`cocoon vm clone: exit status 1: Error: configure network: ` +
 			`cni add A/eth0: plugin type="bridge" failed (add): ` +
 			`failed to connect "veth3f2" to bridge cni0: exchange full`)
-		m := newTestManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 4})
-		m.pools[testKey].goldenDir = "/goldens/x"
+		m := newGoldenManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 4})
 
 		m.refillOnce(t.Context())
 		waitFor(t, func() bool {
@@ -155,8 +154,7 @@ func TestNodeAtCapacityParksRefillInsteadOfRetrying(t *testing.T) {
 func TestRefillKeepsItsShareWhileTeardownsQueue(t *testing.T) {
 	eng := newFakeEngine()
 	eng.removeStall = make(chan struct{})
-	m := newTestManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 1})
-	m.pools[testKey].goldenDir = "/goldens/x"
+	m := newGoldenManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 1})
 	names := make([]string, 2*cap(m.refillSem))
 	for i := range names {
 		names[i] = fmt.Sprintf("sbx-gone-%d", i)

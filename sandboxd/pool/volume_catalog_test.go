@@ -21,9 +21,7 @@ func TestRuntimeCatalogPersistsNormalizedSemantics(t *testing.T) {
 	path := writeVolumeImage(t, "runtime", "backing bytes stay intact")
 	spec := types.VolumeRegistration{Path: filepath.Dir(path) + "/./runtime", Writable: true, Tenants: []string{"beta", "acme", "acme"}}
 	before := m.catalogSnapshot()
-	if err := m.RegisterVolume(t.Context(), "runtime", spec); err != nil {
-		t.Fatalf("RegisterVolume: %v", err)
-	}
+	mustRegisterVolume(t, m, "runtime", spec)
 	if before["runtime"] != nil || spec.Tenants[0] != "beta" {
 		t.Fatal("registration mutated a captured catalog or the caller's spec")
 	}
@@ -42,10 +40,7 @@ func TestRuntimeCatalogPersistsNormalizedSemantics(t *testing.T) {
 	if st, statErr := os.Stat(filepath.Join(m.dataDir, runtimeVolumesFile)); statErr != nil || st.Mode().Perm() != 0o600 {
 		t.Fatalf("metadata mode: %v %v", st, statErr)
 	}
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Volumes: []types.Volume{{Name: "runtime"}}})
-	if err != nil {
-		t.Fatalf("ClaimProvision: %v", err)
-	}
+	sb := mustProvision(t, m, testKey, ClaimOptions{Volumes: []types.Volume{{Name: "runtime"}}})
 	m2 := newVolumeManagerAt(t, eng, m.dataDir, nil)
 	if got := m2.Volumes("acme", nil); len(got) != 1 || got[0].Name != "runtime" || !got[0].Available || !got[0].Writable {
 		t.Fatalf("catalog absent before reconcile: %+v", got)
@@ -67,13 +62,9 @@ func TestRuntimeCatalogPersistsNormalizedSemantics(t *testing.T) {
 	if err = m2.UnregisterVolume(t.Context(), "runtime"); !errors.Is(err, ErrVolumeRegistrationConflict) {
 		t.Fatalf("unregister of a held volume: %v", err)
 	}
-	if err = m2.Release(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-		t.Fatalf("Release: %v", err)
-	}
+	mustRelease(t, m2, sb)
 	for range 2 {
-		if err = m2.UnregisterVolume(t.Context(), "runtime"); err != nil {
-			t.Fatalf("UnregisterVolume: %v", err)
-		}
+		mustUnregisterVolume(t, m2, "runtime")
 	}
 	if got, err := os.ReadFile(path); err != nil || string(got) != "backing bytes stay intact" {
 		t.Fatalf("backing changed: %q %v", got, err)
@@ -93,9 +84,7 @@ func TestRuntimeCatalogChangesAreAudited(t *testing.T) {
 	}
 	restore()
 	for range 2 {
-		if err := m.RegisterVolume(t.Context(), "data", spec); err != nil {
-			t.Fatalf("RegisterVolume: %v", err)
-		}
+		mustRegisterVolume(t, m, "data", spec)
 	}
 	restore = blockCatalogRename(t, m)
 	if err := m.UnregisterVolume(t.Context(), "data"); !errors.Is(err, ErrVolumeCatalogUnavailable) {
@@ -103,9 +92,7 @@ func TestRuntimeCatalogChangesAreAudited(t *testing.T) {
 	}
 	restore()
 	for range 2 {
-		if err := m.UnregisterVolume(t.Context(), "data"); err != nil {
-			t.Fatalf("UnregisterVolume: %v", err)
-		}
+		mustUnregisterVolume(t, m, "data")
 	}
 	lines := auditLines(t, m.dataDir)
 	want := []auditFrame{{Op: "volumes", Added: []string{"data"}}, {Op: "volumes", Removed: []string{"data"}}, {Op: "volumes", Removed: []string{"data"}}}
@@ -132,9 +119,7 @@ func TestRuntimeCatalogRegistersUncheckedBacking(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			m := newVolumeManager(t, newFakeEngine(), nil)
 			registration := types.VolumeRegistration{Path: tt.path, Writable: true}
-			if err := m.RegisterVolume(t.Context(), "runtime", registration); err != nil {
-				t.Fatalf("register: %v", err)
-			}
+			mustRegisterVolume(t, m, "runtime", registration)
 			m2 := newVolumeManagerAt(t, newFakeEngine(), m.dataDir, nil)
 			if err := m2.RegisterVolume(t.Context(), "runtime", registration); err != nil {
 				t.Fatalf("idempotent retry after restart: %v", err)
@@ -145,9 +130,7 @@ func TestRuntimeCatalogRegistersUncheckedBacking(t *testing.T) {
 			if _, err := m2.resolveVolumes(t.Context(), "", []types.Volume{{Name: "runtime"}}); !errors.Is(err, tt.wantErr) {
 				t.Fatalf("resolve = %v, want %v", err, tt.wantErr)
 			}
-			if err := m2.UnregisterVolume(t.Context(), "runtime"); err != nil {
-				t.Fatalf("UnregisterVolume: %v", err)
-			}
+			mustUnregisterVolume(t, m2, "runtime")
 		})
 	}
 }
@@ -157,13 +140,8 @@ func TestRuntimeCatalogRejectsCollisionsAndInvalidRegistrations(t *testing.T) {
 	eng := newFakeEngine()
 	other := writeVolumeImage(t, "other-runtime", "bytes")
 	m := newVolumeManager(t, eng, append(slices.Clone(static), config.VolumeSpec{Name: "unexplained", Path: other}))
-	if _, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Volumes: []types.Volume{{Name: "unexplained"}}}); err != nil {
-		t.Fatalf("ClaimProvision: %v", err)
-	}
-	m = newVolumeManagerAt(t, eng, m.dataDir, static)
-	if err := m.Reconcile(t.Context()); err != nil {
-		t.Fatalf("Reconcile: %v", err)
-	}
+	mustProvision(t, m, testKey, ClaimOptions{Volumes: []types.Volume{{Name: "unexplained"}}})
+	m = restartedVolumesAt(t, eng, m.dataDir, static)
 	alias := filepath.Dir(static[0].Path) + "/./" + filepath.Base(static[0].Path)
 	for _, tt := range []struct {
 		name string
@@ -237,9 +215,7 @@ func TestRuntimeCatalogVolumeRootsBoundRegistration(t *testing.T) {
 	m := newVolumeManager(t, eng, nil)
 	images := map[string]string{"outside": writeVolumeImage(t, "outside", "bytes"), "inside": writeVolumeImage(t, "inside", "bytes")}
 	for name, path := range images {
-		if err := m.RegisterVolume(t.Context(), name, types.VolumeRegistration{Path: path}); err != nil {
-			t.Fatalf("RegisterVolume: %v", err)
-		}
+		mustRegisterVolume(t, m, name, types.VolumeRegistration{Path: path})
 	}
 	outside, inside := filepath.Dir(images["outside"]), filepath.Dir(images["inside"])
 	wide, err := newRootedManager(t, eng, m.dataDir, outside, inside)
@@ -257,9 +233,7 @@ func TestRuntimeCatalogVolumeRootsBoundRegistration(t *testing.T) {
 	if err != nil || string(after) != string(before) {
 		t.Fatalf("refused startup changed saved registrations: %s, %v", after, err)
 	}
-	if err := wide.UnregisterVolume(t.Context(), "outside"); err != nil {
-		t.Fatalf("UnregisterVolume: %v", err)
-	}
+	mustUnregisterVolume(t, wide, "outside")
 	if narrowed, err := newRootedManager(t, eng, m.dataDir, inside); err != nil || !slices.Equal(narrowed.VolumeNames(), []string{"inside"}) {
 		t.Fatalf("restart after unregistering the out-of-root entry: %v", err)
 	}
@@ -288,9 +262,7 @@ func TestRuntimeCatalogFailedWriteLeavesUnrelatedAdmissionsAvailable(t *testing.
 				"affected": {Path: writeVolumeImage(t, "affected", "bytes")},
 			}
 			for _, name := range tt.before {
-				if err := m.RegisterVolume(t.Context(), name, specs[name]); err != nil {
-					t.Fatalf("RegisterVolume: %v", err)
-				}
+				mustRegisterVolume(t, m, name, specs[name])
 			}
 			resolved, err := m.resolveVolumes(t.Context(), "", tt.resolved)
 			if err != nil {
@@ -334,28 +306,20 @@ func TestRuntimeCatalogFailedWriteLeavesUnrelatedAdmissionsAvailable(t *testing.
 func TestResolvedCatalogBindingRequiresSameEntry(t *testing.T) {
 	m := newVolumeManager(t, newFakeEngine(), nil)
 	spec := types.VolumeRegistration{Path: writeVolumeImage(t, "runtime", "bytes")}
-	if err := m.RegisterVolume(t.Context(), "runtime", spec); err != nil {
-		t.Fatalf("RegisterVolume: %v", err)
-	}
+	mustRegisterVolume(t, m, "runtime", spec)
 	resolved, err := m.resolveVolumes(t.Context(), "", []types.Volume{{Name: "runtime"}})
 	if err != nil {
 		t.Fatalf("resolveVolumes: %v", err)
 	}
-	if err = m.RegisterVolume(t.Context(), "other", types.VolumeRegistration{Path: writeVolumeImage(t, "other", "bytes")}); err != nil {
-		t.Fatalf("RegisterVolume: %v", err)
-	}
+	mustRegisterVolume(t, m, "other", types.VolumeRegistration{Path: writeVolumeImage(t, "other", "bytes")})
 	holds, hold, err := m.admitVolumes("", resolved)
 	if err != nil {
 		t.Fatalf("unrelated registration invalidated resolution: %v", err)
 	}
 	m.unreserveVolumes(holds)
 	m.dropHold(hold)
-	if err = m.UnregisterVolume(t.Context(), "runtime"); err != nil {
-		t.Fatalf("UnregisterVolume: %v", err)
-	}
-	if err = m.RegisterVolume(t.Context(), "runtime", spec); err != nil {
-		t.Fatalf("RegisterVolume: %v", err)
-	}
+	mustUnregisterVolume(t, m, "runtime")
+	mustRegisterVolume(t, m, "runtime", spec)
 	if _, _, err = m.admitVolumes("", resolved); !errors.Is(err, ErrVolumeUnavailable) {
 		t.Fatalf("same-file reuse admitted stale resolution: %v", err)
 	}

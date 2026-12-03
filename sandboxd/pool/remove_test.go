@@ -55,9 +55,7 @@ func TestRemovalRetryConvergesConfirmedSurvivor(t *testing.T) {
 		t.Fatal("failed retry dropped the survivor from the queue")
 	}
 
-	eng.mu.Lock()
-	eng.removeErrFor = ""
-	eng.mu.Unlock()
+	eng.edit(func() { eng.removeErrFor = "" })
 	m.retryRemovals(t.Context()).Wait()
 	pending = pendingOf(m, "survivor")
 	if pending || !eng.removed("survivor") {
@@ -83,9 +81,7 @@ func TestRemovalRetryFinishesEgressCleanup(t *testing.T) {
 		t.Fatal("surviving VM reported gone")
 	}
 
-	eng.mu.Lock()
-	eng.removeErrFor = ""
-	eng.mu.Unlock()
+	eng.edit(func() { eng.removeErrFor = "" })
 	m.retryRemovals(t.Context()).Wait()
 	pending := pendingOf(m, "survivor")
 	if unlocked := taps.Unlocked(); pending || !slices.Equal(unlocked, []string{"tap-survivor"}) || !eng.removed("survivor") {
@@ -114,9 +110,7 @@ func TestStaleRemovalRetryKeepsTapForCleanup(t *testing.T) {
 		t.Fatalf("pending tap %q, want tap-stale", tap)
 	}
 
-	eng.mu.Lock()
-	eng.removeErrFor = ""
-	eng.mu.Unlock()
+	eng.edit(func() { eng.removeErrFor = "" })
 	m.retryRemovals(t.Context()).Wait()
 	pending := pendingOf(m, "sbx-stale")
 	if pending || !eng.removed("sbx-stale") {

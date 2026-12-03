@@ -16,9 +16,7 @@ func TestRuntimeCatalogFailedDeleteRetriesAbsence(t *testing.T) {
 			eng := newFakeEngine()
 			m := newVolumeManager(t, eng, nil)
 			spec := types.VolumeRegistration{Path: writeVolumeImage(t, "old", "bytes")}
-			if err := m.RegisterVolume(t.Context(), "data", spec); err != nil {
-				t.Fatalf("RegisterVolume: %v", err)
-			}
+			mustRegisterVolume(t, m, "data", spec)
 			restore := blockCatalogRename(t, m)
 			if err := m.UnregisterVolume(t.Context(), "data"); !errors.Is(err, ErrVolumeCatalogUnavailable) {
 				t.Fatalf("UnregisterVolume: %v, want ErrVolumeCatalogUnavailable", err)
@@ -34,18 +32,14 @@ func TestRuntimeCatalogFailedDeleteRetriesAbsence(t *testing.T) {
 				t.Fatalf("restart lost old file: %v", got)
 			}
 			if !replace {
-				if err := m.UnregisterVolume(t.Context(), "data"); err != nil {
-					t.Fatalf("UnregisterVolume: %v", err)
-				}
+				mustUnregisterVolume(t, m, "data")
 				if got := newVolumeManagerAt(t, eng, m.dataDir, nil).VolumeNames(); len(got) != 0 {
 					t.Fatalf("retry did not persist absence: %v", got)
 				}
 				return
 			}
 			spec.Path = writeVolumeImage(t, "new", "replacement")
-			if err := m.RegisterVolume(t.Context(), "data", spec); err != nil {
-				t.Fatalf("RegisterVolume: %v", err)
-			}
+			mustRegisterVolume(t, m, "data", spec)
 			restarted := newVolumeManagerAt(t, eng, m.dataDir, nil)
 			resolved, err := restarted.resolveVolumes(t.Context(), "", []types.Volume{{Name: "data"}})
 			if err != nil || resolved[0].disk.Path != spec.Path {
@@ -63,9 +57,7 @@ func TestRuntimeCatalogFailedPutIsNotReplayed(t *testing.T) {
 		t.Fatalf("RegisterVolume: %v, want ErrVolumeCatalogUnavailable", err)
 	}
 	restore()
-	if err := m.RegisterVolume(t.Context(), "replacement", spec); err != nil {
-		t.Fatalf("RegisterVolume: %v", err)
-	}
+	mustRegisterVolume(t, m, "replacement", spec)
 	if got := newVolumeManagerAt(t, newFakeEngine(), m.dataDir, nil).VolumeNames(); !slices.Equal(got, []string{"replacement"}) {
 		t.Fatalf("failed put was replayed: %v", got)
 	}
@@ -78,9 +70,7 @@ func TestRuntimeCatalogRenameSucceededBeforeDirectoryOpenFailed(t *testing.T) {
 			m := newVolumeManager(t, eng, nil)
 			spec := types.VolumeRegistration{Path: writeVolumeImage(t, "data", "bytes")}
 			if remove {
-				if err := m.RegisterVolume(t.Context(), "data", spec); err != nil {
-					t.Fatalf("RegisterVolume: %v", err)
-				}
+				mustRegisterVolume(t, m, "data", spec)
 			}
 			if err := os.Chmod(m.dataDir, 0o300); err != nil {
 				t.Fatalf("Chmod: %v", err)

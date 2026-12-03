@@ -116,11 +116,7 @@ func parkFailingRenew(t *testing.T, m *Manager, sb *types.Sandbox) <-chan error 
 	before := m.deadlineOf(sb)
 	breakStore(t, m)
 	m.store.writeMu.Lock()
-	failed := make(chan error, 1)
-	go func() {
-		_, err := m.Renew(t.Context(), sb.ID, Cred{Token: sb.Token}, time.Hour, "")
-		failed <- err
-	}()
+	failed := goErr(func() error { _, err := m.Renew(t.Context(), sb.ID, Cred{Token: sb.Token}, time.Hour, ""); return err })
 	waitFor(t, func() bool { return !m.deadlineOf(sb).Equal(before) })
 	return failed
 }

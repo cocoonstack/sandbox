@@ -21,10 +21,7 @@ import (
 
 func TestReaderServesAHibernatedClaimWithoutWaking(t *testing.T) {
 	eng := newFakeEngine()
-	m := newReaderManager(t, eng)
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
-	seedReaderVMs(m, testKey, "sbx-reader-1")
+	m, sb := sleepingReaderClaim(t, eng, "sbx-reader-1")
 
 	if _, _, _, err := m.WakeAgentSocketOrRead(t.Context(), sb.ID, Cred{Token: sb.Token}); !errors.Is(err, ErrSleeping) {
 		t.Fatalf("WakeAgentSocketOrRead = %v, want ErrSleeping", err)
@@ -152,15 +149,11 @@ func TestReaderConnectionEndsWhenTheFenceTrips(t *testing.T) {
 func TestReaderTakesItsVMFromTheClaimsOwnPool(t *testing.T) {
 	eng := newFakeEngine()
 	m := newReaderManager(t, eng, config.PoolSpec{PoolKey: otherKey, Warm: 1})
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
+	sb := hibernatedClaim(t, m, testKey)
 	seedReaderVMs(m, testKey, "sbx-own")
 	seedReaderVMs(m, otherKey, "sbx-foreign")
 
-	conn, _, err := m.DialReader(t.Context(), sb.ID, sb.Token)
-	if err != nil {
-		t.Fatalf("DialReader: %v", err)
-	}
+	conn := mustDialReader(t, m, sb)
 	_ = conn.Close()
 	if want := []string{"snapshot:sbx-own:" + sb.HibernateSnap}; !slices.Equal(eng.attachedCopies, want) {
 		t.Errorf("attached %v, want the claim's own pool VM %v", eng.attachedCopies, want)
@@ -177,12 +170,9 @@ func TestReaderTakesOnlyAVMOfTheClaimsOwnImage(t *testing.T) {
 		seedGolden(t, m, testKey, imageA)
 		m.refillOnce(t.Context())
 		waitWarm(t, m, 1)
-		old := mustClaim(t, m, testKey)
-		hibernateClaim(t, m, old)
+		old := hibernatedClaim(t, m, testKey)
 
-		eng.mu.Lock()
-		eng.imageIDs = map[string]string{testKey.Template: imageB}
-		eng.mu.Unlock()
+		eng.edit(func() { eng.imageIDs = map[string]string{testKey.Template: imageB} })
 		m.checkImagesOnce(t.Context())
 		m.refillOnce(t.Context())
 		waitFor(t, func() bool { return poolImage(m) == imageB })
@@ -199,8 +189,7 @@ func TestReaderTakesOnlyAVMOfTheClaimsOwnImage(t *testing.T) {
 			t.Errorf("attached=%v views=%v warm=%d, want the new image's VM left in the pool", eng.attachedCopies, eng.startedReaders, warmLen(m, testKey))
 		}
 
-		current := mustClaim(t, m, testKey)
-		hibernateClaim(t, m, current)
+		current := hibernatedClaim(t, m, testKey)
 		m.refillOnce(t.Context())
 		waitWarm(t, m, 1)
 		conn, _, err := m.DialReader(t.Context(), current.ID, current.Token)
@@ -301,10 +290,7 @@ func TestReaderServesAForkFromAVMOfTheImageItsCloneBooted(t *testing.T) {
 			if hibernated {
 				hibernateClaim(t, m, parent)
 			}
-			children, err := m.Fork(t.Context(), parent.ID, Cred{Token: parent.Token}, 1, time.Hour, "", "")
-			if err != nil {
-				t.Fatalf("Fork: %v", err)
-			}
+			children := mustFork(t, m, parent, 1, time.Hour, "", "")
 			if children[0].ImageID != imageA {
 				t.Fatalf("fork of a parent that records no image recorded %q, want its clone's %s", children[0].ImageID, imageA)
 			}
@@ -327,10 +313,7 @@ func TestReaderServesTemplateAndCheckpointClaimsFromAVMOfTheirImage(t *testing.T
 	}{
 		{"checkpoint branch", func(t *testing.T, m *Manager) *types.Sandbox {
 			parent := mustClaim(t, m, testKey)
-			ckpt, err := m.Checkpoint(t.Context(), parent.ID, Cred{Token: parent.Token}, "", "")
-			if err != nil {
-				t.Fatalf("Checkpoint: %v", err)
-			}
+			ckpt := mustCheckpoint(t, m, parent, "", "")
 			branch, err := m.ClaimCheckpoint(t.Context(), ckpt.ID, ClaimOptions{})
 			if err != nil {
 				t.Fatalf("ClaimCheckpoint: %v", err)
@@ -339,10 +322,7 @@ func TestReaderServesTemplateAndCheckpointClaimsFromAVMOfTheirImage(t *testing.T
 		}},
 		{"promoted template claim", func(t *testing.T, m *Manager) *types.Sandbox {
 			parent := mustClaim(t, m, testKey)
-			key, _, err := m.Promote(t.Context(), parent.ID, Cred{Token: parent.Token}, "tpl", "")
-			if err != nil {
-				t.Fatalf("Promote: %v", err)
-			}
+			key, _ := mustPromote(t, m, parent, "tpl", "")
 			sb, err := m.ClaimProvision(t.Context(), key, ClaimOptions{RequirePromoted: true})
 			if err != nil {
 				t.Fatalf("claim the template: %v", err)
@@ -350,9 +330,7 @@ func TestReaderServesTemplateAndCheckpointClaimsFromAVMOfTheirImage(t *testing.T
 			reloadWith(t, m, func(c *config.Config) {
 				c.Pools = append(slices.Clone(c.Pools), config.PoolSpec{PoolKey: key, Warm: 1, Reader: true})
 			})
-			if err := m.SetPools(t.Context(), []config.PoolSpec{{PoolKey: testKey, Warm: 1}, {PoolKey: key, Warm: 1}}); err != nil {
-				t.Fatalf("SetPools: %v", err)
-			}
+			mustSetPools(t, m, []config.PoolSpec{{PoolKey: testKey, Warm: 1}, {PoolKey: key, Warm: 1}})
 			return sb
 		}},
 	} {
@@ -389,8 +367,7 @@ func TestReaderServesTemplateAndCheckpointClaimsFromAVMOfTheirImage(t *testing.T
 func TestReaderServesOnlyPoolsThatAskForIt(t *testing.T) {
 	eng := newFakeEngine()
 	m := newReaderManager(t, eng, config.PoolSpec{PoolKey: otherKey, Warm: 1})
-	sb := mustClaim(t, m, otherKey)
-	hibernateClaim(t, m, sb)
+	sb := hibernatedClaim(t, m, otherKey)
 	seedReaderVMs(m, otherKey, "sbx-reader-1")
 
 	if _, _, err := m.DialReader(t.Context(), sb.ID, sb.Token); !errors.Is(err, ErrNoReader) {
@@ -413,8 +390,7 @@ func TestReloadTurnsTheReaderOnForLaterSleeps(t *testing.T) {
 	if want := []string{"pools[rt:24.04 none small].reader"}; !slices.Equal(res.Changed, want) {
 		t.Errorf("changed %v, want %v", res.Changed, want)
 	}
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
+	sb := hibernatedClaim(t, m, testKey)
 	if _, _, _, err := m.WakeAgentSocketOrRead(t.Context(), sb.ID, Cred{Token: sb.Token}); !errors.Is(err, ErrSleeping) {
 		t.Errorf("WakeAgentSocketOrRead after the reload = %v, want ErrSleeping", err)
 	}
@@ -423,10 +399,7 @@ func TestReloadTurnsTheReaderOnForLaterSleeps(t *testing.T) {
 func TestReaderHoldsTheTransitionLockWhileTheSnapshotIsCopied(t *testing.T) {
 	eng := newFakeEngine()
 	eng.attachStall = make(chan struct{})
-	m := newReaderManager(t, eng)
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
-	seedReaderVMs(m, testKey, "sbx-reader-1")
+	m, sb := sleepingReaderClaim(t, eng, "sbx-reader-1")
 
 	var wg sync.WaitGroup
 	wg.Go(func() {
@@ -453,10 +426,7 @@ func TestReaderHoldsTheTransitionLockWhileTheSnapshotIsCopied(t *testing.T) {
 func TestReaderCallsShareOneSetup(t *testing.T) {
 	eng := newFakeEngine()
 	eng.attachStall = make(chan struct{})
-	m := newReaderManager(t, eng)
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
-	seedReaderVMs(m, testKey, "sbx-reader-1", "sbx-reader-2")
+	m, sb := sleepingReaderClaim(t, eng, "sbx-reader-1", "sbx-reader-2")
 
 	const callers = 8
 	var wg sync.WaitGroup
@@ -487,16 +457,10 @@ func TestReaderCallsShareOneSetup(t *testing.T) {
 func TestReaderIsReleasedAfterItsIdleWindow(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		eng := newFakeEngine()
-		m := newReaderManager(t, eng)
-		sb := mustClaim(t, m, testKey)
-		hibernateClaim(t, m, sb)
-		seedReaderVMs(m, testKey, "sbx-reader-1")
+		m, sb := sleepingReaderClaim(t, eng, "sbx-reader-1")
 		dialAndClose := func() {
 			t.Helper()
-			conn, _, err := m.DialReader(t.Context(), sb.ID, sb.Token)
-			if err != nil {
-				t.Fatalf("DialReader: %v", err)
-			}
+			conn := mustDialReader(t, m, sb)
 			_ = conn.Close()
 		}
 		dialAndClose()
@@ -525,10 +489,7 @@ func TestReaderIsReleasedAfterItsIdleWindow(t *testing.T) {
 func TestReaderNoConnectionAcquiresIsReleasedAfterTheIdleWindow(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		eng := newFakeEngine()
-		m := newReaderManager(t, eng)
-		sb := mustClaim(t, m, testKey)
-		hibernateClaim(t, m, sb)
-		seedReaderVMs(m, testKey, "sbx-reader-1")
+		m, sb := sleepingReaderClaim(t, eng, "sbx-reader-1")
 		if err := m.ensureReader(t.Context(), sb); err != nil {
 			t.Fatalf("ensureReader: %v", err)
 		}
@@ -548,10 +509,7 @@ func TestReaderNoConnectionAcquiresIsReleasedAfterTheIdleWindow(t *testing.T) {
 
 func TestReaderRegistrationRetiresTheOneItReplaces(t *testing.T) {
 	eng := newFakeEngine()
-	m := newReaderManager(t, eng)
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
-	seedReaderVMs(m, testKey, "sbx-reader-2", "sbx-reader-1")
+	m, sb := sleepingReaderClaim(t, eng, "sbx-reader-2", "sbx-reader-1")
 
 	for range 2 {
 		if err := m.openReader(t.Context(), sb); err != nil {
@@ -571,10 +529,7 @@ func TestReaderRegistrationRetiresTheOneItReplaces(t *testing.T) {
 
 func TestReaderEnsureSkipsASetupAnotherFlightFinished(t *testing.T) {
 	eng := newFakeEngine()
-	m := newReaderManager(t, eng)
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
-	seedReaderVMs(m, testKey, "sbx-reader-2", "sbx-reader-1")
+	m, sb := sleepingReaderClaim(t, eng, "sbx-reader-2", "sbx-reader-1")
 
 	for range 2 {
 		if err := m.ensureReader(t.Context(), sb); err != nil {
@@ -588,18 +543,13 @@ func TestReaderEnsureSkipsASetupAnotherFlightFinished(t *testing.T) {
 
 func TestReaderKeepsTheClaimsLatestSleepOnly(t *testing.T) {
 	eng := newFakeEngine()
-	m := newReaderManager(t, eng)
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
-	seedReaderVMs(m, testKey, "sbx-reader-2", "sbx-reader-1")
+	m, sb := sleepingReaderClaim(t, eng, "sbx-reader-2", "sbx-reader-1")
 	first, firstSource, err := m.DialReader(t.Context(), sb.ID, sb.Token)
 	if err != nil {
 		t.Fatalf("DialReader: %v", err)
 	}
 	_ = first.Close()
-	if _, _, _, err = m.WakeAgentSocket(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-		t.Fatalf("wake: %v", err)
-	}
+	wakeForTest(t, m, sb)
 	if got := m.SleepingSource(sb.ID, sb.Token); got != "" {
 		t.Fatalf("SleepingSource of a running claim = %q, want none", got)
 	}
@@ -630,8 +580,7 @@ func TestReaderServesAnArchivedClaimFromTheFilesItsEnvelopeLists(t *testing.T) {
 	m := newReaderManager(t, eng)
 	counting := &fetchCountingStore{Store: m.ckpts}
 	m.ckpts = counting
-	sb := mustClaim(t, m, testKey)
-	mustArchive(t, m, sb)
+	sb := archivedClaim(t, m, testKey)
 	seedReaderVMs(m, testKey, "sbx-reader-1")
 	clones := len(eng.clones) + len(eng.colds)
 
@@ -685,8 +634,7 @@ func TestReaderRefusesAnArchiveWithoutUsableAttachFiles(t *testing.T) {
 			eng := newFakeEngine()
 			eng.exportFiles = map[string]string{envelopeFile: tt.envelope, "disk.img": "disk-bytes"}
 			m := newReaderManager(t, eng)
-			sb := mustClaim(t, m, testKey)
-			mustArchive(t, m, sb)
+			sb := archivedClaim(t, m, testKey)
 			seedReaderVMs(m, testKey, "sbx-reader-1")
 
 			if _, _, err := m.DialReader(t.Context(), sb.ID, sb.Token); !errors.Is(err, ErrNoReader) {
@@ -727,10 +675,7 @@ func TestReaderRefusesWhatAWakeRefuses(t *testing.T) {
 
 func TestReaderRefusesWhileTheDiskIsLow(t *testing.T) {
 	eng := newFakeEngine()
-	m := newReaderManager(t, eng)
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
-	seedReaderVMs(m, testKey, "sbx-reader-1")
+	m, sb := sleepingReaderClaim(t, eng, "sbx-reader-1")
 	m.pressure.diskLow.Store(true)
 
 	if _, _, err := m.DialReader(t.Context(), sb.ID, sb.Token); !errors.Is(err, ErrNoReader) || !errors.Is(err, ErrQuota) {
@@ -754,10 +699,7 @@ func TestReaderSetupFailureFallsBackAndCleansUp(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			eng := newFakeEngine()
 			tt.setup(eng)
-			m := newReaderManager(t, eng)
-			sb := mustClaim(t, m, testKey)
-			hibernateClaim(t, m, sb)
-			seedReaderVMs(m, testKey, tt.warm...)
+			m, sb := sleepingReaderClaim(t, eng, tt.warm...)
 
 			if _, _, err := m.DialReader(t.Context(), sb.ID, sb.Token); !errors.Is(err, ErrNoReader) {
 				t.Fatalf("DialReader = %v, want ErrNoReader", err)
@@ -808,10 +750,7 @@ func TestSleepingSourceNamesOnlyASettledSleepOfTheCallersClaim(t *testing.T) {
 
 func TestReaderThatStopsAnsweringIsRetired(t *testing.T) {
 	eng := newFakeEngine()
-	m := newReaderManager(t, eng)
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
-	seedReaderVMs(m, testKey, "sbx-reader-2", "sbx-reader-1")
+	m, sb := sleepingReaderClaim(t, eng, "sbx-reader-2", "sbx-reader-1")
 	eng.readerDialErr = errors.New("vsock refused")
 
 	if _, _, err := m.DialReader(t.Context(), sb.ID, sb.Token); !errors.Is(err, ErrNoReader) {
@@ -860,18 +799,10 @@ func TestWakeAgentSocketStampsActivityOnlyWhenItServesTheGuest(t *testing.T) {
 
 func TestReaderOfAStaleSleepIsRetiredEvenWithAConnectionOpen(t *testing.T) {
 	eng := newFakeEngine()
-	m := newReaderManager(t, eng)
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
-	seedReaderVMs(m, testKey, "sbx-reader-2", "sbx-reader-1")
-	open, _, err := m.DialReader(t.Context(), sb.ID, sb.Token)
-	if err != nil {
-		t.Fatalf("DialReader: %v", err)
-	}
+	m, sb := sleepingReaderClaim(t, eng, "sbx-reader-2", "sbx-reader-1")
+	open := mustDialReader(t, m, sb)
 	defer func() { _ = open.Close() }()
-	if _, _, _, err = m.WakeAgentSocket(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-		t.Fatalf("wake: %v", err)
-	}
+	wakeForTest(t, m, sb)
 	hibernateClaim(t, m, sb)
 
 	next, _, err := m.DialReader(t.Context(), sb.ID, sb.Token)
@@ -887,14 +818,9 @@ func TestReaderOfAStaleSleepIsRetiredEvenWithAConnectionOpen(t *testing.T) {
 func TestReaderWithAConnectionOpenIsRetiredOnceItsClaimWakesOrLeaves(t *testing.T) {
 	for _, leave := range []bool{false, true} {
 		eng := newFakeEngine()
-		m := newReaderManager(t, eng)
-		sb := mustClaim(t, m, testKey)
-		hibernateClaim(t, m, sb)
-		seedReaderVMs(m, testKey, "sbx-reader-1")
-		open, _, err := m.DialReader(t.Context(), sb.ID, sb.Token)
-		if err != nil {
-			t.Fatalf("DialReader: %v", err)
-		}
+		m, sb := sleepingReaderClaim(t, eng, "sbx-reader-1")
+		open := mustDialReader(t, m, sb)
+		var err error
 		if leave {
 			err = m.Release(t.Context(), sb.ID, Cred{Token: sb.Token})
 		} else {
@@ -913,22 +839,12 @@ func TestReaderWithAConnectionOpenIsRetiredOnceItsClaimWakesOrLeaves(t *testing.
 
 func TestStaleReaderTeardownNeverBlocksTheCaller(t *testing.T) {
 	eng := newFakeEngine()
-	m := newReaderManager(t, eng)
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
-	seedReaderVMs(m, testKey, "sbx-reader-1")
-	open, _, err := m.DialReader(t.Context(), sb.ID, sb.Token)
-	if err != nil {
-		t.Fatalf("DialReader: %v", err)
-	}
+	m, sb := sleepingReaderClaim(t, eng, "sbx-reader-1")
+	open := mustDialReader(t, m, sb)
 	defer func() { _ = open.Close() }()
-	if _, _, _, err = m.WakeAgentSocket(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-		t.Fatalf("wake: %v", err)
-	}
+	wakeForTest(t, m, sb)
 	stall := make(chan struct{})
-	eng.mu.Lock()
-	eng.removeStall = stall
-	eng.mu.Unlock()
+	eng.edit(func() { eng.removeStall = stall })
 	started := make(chan *sync.WaitGroup, 1)
 	go func() { started <- m.dropStaleReaders(t.Context()) }()
 	select {
@@ -953,10 +869,7 @@ func TestFailedPreHibernateSyncSendsReadsToTheWakePath(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			eng := newFakeEngine()
 			eng.syncErr = tt.syncErr
-			m := newReaderManager(t, eng)
-			sb := mustClaim(t, m, testKey)
-			hibernateClaim(t, m, sb)
-			seedReaderVMs(m, testKey, "sbx-reader-1")
+			m, sb := sleepingReaderClaim(t, eng, "sbx-reader-1")
 
 			if got := journaled(t, m); got[sb.ID] == nil || got[sb.ID].ReaderSafe != tt.safe {
 				t.Errorf("persisted reader_safe = %+v, want %t", got[sb.ID], tt.safe)
@@ -988,8 +901,7 @@ func TestFailedPreHibernateSyncSendsReadsToTheWakePath(t *testing.T) {
 func TestWakeClearsReaderSafe(t *testing.T) {
 	eng := newFakeEngine()
 	m := newReaderManager(t, eng)
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
+	sb := hibernatedClaim(t, m, testKey)
 	if _, _, done, err := m.WakeAgentSocket(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
 		t.Fatalf("wake: %v", err)
 	} else {

@@ -49,11 +49,8 @@ func TestJournalRotateFailureDegradesAndRecovers(t *testing.T) {
 
 func TestJournalKeepsAnEventWithInvalidUTF8(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "audit.jsonl")
-	j, err := newJournal(path)
-	if err != nil {
-		t.Fatalf("new journal: %v", err)
-	}
-	if err = j.append(map[string]string{"dest": "a\xffb"}); err != nil {
+	j := openJournal(t, path)
+	if err := j.append(map[string]string{"dest": "a\xffb"}); err != nil {
 		t.Fatalf("append: %v", err)
 	}
 	if got := tail(t, path); !strings.Contains(got, `"dest":"a`+"\uFFFD"+`b"`) {
@@ -82,11 +79,8 @@ func TestJournalKeepsTheFirstAppendAfterATornLine(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`{"ev":"claim","id":"sb_a"}`+"\n"+`{"t":"2026-10-30T00:00:00Z","ev":"rel`), 0o600); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
-	j, err := newJournal(path)
-	if err != nil {
-		t.Fatalf("new journal: %v", err)
-	}
-	if err = j.append(usage.Event{Event: "claim", ID: "sb_b"}); err != nil {
+	j := openJournal(t, path)
+	if err := j.append(usage.Event{Event: "claim", ID: "sb_b"}); err != nil {
 		t.Fatalf("append: %v", err)
 	}
 	assertLastAppendOnItsOwnLine(t, j, path, "a torn line")
@@ -94,30 +88,27 @@ func TestJournalKeepsTheFirstAppendAfterATornLine(t *testing.T) {
 
 func TestJournalEndsALineAShortWriteTore(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "usage.jsonl")
-	j, err := newJournal(path)
-	if err != nil {
-		t.Fatalf("new journal: %v", err)
-	}
-	if err = j.append(usage.Event{Event: "claim", ID: "sb_a"}); err != nil {
+	j := openJournal(t, path)
+	if err := j.append(usage.Event{Event: "claim", ID: "sb_a"}); err != nil {
 		t.Fatalf("append: %v", err)
 	}
 	var limit syscall.Rlimit
-	if err = syscall.Getrlimit(syscall.RLIMIT_FSIZE, &limit); err != nil {
+	if err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &limit); err != nil {
 		t.Fatalf("getrlimit: %v", err)
 	}
 	short := limit
 	short.Cur = uint64(j.size) + 5
-	if err = syscall.Setrlimit(syscall.RLIMIT_FSIZE, &short); err != nil {
+	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &short); err != nil {
 		t.Fatalf("setrlimit: %v", err)
 	}
 	tornErr := j.append(usage.Event{Event: "release", ID: "sb_a"})
-	if err = syscall.Setrlimit(syscall.RLIMIT_FSIZE, &limit); err != nil {
+	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &limit); err != nil {
 		t.Fatalf("restore rlimit: %v", err)
 	}
 	if tornErr == nil {
 		t.Fatal("append past the file size limit succeeded, want a short write")
 	}
-	if err = j.append(usage.Event{Event: "claim", ID: "sb_b"}); err != nil {
+	if err := j.append(usage.Event{Event: "claim", ID: "sb_b"}); err != nil {
 		t.Fatalf("append after the short write: %v", err)
 	}
 	assertLastAppendOnItsOwnLine(t, j, path, "a short write")
@@ -128,10 +119,7 @@ func TestJournalLeavesAWholeLastLine(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`{"ev":"claim"}`+"\n"), 0o600); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
-	j, err := newJournal(path)
-	if err != nil {
-		t.Fatalf("new journal: %v", err)
-	}
+	j := openJournal(t, path)
 	if j.size != 15 {
 		t.Errorf("journal size %d after opening a whole file, want 15", j.size)
 	}
@@ -145,11 +133,7 @@ func fullJournal(t *testing.T, path string) *journal {
 	if err := os.Truncate(path, journalMaxBytes); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
-	j, err := newJournal(path)
-	if err != nil {
-		t.Fatalf("new journal: %v", err)
-	}
-	return j
+	return openJournal(t, path)
 }
 
 func assertLastAppendOnItsOwnLine(t *testing.T, j *journal, path, after string) {

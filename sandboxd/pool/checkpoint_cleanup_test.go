@@ -175,9 +175,7 @@ func TestFailoverDisabledExitKeepsReplicaCheckpoint(t *testing.T) {
 		run  func(t *testing.T, m *Manager, sb *types.Sandbox)
 	}{
 		{"release", func(t *testing.T, m *Manager, sb *types.Sandbox) {
-			if err := m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-				t.Fatalf("release: %v", err)
-			}
+			mustRelease(t, m, sb)
 		}},
 		{"expire", func(t *testing.T, m *Manager, sb *types.Sandbox) {
 			m.mu.Lock()

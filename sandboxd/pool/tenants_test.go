@@ -81,10 +81,7 @@ func TestRotatedTenantTokenStopsTheOldOne(t *testing.T) {
 
 func TestRemovedTenantRunsToItsDeadlineButCannotExtend(t *testing.T) {
 	m := tenantManager(t, t.TempDir(), tenants.TenantSpec{Name: "acme", Token: "acme-tok"})
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{TTL: time.Hour, Tenant: "acme", OnExpire: types.ExpireArchive})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
+	sb := mustProvision(t, m, testKey, ClaimOptions{TTL: time.Hour, Tenant: "acme", OnExpire: types.ExpireArchive})
 	if err := m.DeleteTenant(t.Context(), "acme"); err != nil {
 		t.Fatalf("DeleteTenant: %v", err)
 	}
@@ -116,15 +113,12 @@ func TestRemovedTenantRunsToItsDeadlineButCannotExtend(t *testing.T) {
 
 func TestRemovedTenantsClaimIsNeitherArchivedNorWokenNorForked(t *testing.T) {
 	cfg := &config.Config{DataDir: t.TempDir(), APIToken: "root", Pools: []config.PoolSpec{archivePool(0)}}
-	m, err := newManager(t, cfg, newFakeEngine(), testSecrets(t), testBackends(t, cfg))
-	if err != nil {
-		t.Fatalf("setup manager: %v", err)
-	}
+	m := mustManager(t, cfg, newFakeEngine())
 	putTenants(t, m, tenants.TenantSpec{Name: "acme", Token: "acme-tok"})
 	archived, idle, running := claimTenant(t, m, "acme"), claimTenant(t, m, "acme"), claimTenant(t, m, "acme")
 	mustArchive(t, m, archived)
 	hibernateClaim(t, m, idle)
-	if err = m.DeleteTenant(t.Context(), "acme"); err != nil {
+	if err := m.DeleteTenant(t.Context(), "acme"); err != nil {
 		t.Fatalf("DeleteTenant: %v", err)
 	}
 
@@ -138,10 +132,10 @@ func TestRemovedTenantsClaimIsNeitherArchivedNorWokenNorForked(t *testing.T) {
 	if marked || ck != "" {
 		t.Errorf("the idle sweep archived a removed tenant's claim: marked %t archive %q", marked, ck)
 	}
-	if _, _, _, err = m.WakeAgentSocket(t.Context(), archived.ID, Cred{Token: archived.Token}); !errors.Is(err, ErrTenantRemoved) {
+	if _, _, _, err := m.WakeAgentSocket(t.Context(), archived.ID, Cred{Token: archived.Token}); !errors.Is(err, ErrTenantRemoved) {
 		t.Errorf("wake from the archive: %v, want ErrTenantRemoved", err)
 	}
-	if _, err = m.Fork(t.Context(), running.ID, Cred{Token: running.Token}, 1, time.Hour, "", ""); !errors.Is(err, ErrTenantRemoved) {
+	if _, err := m.Fork(t.Context(), running.ID, Cred{Token: running.Token}, 1, time.Hour, "", ""); !errors.Is(err, ErrTenantRemoved) {
 		t.Errorf("fork: %v, want ErrTenantRemoved", err)
 	}
 }
@@ -246,17 +240,14 @@ func TestARuntimeTenantTakesItsEgressClassWithoutARestart(t *testing.T) {
 	cfg := &config.Config{DataDir: dir, APIToken: "root", EgressClasses: []config.EgressClass{{Name: "desk", Egress: &egress.Policy{Allow: []egress.Rule{{Host: "b.test"}}}}}}
 	eng := newFakeEngine()
 	eng.sockRoot = outboundtest.SockRoot(t)
-	m, err := newManager(t, cfg, eng, testSecrets(t), testBackends(t, cfg))
-	if err != nil {
-		t.Fatalf("setup manager: %v", err)
-	}
+	m := mustManager(t, cfg, eng)
 	withOutbound(t, m, func(o *outbound.Options) {
 		o.Dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, network, origin.Listener.Addr().String())
 		}
 	})
 	for _, spec := range []tenants.TenantSpec{{Name: "u-1", Token: "u1-tok", EgressClass: "desk"}, {Name: "u-2", Token: "u2-tok"}} {
-		if err = m.PutTenant(t.Context(), spec); err != nil {
+		if err := m.PutTenant(t.Context(), spec); err != nil {
 			t.Fatalf("PutTenant %s: %v", spec.Name, err)
 		}
 	}
@@ -414,9 +405,7 @@ func TestTenantQuotaBindsPerTenant(t *testing.T) {
 	if counts["acme"] != 1 || counts["beta"] != 1 {
 		t.Errorf("TenantClaims %v, want acme=1 beta=1", counts)
 	}
-	if err := m.Release(t.Context(), first.ID, Cred{Token: first.Token}); err != nil {
-		t.Fatalf("Release: %v", err)
-	}
+	mustRelease(t, m, first)
 	claimTenant(t, m, "acme")
 }
 

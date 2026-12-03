@@ -19,22 +19,16 @@ func TestSettledVolumesDoNotCallDevicesOrResolveCatalog(t *testing.T) {
 	catalog := liveCatalog(t)
 	m := newVolumeManager(t, eng, catalog)
 	sb := mustClaim(t, m, testKey)
-	if _, err := m.SetVolumes(t.Context(), sb.ID, sb.Tenant, []types.Volume{{Name: "data"}}); err != nil {
-		t.Fatalf("SetVolumes: %v", err)
-	}
+	mustSetVolumes(t, m, sb.ID, sb.Tenant, []types.Volume{{Name: "data"}})
 	delete(m.catalog.entries, "data")
 	before := len(eng.volumeSpecs)
-	if _, err := m.SetVolumes(t.Context(), sb.ID, sb.Tenant, []types.Volume{{Name: "data"}, {Name: "other"}}); err != nil {
-		t.Fatalf("SetVolumes: %v", err)
-	}
+	mustSetVolumes(t, m, sb.ID, sb.Tenant, []types.Volume{{Name: "data"}, {Name: "other"}})
 	if len(eng.volumeSpecs) != before+1 || eng.volumeSpecs[before].Name != "other" {
 		t.Fatalf("retained volume reapplied: %v", eng.volumeSpecs)
 	}
 	before = len(eng.volumeSpecs)
 	journaled := m.store.mark()
-	if _, err := m.SetVolumes(t.Context(), sb.ID, sb.Tenant, []types.Volume{{Name: "data"}, {Name: "other"}}); err != nil {
-		t.Fatalf("SetVolumes: %v", err)
-	}
+	mustSetVolumes(t, m, sb.ID, sb.Tenant, []types.Volume{{Name: "data"}, {Name: "other"}})
 	if len(eng.volumeSpecs) != before || m.store.mark() != journaled {
 		t.Fatal("identical target reached devices or the claims journal")
 	}
@@ -43,9 +37,7 @@ func TestSettledVolumesDoNotCallDevicesOrResolveCatalog(t *testing.T) {
 func TestRemovedTenantRetainsAndRepairsHeldVolumes(t *testing.T) {
 	eng := newFakeEngine()
 	m, sb := newTenantVolumeManager(t, eng, liveCatalog(t))
-	if _, err := m.SetVolumes(t.Context(), sb.ID, "acme", []types.Volume{{Name: "data"}, {Name: "other"}}); err != nil {
-		t.Fatalf("SetVolumes: %v", err)
-	}
+	mustSetVolumes(t, m, sb.ID, "acme", []types.Volume{{Name: "data"}, {Name: "other"}})
 	if err := m.DeleteTenant(t.Context(), "acme"); err != nil {
 		t.Fatalf("DeleteTenant: %v", err)
 	}
@@ -53,9 +45,7 @@ func TestRemovedTenantRetainsAndRepairsHeldVolumes(t *testing.T) {
 		t.Fatalf("remove other while retaining data: %v", err)
 	}
 	eng.detachVolumeErr = errors.New("detach result unknown")
-	if _, err := m.SetVolumes(t.Context(), sb.ID, "", []types.Volume{}); err == nil {
-		t.Fatal("expected detaching state")
-	}
+	mustFailSetVolumes(t, m, sb.ID, "", []types.Volume{}, "expected detaching state")
 	eng.detachVolumeErr = nil
 	entry := m.catalog.entries["data"]
 	entry.tenants = []string{"other-tenant"}
@@ -73,13 +63,9 @@ func TestReaddedDetachIsPendingAtTheDurableIntentBoundary(t *testing.T) {
 	m := newVolumeManager(t, eng, catalog)
 	sb := mustClaim(t, m, testKey)
 	target := []types.Volume{{Name: "data"}}
-	if _, err := m.SetVolumes(t.Context(), sb.ID, sb.Tenant, target); err != nil {
-		t.Fatalf("SetVolumes: %v", err)
-	}
+	mustSetVolumes(t, m, sb.ID, sb.Tenant, target)
 	eng.detachVolumeErr = errors.New("guest unmounted; eject outcome unknown")
-	if _, err := m.SetVolumes(t.Context(), sb.ID, sb.Tenant, []types.Volume{}); err == nil {
-		t.Fatal("expected detach failure")
-	}
+	mustFailSetVolumes(t, m, sb.ID, sb.Tenant, []types.Volume{}, "expected detach failure")
 	ctx, run, err := m.beginVolumeRun(t.Context(), sb)
 	if err != nil {
 		t.Fatalf("beginVolumeRun: %v", err)
@@ -93,10 +79,7 @@ func TestReaddedDetachIsPendingAtTheDurableIntentBoundary(t *testing.T) {
 		t.Fatalf("commitVolumeRun: %v", err)
 	}
 	m.finishVolumeRun(sb, run)
-	m2 := newVolumeManagerAt(t, eng, m.dataDir, catalog)
-	if checkErr := m2.Reconcile(t.Context()); checkErr != nil {
-		t.Fatalf("Reconcile: %v", checkErr)
-	}
+	m2 := restartedVolumesAt(t, eng, m.dataDir, catalog)
 	view, err := m2.GetVolumes(sb.ID, sb.Tenant)
 	if err != nil || len(view.Volumes) != 0 || len(view.VolumesWant) != 1 || view.States[0].State != types.VolumePending || view.Converging {
 		t.Fatalf("reloaded reversal: %+v %v", view, err)
@@ -106,9 +89,7 @@ func TestReaddedDetachIsPendingAtTheDurableIntentBoundary(t *testing.T) {
 	}
 	eng.detachVolumeErr = nil
 	before := len(eng.volumeSpecs)
-	if _, err := m2.SetVolumes(t.Context(), sb.ID, sb.Tenant, target); err != nil {
-		t.Fatalf("SetVolumes: %v", err)
-	}
+	mustSetVolumes(t, m2, sb.ID, sb.Tenant, target)
 	if len(eng.volumeSpecs) != before+1 {
 		t.Fatal("readded volume was not repaired")
 	}
@@ -125,9 +106,7 @@ func TestReleaseBeforeReservationDoesNotLeakAdmission(t *testing.T) {
 	if err := m.checkVolumeRun(ctx, sb); err != nil {
 		t.Fatalf("checkVolumeRun: %v", err)
 	}
-	if err := m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-		t.Fatalf("Release: %v", err)
-	}
+	mustRelease(t, m, sb)
 	target := []types.Volume{{Name: "data", Mount: "/volumes/data"}}
 	if _, _, err := m.stageVolumeTarget(ctx, sb, run, target, target, nil); err == nil {
 		t.Fatal("released claim admitted volume")
@@ -145,8 +124,10 @@ func TestVolumeDiagnosticsTrackActualWorkerAndRetry(t *testing.T) {
 	eng := newGatedVolumeEngine(base)
 	m.eng = eng
 	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() { _, err := m.SetVolumes(ctx, sb.ID, sb.Tenant, []types.Volume{{Name: "data"}}); done <- err }()
+	done := goErr(func() error {
+		_, err := m.SetVolumes(ctx, sb.ID, sb.Tenant, []types.Volume{{Name: "data"}})
+		return err
+	})
 	<-eng.entered
 	cancel()
 	view, err := m.GetVolumes(sb.ID, sb.Tenant)
@@ -181,17 +162,11 @@ func TestReleaseDropsVolumeDiagnostics(t *testing.T) {
 	eng := newFakeEngine()
 	m := newVolumeManager(t, eng, liveCatalog(t))
 	sb := mustClaim(t, m, testKey)
-	if _, err := m.SetVolumes(t.Context(), sb.ID, sb.Tenant, []types.Volume{{Name: "data"}}); err != nil {
-		t.Fatalf("SetVolumes: %v", err)
-	}
+	mustSetVolumes(t, m, sb.ID, sb.Tenant, []types.Volume{{Name: "data"}})
 	eng.detachVolumeErr = unmountConflict()
-	if _, err := m.SetVolumes(t.Context(), sb.ID, sb.Tenant, []types.Volume{}); err == nil {
-		t.Fatal("expected mount conflict")
-	}
+	mustFailSetVolumes(t, m, sb.ID, sb.Tenant, []types.Volume{}, "expected mount conflict")
 	eng.detachVolumeErr = nil
-	if err := m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-		t.Fatalf("Release: %v", err)
-	}
+	mustRelease(t, m, sb)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if len(m.volumeErrors) != 0 {
@@ -206,11 +181,10 @@ func TestLiveVolumeRunStampsActivityBeforeDeviceCalls(t *testing.T) {
 	sb.TouchAt(time.Now().Add(-time.Hour))
 	eng := newGatedVolumeEngine(base)
 	m.eng = eng
-	done := make(chan error, 1)
-	go func() {
+	done := goErr(func() error {
 		_, err := m.SetVolumes(t.Context(), sb.ID, sb.Tenant, []types.Volume{{Name: "data"}})
-		done <- err
-	}()
+		return err
+	})
 	<-eng.entered
 	idle := time.Since(sb.LastSeen())
 	close(eng.resume)
@@ -263,14 +237,10 @@ func TestRejectedVolumeTargetPreservesConvergenceDiagnostics(t *testing.T) {
 			eng := newFakeEngine()
 			m := newVolumeManager(t, eng, liveCatalog(t))
 			sb := mustClaim(t, m, testKey)
-			if _, err := m.SetVolumes(t.Context(), sb.ID, sb.Tenant, []types.Volume{{Name: "data"}}); err != nil {
-				t.Fatalf("SetVolumes: %v", err)
-			}
+			mustSetVolumes(t, m, sb.ID, sb.Tenant, []types.Volume{{Name: "data"}})
 			if priorConflict {
 				eng.detachVolumeErr = unmountConflict()
-				if _, err := m.SetVolumes(t.Context(), sb.ID, sb.Tenant, []types.Volume{}); err == nil {
-					t.Fatal("expected mount conflict")
-				}
+				mustFailSetVolumes(t, m, sb.ID, sb.Tenant, []types.Volume{}, "expected mount conflict")
 			}
 			before, err := m.GetVolumes(sb.ID, sb.Tenant)
 			if err != nil {
@@ -365,9 +335,7 @@ func TestUncertainTargetCommitReleasesOnlyConfirmedPrecleanedHolds(t *testing.T)
 			m := newVolumeManager(t, eng, catalog)
 			sb := mustClaim(t, m, testKey)
 			eng.mountVolumeErr = errors.New("mount result unknown")
-			if _, err := m.SetVolumes(t.Context(), sb.ID, sb.Tenant, []types.Volume{{Name: "data"}}); err == nil {
-				t.Fatal("expected pending volume")
-			}
+			mustFailSetVolumes(t, m, sb.ID, sb.Tenant, []types.Volume{{Name: "data"}}, "expected pending volume")
 			eng.mountVolumeErr = nil
 			m.store.sync = true
 			eng.liveVolumeHook = func(verb string) error {
@@ -409,10 +377,7 @@ func TestUncertainTargetCommitReleasesOnlyConfirmedPrecleanedHolds(t *testing.T)
 				}
 				waitFor(t, func() bool { return !m.store.recommitting.Load() })
 			}
-			m2 := newVolumeManagerAt(t, eng, m.dataDir, catalog)
-			if checkErr := m2.Reconcile(t.Context()); checkErr != nil {
-				t.Fatalf("Reconcile: %v", checkErr)
-			}
+			m2 := restartedVolumesAt(t, eng, m.dataDir, catalog)
 			view, err = m2.SetVolumes(t.Context(), sb.ID, sb.Tenant, target)
 			if err != nil || len(view.VolumesWant) != 1 || view.VolumesWant[0].Name != "other" {
 				t.Fatalf("retry did not accept target: %+v %v", view, err)

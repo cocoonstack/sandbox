@@ -10,9 +10,7 @@ func TestRuntimeCatalogEmptyACLIsPublic(t *testing.T) {
 	eng := newFakeEngine()
 	m := newVolumeManager(t, eng, nil)
 	spec := types.VolumeRegistration{Path: writeVolumeImage(t, "home.img", "private"), Writable: true, Tenants: []string{}}
-	if err := m.RegisterVolume(t.Context(), "home", spec); err != nil {
-		t.Fatalf("RegisterVolume: %v", err)
-	}
+	mustRegisterVolume(t, m, "home", spec)
 	for _, current := range []*Manager{m, newVolumeManagerAt(t, eng, m.dataDir, nil)} {
 		if got := current.Volumes("acme", nil); len(got) != 1 || got[0].Name != "home" {
 			t.Fatalf("public runtime volume hidden from a tenant: %+v", got)
@@ -24,8 +22,6 @@ func TestRuntimeCatalogEmptyACLIsPublic(t *testing.T) {
 		if err != nil {
 			t.Fatalf("tenant attachment: %v", err)
 		}
-		if err = current.Release(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-			t.Fatalf("Release: %v", err)
-		}
+		mustRelease(t, current, sb)
 	}
 }

@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/cocoonstack/sandbox/sandboxd/archives"
-	"github.com/cocoonstack/sandbox/sandboxd/config"
 	"github.com/cocoonstack/sandbox/sandboxd/tenants"
 	"github.com/cocoonstack/sandbox/sandboxd/types"
 )
@@ -20,15 +19,7 @@ func TestDrainRefusesClaimsTrimsWarmAndUndrainRefills(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		eng := newFakeEngine()
 		m := newTestManager(t, eng)
-		seedGolden(t, m, testKey, "")
-		if err := m.SetPools(t.Context(), []config.PoolSpec{{PoolKey: testKey, Warm: 2}}); err != nil {
-			t.Fatalf("SetPools: %v", err)
-		}
-		m.refillOnce(t.Context())
-		waitFor(t, func() bool {
-			infos, _ := m.Info()
-			return len(infos) == 1 && infos[0].Warm == 2
-		})
+		fillWarm(t, m, 2)
 
 		m.Drain(t.Context())
 
@@ -64,14 +55,12 @@ func TestDrainRefusesClaimsTrimsWarmAndUndrainRefills(t *testing.T) {
 
 func TestEvacuateHandsClaimsToAPeerWhileItsLeaseIsLive(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := newFailoverCluster(t)
-		a, b := c.pair(t)
+		c, a, b := newFailoverPair(t)
 		running, asleep, archived := mustClaim(t, a, testKey), mustClaim(t, a, testKey), mustClaim(t, a, testKey)
 		hibernateClaim(t, a, asleep)
 		mustArchive(t, a, archived)
 
-		a.Evacuate(t.Context())
-		synctest.Wait()
+		evacuateSettled(t, a)
 
 		assertEvacuation(t, a, 0, 0)
 		for _, sb := range []*types.Sandbox{running, asleep, archived} {
@@ -97,10 +86,8 @@ func TestEvacuateHandsClaimsToAPeerWhileItsLeaseIsLive(t *testing.T) {
 
 func TestEvacuateHandOffRefusedByAConcurrentOwnerWriteKeepsTheClaim(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := newFailoverCluster(t)
-		a, b := c.pair(t)
-		sb := mustClaim(t, a, testKey)
-		mustArchive(t, a, sb)
+		c, a, b := newFailoverPair(t)
+		sb := archivedClaim(t, a, testKey)
 		a.archives = &hookRegistry{Registry: c.reg, beforeRelease: func() {
 			rec, _, _ := c.reg.Get(t.Context(), sb.ID)
 			if _, err := c.reg.Replace(t.Context(), rec, rec.Epoch); err != nil {
@@ -108,8 +95,7 @@ func TestEvacuateHandOffRefusedByAConcurrentOwnerWriteKeepsTheClaim(t *testing.T
 			}
 		}}
 
-		a.Evacuate(t.Context())
-		synctest.Wait()
+		evacuateSettled(t, a)
 
 		assertEvacuation(t, a, 0, 1)
 		if _, held := a.byID(sb.ID); !held {
@@ -120,8 +106,7 @@ func TestEvacuateHandOffRefusedByAConcurrentOwnerWriteKeepsTheClaim(t *testing.T
 		}
 		mustNotAdopt(t, b, sb, "adopt a row the hand-off did not release")
 
-		a.Evacuate(t.Context())
-		synctest.Wait()
+		evacuateSettled(t, a)
 		assertEvacuation(t, a, 0, 0)
 		mustAdopt(t, b, sb, "adopt after the retried hand-off")
 	})
@@ -129,10 +114,8 @@ func TestEvacuateHandOffRefusedByAConcurrentOwnerWriteKeepsTheClaim(t *testing.T
 
 func TestEvacuateHandOffOfARowAPeerTookDropsTheClaim(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := newFailoverCluster(t)
-		a, b := c.pair(t)
-		sb := mustClaim(t, a, testKey)
-		mustArchive(t, a, sb)
+		c, a, b := newFailoverPair(t)
+		sb := archivedClaim(t, a, testKey)
 		a.archives = &hookRegistry{Registry: c.reg, beforeRelease: func() {
 			c.expire("a")
 			if adopted, err := b.Adopt(t.Context(), sb.ID, Cred{Token: sb.Token}, false); err != nil || !adopted {
@@ -143,8 +126,7 @@ func TestEvacuateHandOffOfARowAPeerTookDropsTheClaim(t *testing.T) {
 			}
 		}}
 
-		a.Evacuate(t.Context())
-		synctest.Wait()
+		evacuateSettled(t, a)
 
 		assertEvacuation(t, a, 0, 0)
 		if _, held := a.byID(sb.ID); held {
@@ -158,8 +140,7 @@ func TestEvacuateHandOffOfARowAPeerTookDropsTheClaim(t *testing.T) {
 
 func TestEvacuateKeepsClaimsThatCannotMove(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := newFailoverCluster(t)
-		a := c.node(t, "a", t.TempDir(), keepAnHour)
+		c, a := newFailoverNode(t)
 		c.node(t, "b", t.TempDir(), keepAnHour)
 		failed, withVolume, moved := mustClaim(t, a, testKey), mustClaim(t, a, testKey), mustClaim(t, a, testKey)
 		a.mu.Lock()
@@ -168,8 +149,7 @@ func TestEvacuateKeepsClaimsThatCannotMove(t *testing.T) {
 		a.store.set(failed, withVolume)
 		a.mu.Unlock()
 
-		a.Evacuate(t.Context())
-		synctest.Wait()
+		evacuateSettled(t, a)
 
 		assertEvacuation(t, a, 0, 2)
 		for _, sb := range []*types.Sandbox{failed, withVolume} {
@@ -192,8 +172,7 @@ func TestEvacuateWithoutArchiveFailoverSkipsEveryClaim(t *testing.T) {
 		m := newTestManager(t, eng, archivePool(keepAnHour))
 		sb := mustClaim(t, m, testKey)
 
-		m.Evacuate(t.Context())
-		synctest.Wait()
+		evacuateSettled(t, m)
 
 		assertEvacuation(t, m, 0, 1)
 		if !runningKept(m, sb.ID) || len(eng.hibernates) != 0 {
@@ -204,16 +183,13 @@ func TestEvacuateWithoutArchiveFailoverSkipsEveryClaim(t *testing.T) {
 
 func TestEvacuateWaitsOutAnArchiveInFlight(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := newFailoverCluster(t)
-		a, b := c.pair(t)
-		sb := mustClaim(t, a, testKey)
-		mustArchive(t, a, sb)
+		_, a, b := newFailoverPair(t)
+		sb := archivedClaim(t, a, testKey)
 		a.mu.Lock()
 		a.archiving[sb.ID] = struct{}{}
 		a.mu.Unlock()
 
-		a.Evacuate(t.Context())
-		synctest.Wait()
+		evacuateSettled(t, a)
 		assertEvacuation(t, a, 1, 0)
 
 		a.untrack(a.archiving, sb.ID)
@@ -226,13 +202,11 @@ func TestEvacuateWaitsOutAnArchiveInFlight(t *testing.T) {
 
 func TestUndrainStopsAnEvacuationBeforeItsHandOff(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := newFailoverCluster(t)
-		a, b := c.pair(t)
+		c, a, b := newFailoverPair(t)
 		stall := stallExports(a)
 		sb := mustClaim(t, a, testKey)
 
-		a.Evacuate(t.Context())
-		synctest.Wait()
+		evacuateSettled(t, a)
 		assertEvacuation(t, a, 1, 0)
 
 		a.Undrain()
@@ -259,18 +233,9 @@ func TestUndrainStopsAnEvacuationBeforeItsHandOff(t *testing.T) {
 
 func TestAnUndrainDuringAnEvacuationsDrainStopsIt(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := newFailoverCluster(t)
-		a := c.node(t, "a", t.TempDir(), keepAnHour)
+		_, a := newFailoverNode(t)
 		sb := mustClaim(t, a, testKey)
-		seedGolden(t, a, testKey, "")
-		if err := a.SetPools(t.Context(), []config.PoolSpec{{PoolKey: testKey, Warm: 1}}); err != nil {
-			t.Fatalf("SetPools: %v", err)
-		}
-		a.refillOnce(t.Context())
-		waitFor(t, func() bool {
-			infos, _ := a.Info()
-			return len(infos) == 1 && infos[0].Warm == 1
-		})
+		fillWarm(t, a, 1)
 		release := holdMaint(a)
 		var wg sync.WaitGroup
 		wg.Go(func() { a.Evacuate(t.Context()) })
@@ -299,15 +264,13 @@ func TestEvacuateHoldsTheWakeOfAQueuedClaimUntilUndrain(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				c := newFailoverCluster(t)
-				a := c.node(t, "a", t.TempDir(), keepAnHour)
+				_, a := newFailoverNode(t)
 				sb := mustClaim(t, a, testKey)
 				tt.park(t, a, sb)
 				snap, ck := sb.HibernateSnap, sb.ArchiveCk
 				release := holdMaint(a)
 
-				a.Evacuate(t.Context())
-				synctest.Wait()
+				evacuateSettled(t, a)
 				if _, _, _, err := a.WakeAgentSocket(t.Context(), sb.ID, Cred{Token: sb.Token}); !errors.Is(err, ErrEvacuating) {
 					t.Fatalf("wake of a queued claim: %v, want ErrEvacuating", err)
 				}
@@ -330,16 +293,14 @@ func TestEvacuateHoldsTheWakeOfAQueuedClaimUntilUndrain(t *testing.T) {
 
 func TestAQueuedFailedClaimStillRestarts(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := newFailoverCluster(t)
-		a := c.node(t, "a", t.TempDir(), keepAnHour)
+		_, a := newFailoverNode(t)
 		editView(a, func(v *configView) { v.vmmRestart = types.VMMRestartNone })
 		sb := mustClaim(t, a, testKey)
 		killVMM(fakeOf(a), sb.VMName)
 		a.recoverVMM(t.Context(), sb)
 		release := holdMaint(a)
 
-		a.Evacuate(t.Context())
-		synctest.Wait()
+		evacuateSettled(t, a)
 		if err := a.Wake(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
 			t.Errorf("wake of a queued failed claim: %v", err)
 		}
@@ -355,13 +316,11 @@ func TestAQueuedFailedClaimStillRestarts(t *testing.T) {
 
 func TestHandOffOfAClaimAWakeUnarchivedAnswersBusy(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := newFailoverCluster(t)
-		a := c.node(t, "a", t.TempDir(), keepAnHour)
+		_, a := newFailoverNode(t)
 		sb := mustClaim(t, a, testKey)
 		release := holdMaint(a)
 
-		a.Evacuate(t.Context())
-		synctest.Wait()
+		evacuateSettled(t, a)
 		sb.Transition.Lock()
 		err := a.handOff(t.Context(), sb, false)
 		sb.Transition.Unlock()
@@ -379,16 +338,12 @@ func TestEvacuateKeepsAClaimOfARemovedTenant(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		m := tenantManager(t, t.TempDir(), tenants.TenantSpec{Name: "acme", Token: "acme-tok"})
 		m.archives = newFailoverCluster(t).reg
-		sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{TTL: time.Hour, Tenant: "acme", OnExpire: types.ExpireArchive})
-		if err != nil {
-			t.Fatalf("claim: %v", err)
-		}
-		if err = m.DeleteTenant(t.Context(), "acme"); err != nil {
+		sb := mustProvision(t, m, testKey, ClaimOptions{TTL: time.Hour, Tenant: "acme", OnExpire: types.ExpireArchive})
+		if err := m.DeleteTenant(t.Context(), "acme"); err != nil {
 			t.Fatalf("DeleteTenant: %v", err)
 		}
 
-		m.Evacuate(t.Context())
-		synctest.Wait()
+		evacuateSettled(t, m)
 
 		assertEvacuation(t, m, 0, 1)
 		if !runningKept(m, sb.ID) {
@@ -399,10 +354,8 @@ func TestEvacuateKeepsAClaimOfARemovedTenant(t *testing.T) {
 
 func TestAnEnvWriteThatLostTheClaimAnswersUnknown(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := newFailoverCluster(t)
-		a := c.node(t, "a", t.TempDir(), keepAnHour)
-		sb := mustClaim(t, a, testKey)
-		mustArchive(t, a, sb)
+		_, a := newFailoverNode(t)
+		sb := archivedClaim(t, a, testKey)
 		sb.Transition.Lock()
 		a.dropAdopted(t.Context(), sb)
 		sb.Transition.Unlock()
@@ -414,10 +367,8 @@ func TestAnEnvWriteThatLostTheClaimAnswersUnknown(t *testing.T) {
 }
 
 func TestAnEnvWriteDuringTheArchiveReachesItsRow(t *testing.T) {
-	c := newFailoverCluster(t)
-	a, b := c.pair(t)
-	sb := mustClaim(t, a, testKey)
-	hibernateClaim(t, a, sb)
+	c, a, b := newFailoverPair(t)
+	sb := hibernatedClaim(t, a, testKey)
 	written := make(chan error, 1)
 	a.archives = &hookRegistry{Registry: c.reg, beforePut: func() {
 		go func() { written <- a.SetEnv(t.Context(), sb.ID, types.Env{"H": {Value: "new", Guest: hostOnly}}, "") }()
@@ -446,13 +397,11 @@ func TestAnEnvWriteDuringTheArchiveReachesItsRow(t *testing.T) {
 
 func TestASecondEvacuateWhileOneRunsChangesNothing(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := newFailoverCluster(t)
-		a := c.node(t, "a", t.TempDir(), keepAnHour)
+		_, a := newFailoverNode(t)
 		sb := mustClaim(t, a, testKey)
 		release := holdMaint(a)
 
-		a.Evacuate(t.Context())
-		synctest.Wait()
+		evacuateSettled(t, a)
 		first := a.evac
 		a.Evacuate(t.Context())
 		if a.evac != first {
@@ -470,13 +419,11 @@ func TestASecondEvacuateWhileOneRunsChangesNothing(t *testing.T) {
 
 func TestAStoppedEvacuationDoesNotPauseAClaimItHadQueued(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := newFailoverCluster(t)
-		a := c.node(t, "a", t.TempDir(), keepAnHour)
+		_, a := newFailoverNode(t)
 		sb := mustClaim(t, a, testKey)
 		release := holdMaint(a)
 
-		a.Evacuate(t.Context())
-		synctest.Wait()
+		evacuateSettled(t, a)
 		a.Undrain()
 		if err := a.evacuateClaim(t.Context(), sb); err != nil {
 			t.Errorf("evacuateClaim after undrain: %v, want nil", err)
@@ -492,10 +439,8 @@ func TestAStoppedEvacuationDoesNotPauseAClaimItHadQueued(t *testing.T) {
 
 func TestEvacuateKeepsAClaimArchivedWithoutARow(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := newFailoverCluster(t)
-		a := c.node(t, "a", t.TempDir(), keepAnHour)
-		sb := mustClaim(t, a, testKey)
-		mustArchive(t, a, sb)
+		c, a := newFailoverNode(t)
+		sb := archivedClaim(t, a, testKey)
 		a.mu.Lock()
 		epoch := sb.ArchiveEpoch
 		sb.ArchiveEpoch = 0
@@ -504,8 +449,7 @@ func TestEvacuateKeepsAClaimArchivedWithoutARow(t *testing.T) {
 			t.Fatalf("delete row: %v", err)
 		}
 
-		a.Evacuate(t.Context())
-		synctest.Wait()
+		evacuateSettled(t, a)
 
 		assertEvacuation(t, a, 0, 1)
 		if held, ok := a.byID(sb.ID); !ok || held.ArchiveCk == "" {
@@ -516,8 +460,7 @@ func TestEvacuateKeepsAClaimArchivedWithoutARow(t *testing.T) {
 
 func TestEvacuateMovesTheCheapestClaimsFirst(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := newFailoverCluster(t)
-		a, b := c.pair(t)
+		_, a, b := newFailoverPair(t)
 		running, hibernated, archived := mustClaim(t, a, testKey), mustClaim(t, a, testKey), mustClaim(t, a, testKey)
 		hibernateClaim(t, a, hibernated)
 		mustArchive(t, a, archived)
@@ -529,8 +472,7 @@ func TestEvacuateMovesTheCheapestClaimsFirst(t *testing.T) {
 			return err == nil && adopted
 		})
 
-		a.Evacuate(t.Context())
-		synctest.Wait()
+		evacuateSettled(t, a)
 
 		if want := []string{archived.ID, hibernated.ID, running.ID}; !slices.Equal(moved, want) {
 			t.Errorf("moved %v, want %v", moved, want)
@@ -540,8 +482,7 @@ func TestEvacuateMovesTheCheapestClaimsFirst(t *testing.T) {
 
 func TestAnEvacuationLeavesOtherMaintenanceItsTurn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := newFailoverCluster(t)
-		a := c.node(t, "a", t.TempDir(), keepAnHour)
+		c, a := newFailoverNode(t)
 		c.node(t, "b", t.TempDir(), keepAnHour)
 		stall := stallExports(a)
 		for range 3 {
@@ -549,8 +490,7 @@ func TestAnEvacuationLeavesOtherMaintenanceItsTurn(t *testing.T) {
 		}
 		a.maintSem = make(chan struct{}, 1)
 
-		a.Evacuate(t.Context())
-		synctest.Wait()
+		evacuateSettled(t, a)
 		left := -1
 		a.runBounded(t.Context(), 1, func(context.Context, int) {
 			_, g := a.Info()
@@ -568,12 +508,10 @@ func TestAnEvacuationLeavesOtherMaintenanceItsTurn(t *testing.T) {
 
 func TestEvacuateWithNoPeerToAdoptKeepsTheClaim(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := newFailoverCluster(t)
-		a := c.node(t, "a", t.TempDir(), keepAnHour)
+		c, a := newFailoverNode(t)
 		sb := mustClaim(t, a, testKey)
 
-		a.Evacuate(t.Context())
-		synctest.Wait()
+		evacuateSettled(t, a)
 
 		assertEvacuation(t, a, 0, 1)
 		rec, _, _ := c.reg.Get(t.Context(), sb.ID)
@@ -589,8 +527,7 @@ func TestEvacuateWithNoPeerToAdoptKeepsTheClaim(t *testing.T) {
 
 func TestEvacuateConvergesWhenAPeersAnswerIsLost(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := newFailoverCluster(t)
-		a, b := c.pair(t)
+		_, a, b := newFailoverPair(t)
 		sb := mustClaim(t, a, testKey)
 		a.WithPeerAdopt(func(ctx context.Context, id, token string, _ bool) bool {
 			if _, err := b.Adopt(ctx, id, Cred{Token: token}, false); err != nil {
@@ -599,8 +536,7 @@ func TestEvacuateConvergesWhenAPeersAnswerIsLost(t *testing.T) {
 			return false
 		})
 
-		a.Evacuate(t.Context())
-		synctest.Wait()
+		evacuateSettled(t, a)
 
 		assertEvacuation(t, a, 0, 0)
 		if _, held := a.byID(sb.ID); held {
@@ -614,13 +550,11 @@ func TestEvacuateConvergesWhenAPeersAnswerIsLost(t *testing.T) {
 
 func TestEvacuateConvergesWhenTheReleaseReplyIsLost(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := newFailoverCluster(t)
-		a, b := c.pair(t)
+		c, a, b := newFailoverPair(t)
 		sb := mustClaim(t, a, testKey)
 		a.archives = &hookRegistry{Registry: c.reg, loseReleaseReply: true}
 
-		a.Evacuate(t.Context())
-		synctest.Wait()
+		evacuateSettled(t, a)
 
 		assertEvacuation(t, a, 0, 1)
 		if err := a.checkArchiveRow(t.Context(), sb.ID); err != nil {
@@ -635,16 +569,13 @@ func TestEvacuateConvergesWhenTheReleaseReplyIsLost(t *testing.T) {
 
 func TestARepeatEvacuateResumesAHandOffAnOutageCutShort(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := newFailoverCluster(t)
-		a, b := c.pair(t)
+		c, a, b := newFailoverPair(t)
 		sb := mustClaim(t, a, testKey)
 		a.archives = &hookRegistry{Registry: c.reg, loseReleaseReply: true}
 
-		a.Evacuate(t.Context())
-		synctest.Wait()
+		evacuateSettled(t, a)
 		assertEvacuation(t, a, 0, 1)
-		a.Evacuate(t.Context())
-		synctest.Wait()
+		evacuateSettled(t, a)
 
 		assertEvacuation(t, a, 0, 0)
 		if rec, _, _ := c.reg.Get(t.Context(), sb.ID); rec.Owner != "b" {
@@ -658,16 +589,13 @@ func TestARepeatEvacuateResumesAHandOffAnOutageCutShort(t *testing.T) {
 
 func TestARepeatEvacuateWithNoAdopterLeavesAReleasedRowReleased(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := newFailoverCluster(t)
-		a, b := c.pair(t)
+		c, a, b := newFailoverPair(t)
 		sb := mustClaim(t, a, testKey)
 		a.archives = &hookRegistry{Registry: c.reg, loseReleaseReply: true}
-		a.Evacuate(t.Context())
-		synctest.Wait()
+		evacuateSettled(t, a)
 		a.WithPeerAdopt(func(context.Context, string, string, bool) bool { return false })
 
-		a.Evacuate(t.Context())
-		synctest.Wait()
+		evacuateSettled(t, a)
 
 		assertEvacuation(t, a, 0, 1)
 		if rec, _, _ := c.reg.Get(t.Context(), sb.ID); rec.Owner != "" {
@@ -682,8 +610,7 @@ func TestARepeatEvacuateWithNoAdopterLeavesAReleasedRowReleased(t *testing.T) {
 
 func TestACrashBeforeThePeersAnswerLeavesARowAnyNodeSettles(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := newFailoverCluster(t)
-		a, b := c.pair(t)
+		c, a, b := newFailoverPair(t)
 		adopted, purged := mustClaim(t, a, testKey), mustClaim(t, a, testKey)
 		for _, sb := range []*types.Sandbox{adopted, purged} {
 			mustArchive(t, a, sb)
@@ -736,8 +663,7 @@ func TestEvacuationDeadlines(t *testing.T) {
 				}
 				now := time.Now()
 
-				a.Evacuate(t.Context())
-				synctest.Wait()
+				evacuateSettled(t, a)
 
 				rec, ok, _ := c.reg.Get(t.Context(), sb.ID)
 				if !ok {
@@ -766,11 +692,9 @@ func TestEvacuateHandsATokenlessClaimOnAsTheRoot(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				c := newFailoverCluster(t)
-				a, b := c.pair(t)
+				c, a, b := newFailoverPair(t)
 				d := c.node(t, "d", t.TempDir(), keepAnHour)
-				sb := mustClaim(t, a, testKey)
-				mustArchive(t, a, sb)
+				sb := archivedClaim(t, a, testKey)
 				c.expire("a")
 				a.Drain(t.Context())
 				sum := mustRootAdopt(t, b, sb)
@@ -788,8 +712,7 @@ func TestEvacuateHandsATokenlessClaimOnAsTheRoot(t *testing.T) {
 					})
 				}
 
-				b.Evacuate(t.Context())
-				synctest.Wait()
+				evacuateSettled(t, b)
 
 				rec, _, _ := c.reg.Get(t.Context(), sb.ID)
 				if tt.oldPeer && asked.Load() == 0 {
@@ -832,8 +755,6 @@ func holdMaint(m *Manager) (release func()) {
 func stallExports(m *Manager) chan struct{} {
 	eng := fakeOf(m)
 	stall := make(chan struct{})
-	eng.mu.Lock()
-	eng.exportStall = stall
-	eng.mu.Unlock()
+	eng.edit(func() { eng.exportStall = stall })
 	return stall
 }

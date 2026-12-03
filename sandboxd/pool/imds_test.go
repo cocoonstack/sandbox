@@ -32,8 +32,7 @@ func TestSetInstanceMetadataRefusesAPausedSandboxWithoutWaking(t *testing.T) {
 	m := newTestManager(t, eng)
 	doc := []byte(`{}`)
 
-	paused := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, paused)
+	paused := hibernatedClaim(t, m, testKey)
 	restores := len(eng.restores)
 	if err := m.SetInstanceMetadata(t.Context(), paused.ID, doc); !errors.Is(err, ErrPaused) {
 		t.Errorf("hibernated: %v, want ErrPaused", err)

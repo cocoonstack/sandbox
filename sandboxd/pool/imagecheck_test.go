@@ -58,17 +58,10 @@ func TestBuildGoldenAdoptsMatchingStampWithoutBoot(t *testing.T) {
 
 func TestImageChangeReplacesTheWarmSetWithoutEmptyingIt(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		eng := newFakeEngine()
-		eng.imageIDs = map[string]string{testKey.Template: imageA}
-		m := newTestManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 2})
-		seedGolden(t, m, testKey, imageA)
-		m.refillOnce(t.Context())
-		waitWarm(t, m, 2)
+		eng, m, _ := warmedPool(t, 2)
 		old := warmNames(m)
 
-		eng.mu.Lock()
-		eng.imageIDs = map[string]string{testKey.Template: imageB}
-		eng.mu.Unlock()
+		eng.edit(func() { eng.imageIDs = map[string]string{testKey.Template: imageB} })
 		m.checkImagesOnce(t.Context())
 		synctest.Wait()
 		if infos, _ := m.Info(); !infos[0].Golden || infos[0].Warm != 2 || len(eng.removedNames()) != 0 {
@@ -105,12 +98,7 @@ func TestImageChangeReplacesTheWarmSetWithoutEmptyingIt(t *testing.T) {
 
 func TestAVMClonedBetweenTheGoldenSwapAndItsInstallRecordsTheNewImage(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		eng := newFakeEngine()
-		eng.imageIDs = map[string]string{testKey.Template: imageA}
-		m := newTestManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 1})
-		seedGolden(t, m, testKey, imageA)
-		m.refillOnce(t.Context())
-		waitWarm(t, m, 1)
+		eng, m, _ := warmedPool(t, 1)
 
 		stall := make(chan struct{})
 		eng.mu.Lock()
@@ -148,26 +136,17 @@ func TestAVMClonedBetweenTheGoldenSwapAndItsInstallRecordsTheNewImage(t *testing
 func TestAReplaceUnderBusyMaintenanceKeepsLiveVMsWithinTargetPlusTheRefillBudget(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const warm = 12
-		eng := newFakeEngine()
-		eng.imageIDs = map[string]string{testKey.Template: imageA}
-		m := newTestManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: warm})
-		seedGolden(t, m, testKey, imageA)
-		m.refillOnce(t.Context())
-		waitWarm(t, m, warm)
+		eng, m, _ := warmedPool(t, warm)
 		old := warmNames(m)
 		defer holdMaint(m)()
 		stall := make(chan struct{})
 		limit := warm + cap(m.refillSem) + cap(m.probeSem)
 
-		eng.mu.Lock()
-		eng.imageIDs = map[string]string{testKey.Template: imageB}
-		eng.mu.Unlock()
+		eng.edit(func() { eng.imageIDs = map[string]string{testKey.Template: imageB} })
 		m.checkImagesOnce(t.Context())
 		m.refillOnce(t.Context())
 		waitFor(t, func() bool { return poolImage(m) == imageB })
-		eng.mu.Lock()
-		eng.removeStall = stall
-		eng.mu.Unlock()
+		eng.edit(func() { eng.removeStall = stall })
 		for range warm {
 			m.refillOnce(t.Context())
 			synctest.Wait()
@@ -195,24 +174,15 @@ func TestAReplaceUnderBusyMaintenanceKeepsLiveVMsWithinTargetPlusTheRefillBudget
 func TestARefillDiscardedByAReplaceStaysChargedUntilItsTeardownEnds(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const warm, claimed = 12, 8
-		eng := newFakeEngine()
-		eng.imageIDs = map[string]string{testKey.Template: imageA}
-		m := newTestManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: warm})
-		seedGolden(t, m, testKey, imageA)
-		m.refillOnce(t.Context())
-		waitWarm(t, m, warm)
+		eng, m, _ := warmedPool(t, warm)
 		for range claimed {
 			mustClaim(t, m, testKey)
 		}
-		eng.mu.Lock()
-		eng.probeStall = make(chan struct{})
-		eng.mu.Unlock()
+		eng.edit(func() { eng.probeStall = make(chan struct{}) })
 		m.refillOnce(t.Context())
 		synctest.Wait()
 
-		eng.mu.Lock()
-		eng.imageIDs = map[string]string{testKey.Template: imageB}
-		eng.mu.Unlock()
+		eng.edit(func() { eng.imageIDs = map[string]string{testKey.Template: imageB} })
 		seedGolden(t, m, testKey, imageB)
 		m.checkImagesOnce(t.Context())
 		m.refillOnce(t.Context())
@@ -246,12 +216,7 @@ func TestARefillDiscardedByAReplaceStaysChargedUntilItsTeardownEnds(t *testing.T
 
 func TestAFailedRebuildKeepsTheOldGoldenServing(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		eng := newFakeEngine()
-		eng.imageIDs = map[string]string{testKey.Template: imageA}
-		m := newTestManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 2})
-		g := seedGolden(t, m, testKey, imageA)
-		m.refillOnce(t.Context())
-		waitWarm(t, m, 2)
+		eng, m, g := warmedPool(t, 2)
 
 		eng.mu.Lock()
 		eng.imageIDs = map[string]string{testKey.Template: imageB}
@@ -272,28 +237,19 @@ func TestAFailedRebuildKeepsTheOldGoldenServing(t *testing.T) {
 }
 
 func TestARebuildWaitsForACloneOfTheOldGoldenBeforeSwappingIt(t *testing.T) {
-	eng := newFakeEngine()
-	eng.imageIDs = map[string]string{testKey.Template: imageA}
-	m := newTestManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 1})
-	golden := seedGolden(t, m, testKey, imageA)
-	m.refillOnce(t.Context())
-	waitWarm(t, m, 1)
+	eng, m, golden := warmedPool(t, 1)
 	old, err := os.Stat(golden)
 	if err != nil {
 		t.Fatal(err)
 	}
 	stall := make(chan struct{})
-	eng.mu.Lock()
-	eng.cloneStall = stall
-	eng.mu.Unlock()
+	eng.edit(func() { eng.cloneStall = stall })
 	clones := eng.cloneCount()
 	mustClaim(t, m, testKey)
 	m.refillOnce(t.Context())
 	waitFor(t, func() bool { return eng.cloneCount() > clones })
 
-	eng.mu.Lock()
-	eng.imageIDs = map[string]string{testKey.Template: imageB}
-	eng.mu.Unlock()
+	eng.edit(func() { eng.imageIDs = map[string]string{testKey.Template: imageB} })
 	exports := eng.exportCount()
 	m.checkImagesOnce(t.Context())
 	m.refillOnce(t.Context())
@@ -319,20 +275,12 @@ func TestAClaimCloneOfTheOldGoldenHoldsOffTheSwap(t *testing.T) {
 		t.Fatal(err)
 	}
 	stall := make(chan struct{})
-	eng.mu.Lock()
-	eng.cloneStall = stall
-	eng.mu.Unlock()
+	eng.edit(func() { eng.cloneStall = stall })
 	clones := eng.cloneCount()
-	claimed := make(chan error, 1)
-	go func() {
-		_, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{})
-		claimed <- err
-	}()
+	claimed := goErr(func() error { _, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{}); return err })
 	waitFor(t, func() bool { return eng.cloneCount() > clones })
 
-	eng.mu.Lock()
-	eng.imageIDs = map[string]string{testKey.Template: imageB}
-	eng.mu.Unlock()
+	eng.edit(func() { eng.imageIDs = map[string]string{testKey.Template: imageB} })
 	exports := eng.exportCount()
 	m.checkImagesOnce(t.Context())
 	m.refillOnce(t.Context())
@@ -350,12 +298,7 @@ func TestAClaimCloneOfTheOldGoldenHoldsOffTheSwap(t *testing.T) {
 }
 
 func TestLoweringWarmDuringAReplaceRetiresOldVMsFirst(t *testing.T) {
-	eng := newFakeEngine()
-	eng.imageIDs = map[string]string{testKey.Template: imageA}
-	m := newTestManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 2})
-	seedGolden(t, m, testKey, imageA)
-	m.refillOnce(t.Context())
-	waitWarm(t, m, 2)
+	eng, m, _ := warmedPool(t, 2)
 	names := warmNames(m)
 	m.mu.Lock()
 	m.pools[testKey].staleWarm = map[string]struct{}{names[0]: {}}
@@ -371,16 +314,9 @@ func TestLoweringWarmDuringAReplaceRetiresOldVMsFirst(t *testing.T) {
 
 func TestImageListFailureChangesNothing(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		eng := newFakeEngine()
-		eng.imageIDs = map[string]string{testKey.Template: imageA}
-		m := newTestManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 2})
-		g := seedGolden(t, m, testKey, imageA)
-		m.refillOnce(t.Context())
-		waitWarm(t, m, 2)
+		eng, m, g := warmedPool(t, 2)
 
-		eng.mu.Lock()
-		eng.imageErr = errors.New("cocoon image list: exit status 1")
-		eng.mu.Unlock()
+		eng.edit(func() { eng.imageErr = errors.New("cocoon image list: exit status 1") })
 		m.checkImagesOnce(t.Context())
 		synctest.Wait()
 		m.mu.Lock()

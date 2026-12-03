@@ -48,9 +48,7 @@ func TestReloadGivesANewKeyItsSettingsBeforeItsGolden(t *testing.T) {
 	if created {
 		t.Fatal("a reload created a pool: targets belong to PUT /v1/pools")
 	}
-	if err := m.SetPools(t.Context(), []config.PoolSpec{{PoolKey: testKey, Warm: 1}}); err != nil {
-		t.Fatalf("SetPools: %v", err)
-	}
+	mustSetPools(t, m, []config.PoolSpec{{PoolKey: testKey, Warm: 1}})
 	waitFor(t, func() bool { return refilledTo(t, m, testKey, 1) })
 	eng.mu.Lock()
 	defer eng.mu.Unlock()
@@ -138,9 +136,7 @@ func TestReloadRefusesDroppingAPolicyLiveClaimsUse(t *testing.T) {
 	if m.view.Load() != before {
 		t.Error("a refused reload changed the view")
 	}
-	if err := m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-		t.Fatalf("release: %v", err)
-	}
+	mustRelease(t, m, sb)
 	next := *m.cfg
 	next.Pools = nil
 	if _, err := m.ReloadConfig(t.Context(), &next); err != nil {
@@ -160,10 +156,7 @@ func TestReloadRefusesDroppingThePolicyATenantClaimOfADroppedPoolUses(t *testing
 	if err := m.SetPools(t.Context(), nil); err != nil {
 		t.Fatalf("drop the pool: %v", err)
 	}
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{TTL: time.Hour, Tenant: "acme", EgressClass: "desk"})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
+	sb := mustProvision(t, m, testKey, ClaimOptions{TTL: time.Hour, Tenant: "acme", EgressClass: "desk"})
 	if sb.Layer != types.LayerPooled {
 		t.Errorf("claim layer %q on a dropped pool whose key keeps its config policy, want %q", sb.Layer, types.LayerPooled)
 	}
@@ -179,10 +172,7 @@ func TestReloadRefusesDroppingThePolicyATenantClaimOfADroppedPoolUses(t *testing
 	if _, d := eval.Eval("other.test", "GET", 443); d != egress.DecisionDeny {
 		t.Error("the live claim reaches a host its pool policy never allowed")
 	}
-	key, _, err := m.Promote(t.Context(), sb.ID, Cred{Token: sb.Token}, "tpl:dropped", "")
-	if err != nil {
-		t.Fatalf("promote: %v", err)
-	}
+	key, _ := mustPromote(t, m, sb, "tpl:dropped", "")
 	clone, err := m.ClaimProvision(t.Context(), key, ClaimOptions{RequirePromoted: true})
 	if err != nil {
 		t.Fatalf("claim the template: %v", err)
@@ -283,8 +273,7 @@ func TestAReloadDropsTheLiveProxiesPooledConnections(t *testing.T) {
 		_, _ = io.Copy(io.Discard, resp.Body)
 		return resp.Body.Close()
 	}
-	inflight := make(chan error, 1)
-	go func() { inflight <- get("/slow") }()
+	inflight := goErr(func() error { return get("/slow") })
 	<-started
 	reloadWith(t, m, func(c *config.Config) { c.EgressInternalAllow = []string{"10.8.0.0/16"} })
 	if err := get("/"); err != nil {
@@ -343,11 +332,7 @@ func TestAnInterruptedReloadStillDestroysTheRetiredWarmVMs(t *testing.T) {
 	cancel()
 	next := *m.cfg
 	next.Pools = []config.PoolSpec{{PoolKey: testKey, Warm: 2, Storage: "30G"}}
-	done := make(chan error, 1)
-	go func() {
-		_, err := m.ReloadConfig(ctx, &next)
-		done <- err
-	}()
+	done := goErr(func() error { _, err := m.ReloadConfig(ctx, &next); return err })
 	waitFor(t, func() bool { return warmLen(m, testKey) == 0 })
 	<-m.refillSem
 	if err := <-done; err != nil {

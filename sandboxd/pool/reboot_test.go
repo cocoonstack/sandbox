@@ -31,13 +31,10 @@ const (
 func TestAGuestRebootRewritesTheEnvRemountsVolumesAndMovesRestartsOnce(t *testing.T) {
 	eng := newFakeEngine()
 	m := newVolumeManager(t, eng, liveCatalog(t))
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{
+	sb := mustProvision(t, m, testKey, ClaimOptions{
 		Env:     types.Env{"MODE": {Value: "prod"}},
 		Volumes: []types.Volume{{Name: "data", Mode: types.VolumeModeRW}, {Name: "other", AttachOnly: true}},
 	})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
 	eng.mu.Lock()
 	delete(eng.guestEnvs, sb.VsockSocket)
 	mountsBefore := len(eng.volumeMounts)
@@ -71,10 +68,7 @@ func TestARemountAReleaseCatchesBeforeItsGuestCallIsCanceled(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		eng := newFakeEngine()
 		m := newVolumeManager(t, eng, liveCatalog(t))
-		sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Volumes: []types.Volume{{Name: "data", Mode: types.VolumeModeRW}}})
-		if err != nil {
-			t.Fatalf("claim: %v", err)
-		}
+		sb := mustProvision(t, m, testKey, ClaimOptions{Volumes: []types.Volume{{Name: "data", Mode: types.VolumeModeRW}}})
 		entered, hold := make(chan struct{}), make(chan struct{})
 		eng.liveMountHook = func() {
 			close(entered)
@@ -83,9 +77,7 @@ func TestARemountAReleaseCatchesBeforeItsGuestCallIsCanceled(t *testing.T) {
 
 		m.Rebooted(t.Context(), sb, "boot-2")
 		<-entered
-		if err := m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-			t.Fatalf("release: %v", err)
-		}
+		mustRelease(t, m, sb)
 		close(hold)
 		synctest.Wait()
 
@@ -100,14 +92,9 @@ func TestARemountAfterAReleaseDuringItsProbeIsSkipped(t *testing.T) {
 		eng := newFakeEngine()
 		eng.liveMountIgnoresCtx = true
 		m := newVolumeManager(t, eng, liveCatalog(t))
-		sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Volumes: []types.Volume{{Name: "data", Mode: types.VolumeModeRW}}})
-		if err != nil {
-			t.Fatalf("claim: %v", err)
-		}
+		sb := mustProvision(t, m, testKey, ClaimOptions{Volumes: []types.Volume{{Name: "data", Mode: types.VolumeModeRW}}})
 		stall := make(chan struct{})
-		eng.mu.Lock()
-		eng.probeStall = stall
-		eng.mu.Unlock()
+		eng.edit(func() { eng.probeStall = stall })
 		probes := eng.probeCount()
 
 		m.Rebooted(t.Context(), sb, "boot-2")
@@ -115,9 +102,7 @@ func TestARemountAfterAReleaseDuringItsProbeIsSkipped(t *testing.T) {
 		if got := eng.probeCount(); got != probes+1 {
 			t.Fatalf("probes %d before the release, want the settle held in its probe", got-probes)
 		}
-		if err := m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-			t.Fatalf("release: %v", err)
-		}
+		mustRelease(t, m, sb)
 		close(stall)
 		synctest.Wait()
 
@@ -152,10 +137,7 @@ func TestARebootSettleTriesEveryVolumeWhenOneFails(t *testing.T) {
 	eng := newFakeEngine()
 	eng.liveMountErrFor = "data"
 	m := newVolumeManager(t, eng, liveCatalog(t))
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Volumes: []types.Volume{{Name: "data", Mode: types.VolumeModeRW}, {Name: "other"}}})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
+	sb := mustProvision(t, m, testKey, ClaimOptions{Volumes: []types.Volume{{Name: "data", Mode: types.VolumeModeRW}, {Name: "other"}}})
 
 	m.Rebooted(t.Context(), sb, "boot-2")
 	waitJournaledReboot(t, m, sb.ID, 1, "boot-2")
@@ -189,18 +171,13 @@ func TestAVolumeWhoseRemountFailedMountsAgainOnAPutOfTheSameSet(t *testing.T) {
 	eng.liveMountErrFor = "data"
 	m := newVolumeManager(t, eng, liveCatalog(t))
 	set := []types.Volume{{Name: "data", Mode: types.VolumeModeRW}}
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Volumes: set})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
+	sb := mustProvision(t, m, testKey, ClaimOptions{Volumes: set})
 	m.Rebooted(t.Context(), sb, "boot-2")
 	waitJournaledReboot(t, m, sb.ID, 1, "boot-2")
 	if row := journaled(t, m)[sb.ID]; len(row.Volumes) != 0 || len(row.VolumesWant) != 1 {
 		t.Fatalf("journal volumes %v want %v, want the failed volume wanted but not applied", row.Volumes, row.VolumesWant)
 	}
-	eng.mu.Lock()
-	eng.liveMountErrFor = ""
-	eng.mu.Unlock()
+	eng.edit(func() { eng.liveMountErrFor = "" })
 
 	if _, err := m.SetVolumes(t.Context(), sb.ID, "", set); err != nil {
 		t.Fatalf("put the same set: %v", err)
@@ -217,16 +194,11 @@ func TestAVolumeWhoseRemountFailedMountsAgainOnAPutOfTheSameSet(t *testing.T) {
 func TestARebootSettleMountsTheVolumesWhenTheEnvWriteFails(t *testing.T) {
 	eng := newFakeEngine()
 	m := newVolumeManager(t, eng, liveCatalog(t))
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{
+	sb := mustProvision(t, m, testKey, ClaimOptions{
 		Env:     types.Env{"MODE": {Value: "prod"}},
 		Volumes: []types.Volume{{Name: "data", Mode: types.VolumeModeRW}},
 	})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
-	eng.mu.Lock()
-	eng.guestEnvErr = errors.New("guest write refused")
-	eng.mu.Unlock()
+	eng.edit(func() { eng.guestEnvErr = errors.New("guest write refused") })
 
 	m.Rebooted(t.Context(), sb, "boot-2")
 	waitJournaledReboot(t, m, sb.ID, 1, "boot-2")
@@ -255,10 +227,7 @@ func TestAClaimReleasedBeforeItsArmGetsNoDoors(t *testing.T) {
 		}
 	})
 
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
+	sb := mustProvision(t, m, testKey, ClaimOptions{})
 
 	if armedID != sb.ID {
 		t.Fatalf("released %q, want the claim %s released before its doors opened", armedID, sb.ID)
@@ -281,9 +250,7 @@ func TestANoticeForAPausedClaimIsKeptPendingAndForAReleasedOneDropped(t *testing
 		park    func(t *testing.T, m *Manager, sb *types.Sandbox)
 	}{
 		{"released", false, func(t *testing.T, m *Manager, sb *types.Sandbox) {
-			if err := m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-				t.Fatalf("release: %v", err)
-			}
+			mustRelease(t, m, sb)
 		}},
 		{"hibernated", true, func(t *testing.T, m *Manager, sb *types.Sandbox) { hibernateClaim(t, m, sb) }},
 		{"archived", true, func(t *testing.T, m *Manager, sb *types.Sandbox) { mustArchive(t, m, sb) }},
@@ -298,10 +265,7 @@ func TestANoticeForAPausedClaimIsKeptPendingAndForAReleasedOneDropped(t *testing
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			m := newTestManager(t, newFakeEngine(), archivePool(keepAnHour))
-			sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{TTL: time.Hour})
-			if err != nil {
-				t.Fatalf("claim: %v", err)
-			}
+			sb := mustProvision(t, m, testKey, ClaimOptions{TTL: time.Hour})
 			tt.park(t, m, sb)
 
 			m.Rebooted(t.Context(), sb, "boot-2")
@@ -324,10 +288,7 @@ func TestANoticeTakenDuringASettleStaysPendingForTheNextOne(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		eng := newFakeEngine()
 		m := newVolumeManager(t, eng, liveCatalog(t))
-		sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Volumes: []types.Volume{{Name: "data", Mode: types.VolumeModeRW}}})
-		if err != nil {
-			t.Fatalf("claim: %v", err)
-		}
+		sb := mustProvision(t, m, testKey, ClaimOptions{Volumes: []types.Volume{{Name: "data", Mode: types.VolumeModeRW}}})
 		eng.liveMountHook = sync.OnceFunc(func() { m.Rebooted(t.Context(), sb, "boot-3") })
 
 		m.Rebooted(t.Context(), sb, "boot-2")
@@ -349,9 +310,7 @@ func TestANoticeWhoseJournalWriteFailsIsStillTaken(t *testing.T) {
 	m := newTestManager(t, eng)
 	sb := mustClaim(t, m, testKey)
 	stall := make(chan struct{})
-	eng.mu.Lock()
-	eng.probeStall = stall
-	eng.mu.Unlock()
+	eng.edit(func() { eng.probeStall = stall })
 	breakStore(t, m)
 
 	m.Rebooted(t.Context(), sb, "boot-2")
@@ -389,17 +348,12 @@ func TestAPendingRebootSettlesAfterARestart(t *testing.T) {
 func TestANoticeDuringAHibernateCaptureSettlesAfterTheWake(t *testing.T) {
 	eng := newFakeEngine()
 	m := newTestManager(t, eng)
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Env: types.Env{"MODE": {Value: "prod"}}})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
+	sb := mustProvision(t, m, testKey, ClaimOptions{Env: types.Env{"MODE": {Value: "prod"}}})
 	rebootInCapture(t, m, eng, sb)
 	if got, _ := m.Sandbox(sb.ID); !got.Hibernated || got.Restarts != 0 {
 		t.Fatalf("summary %+v, want the claim hibernated with no settle yet", got)
 	}
-	eng.mu.Lock()
-	delete(eng.guestEnvs, sb.VsockSocket)
-	eng.mu.Unlock()
+	eng.edit(func() { delete(eng.guestEnvs, sb.VsockSocket) })
 
 	sock := wakeSock(t, m, sb)
 
@@ -459,9 +413,7 @@ func TestANoticeDuringACaptureWhoseWakeColdBootsCountsOneRestart(t *testing.T) {
 			}
 		})
 		rebootInCapture(t, m, eng, sb)
-		eng.mu.Lock()
-		eng.probeFails = wakeRestoreTries
-		eng.mu.Unlock()
+		eng.edit(func() { eng.probeFails = wakeRestoreTries })
 
 		wakeForTest(t, m, sb)
 		time.Sleep(2 * rebootSettleGap)
@@ -503,17 +455,12 @@ func TestANoticeDuringACaptureWhoseArchivedWakeColdBootsCountsOneRestart(t *test
 	synctest.Test(t, func(t *testing.T) {
 		eng := newFakeEngine()
 		m := newTestManager(t, eng, archivePool(keepAnHour))
-		sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{TTL: time.Hour})
-		if err != nil {
-			t.Fatalf("claim: %v", err)
-		}
+		sb := mustProvision(t, m, testKey, ClaimOptions{TTL: time.Hour})
 		rebootInCapture(t, m, eng, sb)
 		if err := m.archive(t.Context(), sb); err != nil {
 			t.Fatalf("archive: %v", err)
 		}
-		eng.mu.Lock()
-		eng.probeFails = wakeRestoreTries
-		eng.mu.Unlock()
+		eng.edit(func() { eng.probeFails = wakeRestoreTries })
 
 		wakeForTest(t, m, sb)
 		time.Sleep(2 * rebootSettleGap)
@@ -528,20 +475,13 @@ func TestANoticeDuringACaptureWhoseArchivedWakeColdBootsCountsOneRestart(t *test
 func TestARebootLeavesADetachingVolumeToItsDetachRetry(t *testing.T) {
 	eng := newFakeEngine()
 	m := newVolumeManager(t, eng, liveCatalog(t))
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Volumes: []types.Volume{{Name: "data", Mode: types.VolumeModeRW}}})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
-	eng.mu.Lock()
-	eng.detachVolumeErr = errors.New("device busy")
-	eng.mu.Unlock()
+	sb := mustProvision(t, m, testKey, ClaimOptions{Volumes: []types.Volume{{Name: "data", Mode: types.VolumeModeRW}}})
+	eng.edit(func() { eng.detachVolumeErr = errors.New("device busy") })
 	if _, err := m.PatchVolumes(t.Context(), sb.ID, "", types.VolumePatch{Remove: []string{"data"}}); err == nil {
 		t.Fatal("the detach succeeded, want it to fail and leave the volume detaching")
 	}
 	held := volumeHoldersOf(m, "data")
-	eng.mu.Lock()
-	eng.liveMountErrFor = "data"
-	eng.mu.Unlock()
+	eng.edit(func() { eng.liveMountErrFor = "data" })
 
 	m.Rebooted(t.Context(), sb, "boot-2")
 	waitJournaledReboot(t, m, sb.ID, 1, "boot-2")
@@ -568,10 +508,7 @@ func TestAFailedRemountKeepsTheMountConflictItHit(t *testing.T) {
 	eng.liveMountErrFor = "data"
 	eng.liveMountErr = &engine.VolumeMountConflict{Message: "volume device has another mount at \"/elsewhere\""}
 	m := newVolumeManager(t, eng, liveCatalog(t))
-	sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Volumes: []types.Volume{{Name: "data", Mode: types.VolumeModeRW}}})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
+	sb := mustProvision(t, m, testKey, ClaimOptions{Volumes: []types.Volume{{Name: "data", Mode: types.VolumeModeRW}}})
 
 	m.Rebooted(t.Context(), sb, "boot-2")
 	waitJournaledReboot(t, m, sb.ID, 1, "boot-2")
@@ -583,8 +520,7 @@ func TestAFailedRemountKeepsTheMountConflictItHit(t *testing.T) {
 
 func TestOnlyANoticeThatMakesAClaimPendingWritesTheJournal(t *testing.T) {
 	m := newTestManager(t, newFakeEngine())
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
+	sb := hibernatedClaim(t, m, testKey)
 	m.Rebooted(t.Context(), sb, "boot-2")
 	breakStore(t, m)
 
@@ -600,13 +536,8 @@ func TestARebootSettleWhoseProbeFailsOnceSettlesOnTheRetry(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		eng := newFakeEngine()
 		m := newVolumeManager(t, eng, liveCatalog(t))
-		sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Volumes: []types.Volume{{Name: "data", Mode: types.VolumeModeRW}}})
-		if err != nil {
-			t.Fatalf("claim: %v", err)
-		}
-		eng.mu.Lock()
-		eng.probeFails = 1
-		eng.mu.Unlock()
+		sb := mustProvision(t, m, testKey, ClaimOptions{Volumes: []types.Volume{{Name: "data", Mode: types.VolumeModeRW}}})
+		eng.edit(func() { eng.probeFails = 1 })
 
 		m.Rebooted(t.Context(), sb, "boot-2")
 		synctest.Wait()
@@ -630,9 +561,7 @@ func TestARebootSettleStopsAfterItsProbeRetriesAndAFreshNoticeQueuesAgain(t *tes
 		eng := newFakeEngine()
 		m := newTestManager(t, eng)
 		sb := mustClaim(t, m, testKey)
-		eng.mu.Lock()
-		eng.probeErr = errors.New("silkd probe: context deadline exceeded")
-		eng.mu.Unlock()
+		eng.edit(func() { eng.probeErr = errors.New("silkd probe: context deadline exceeded") })
 		probes := eng.probeCount()
 
 		m.Rebooted(t.Context(), sb, "boot-2")
@@ -660,15 +589,11 @@ func TestAnArmSettlesAPendingNoticeAfterTheProbeRetriesStopped(t *testing.T) {
 		eng := newFakeEngine()
 		m := newTestManager(t, eng)
 		sb := mustClaim(t, m, testKey)
-		eng.mu.Lock()
-		eng.probeErr = errors.New("silkd probe: context deadline exceeded")
-		eng.mu.Unlock()
+		eng.edit(func() { eng.probeErr = errors.New("silkd probe: context deadline exceeded") })
 		m.Rebooted(t.Context(), sb, "boot-2")
 		time.Sleep(10 * rebootSettleGap)
 		synctest.Wait()
-		eng.mu.Lock()
-		eng.probeErr = nil
-		eng.mu.Unlock()
+		eng.edit(func() { eng.probeErr = nil })
 
 		if err := m.out.ArmProxy(t.Context(), sb); err != nil {
 			t.Fatalf("arm: %v", err)
@@ -702,10 +627,7 @@ func TestAReleaseDuringArmKeepsTheTapLockedUntilTheDelayedRemoval(t *testing.T) 
 		}
 	})
 
-	sb, err := m.ClaimProvision(t.Context(), egKey, ClaimOptions{})
-	if err != nil {
-		t.Fatalf("claim: %v", err)
-	}
+	sb := mustProvision(t, m, egKey, ClaimOptions{})
 
 	if got := taps.Unlocked(); len(got) != 0 {
 		t.Fatalf("unlocked %v while the released VM still runs, want the tap kept locked", got)
@@ -798,8 +720,7 @@ func TestANoticeDuringARolledBackReleaseSettlesAfterTheRollback(t *testing.T) {
 	}
 	breakStore(t, m)
 	m.store.writeMu.Lock()
-	done := make(chan error, 1)
-	go func() { done <- m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}) }()
+	done := goErr(func() error { return m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}) })
 	waitFor(t, func() bool { return claimedCount(m) == 0 })
 
 	m.Rebooted(t.Context(), sb, "boot-2")
@@ -829,8 +750,7 @@ func TestARolledBackReleaseCountsAnEarlierQueuedSettleOnce(t *testing.T) {
 		}
 		breakStore(t, m)
 		m.store.writeMu.Lock()
-		done := make(chan error, 1)
-		go func() { done <- m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}) }()
+		done := goErr(func() error { return m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}) })
 		for claimedCount(m) != 0 {
 			runtime.Gosched()
 		}
@@ -868,10 +788,7 @@ func TestARebootSettleWaitsForAVolumeChangeAndRemountsTheSetItApplied(t *testing
 	synctest.Test(t, func(t *testing.T) {
 		eng := newFakeEngine()
 		m := newVolumeManager(t, eng, liveCatalog(t))
-		sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{Volumes: []types.Volume{{Name: "data", Mode: types.VolumeModeRW}}})
-		if err != nil {
-			t.Fatalf("claim: %v", err)
-		}
+		sb := mustProvision(t, m, testKey, ClaimOptions{Volumes: []types.Volume{{Name: "data", Mode: types.VolumeModeRW}}})
 		_, run, err := m.beginVolumeRun(t.Context(), sb)
 		if err != nil {
 			t.Fatalf("begin volume run: %v", err)
@@ -1010,10 +927,7 @@ func TestANoticeOfAColdBootIsRecordedWithoutASettle(t *testing.T) {
 			eng := newFakeEngine()
 			eng.sockRoot = outboundtest.SockRoot(t)
 			m := newTestManager(t, eng, tt.pools...)
-			sb, err := m.ClaimProvision(t.Context(), testKey, ClaimOptions{TTL: time.Hour})
-			if err != nil {
-				t.Fatalf("claim: %v", err)
-			}
+			sb := mustProvision(t, m, testKey, ClaimOptions{TTL: time.Hour})
 			t.Cleanup(func() { m.out.Disarm(sb.ID, true) })
 			tt.park(t, m, sb)
 			name := lockedVMName(sb)
@@ -1166,11 +1080,8 @@ func volumeStates(t *testing.T, m *Manager, id string) map[string]types.VolumeSt
 func rebootInCapture(t *testing.T, m *Manager, eng *fakeEngine, sb *types.Sandbox) {
 	t.Helper()
 	stall := make(chan struct{})
-	eng.mu.Lock()
-	eng.hibernateStall = stall
-	eng.mu.Unlock()
-	done := make(chan error, 1)
-	go func() { done <- m.Hibernate(t.Context(), sb.ID, Cred{Token: sb.Token}) }()
+	eng.edit(func() { eng.hibernateStall = stall })
+	done := goErr(func() error { return m.Hibernate(t.Context(), sb.ID, Cred{Token: sb.Token}) })
 	waitFor(t, func() bool {
 		eng.mu.Lock()
 		defer eng.mu.Unlock()

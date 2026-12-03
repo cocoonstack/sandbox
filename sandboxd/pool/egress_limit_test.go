@@ -74,9 +74,7 @@ func TestClaimRowOmitsAnUnsetEgressLimit(t *testing.T) {
 func TestSetEgressLimitRefusesAClaimItDoesNotHold(t *testing.T) {
 	m := newTestManager(t, newFakeEngine())
 	released := mustClaim(t, m, testKey)
-	if err := m.Release(t.Context(), released.ID, Cred{Token: released.Token}); err != nil {
-		t.Fatalf("release: %v", err)
-	}
+	mustRelease(t, m, released)
 	for _, id := range []string{"sb_missing", released.ID} {
 		if err := m.SetEgressLimit(t.Context(), id, capped); !errors.Is(err, ErrUnknownSandbox) {
 			t.Errorf("set egress limit of %s: %v, want ErrUnknownSandbox", id, err)
@@ -142,10 +140,8 @@ func TestSetEgressLimitRewritesTheRowThatFollowsTheClaim(t *testing.T) {
 }
 
 func TestASetEgressLimitResendRewritesTheArchiveRowAFailedWriteMissed(t *testing.T) {
-	c := newFailoverCluster(t)
-	a := c.node(t, "a", t.TempDir(), keepAnHour)
-	sb := mustClaim(t, a, testKey)
-	mustArchive(t, a, sb)
+	c, a := newFailoverNode(t)
+	sb := archivedClaim(t, a, testKey)
 	reg := &hookRegistry{Registry: c.reg, failPut: true}
 	a.archives = reg
 	if err := a.SetEgressLimit(t.Context(), sb.ID, capped); err == nil {
@@ -169,10 +165,7 @@ func TestAForkChildInheritsTheParentsEgressLimit(t *testing.T) {
 	if err := m.SetEgressLimit(t.Context(), parent.ID, capped); err != nil {
 		t.Fatalf("set egress limit: %v", err)
 	}
-	children, err := m.Fork(t.Context(), parent.ID, Cred{Token: parent.Token}, 2, time.Hour, "", "")
-	if err != nil {
-		t.Fatalf("fork: %v", err)
-	}
+	children := mustFork(t, m, parent, 2, time.Hour, "", "")
 	rows := journaled(t, m)
 	for _, c := range children {
 		if got := m.egressLimit(c); got != capped {
@@ -190,14 +183,11 @@ func TestACheckpointBranchKeepsTheLimitCapturedWithIt(t *testing.T) {
 	if err := m.SetEgressLimit(t.Context(), src.ID, capped); err != nil {
 		t.Fatalf("set egress limit: %v", err)
 	}
-	ck, err := m.Checkpoint(t.Context(), src.ID, Cred{Token: src.Token}, "", "")
-	if err != nil {
-		t.Fatalf("checkpoint: %v", err)
-	}
+	ck := mustCheckpoint(t, m, src, "", "")
 	if ck.EgressLimit != capped {
 		t.Errorf("checkpoint limit %+v, want %+v", ck.EgressLimit, capped)
 	}
-	if err = m.SetEgressLimit(t.Context(), src.ID, recapped); err != nil {
+	if err := m.SetEgressLimit(t.Context(), src.ID, recapped); err != nil {
 		t.Fatalf("set egress limit after the checkpoint: %v", err)
 	}
 	branch, err := m.ClaimCheckpoint(t.Context(), ck.ID, ClaimOptions{TTL: time.Hour})
@@ -261,8 +251,7 @@ func TestMoveHoldsOffEgressLimitChangesAndCarriesTheLimit(t *testing.T) {
 func TestASetEgressLimitDuringTheFirstReplicaOfAHibernatedClaimReachesTheRow(t *testing.T) {
 	c := newReplicaCluster(t)
 	a := c.node(t, "a", t.TempDir(), keepAnHour)
-	sb := mustClaim(t, a, testKey)
-	hibernateClaim(t, a, sb)
+	sb := hibernatedClaim(t, a, testKey)
 	set := make(chan error, 1)
 	a.archives = &hookRegistry{Registry: c.reg, beforePut: func() {
 		go func() { set <- a.SetEgressLimit(t.Context(), sb.ID, capped) }()

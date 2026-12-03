@@ -12,8 +12,7 @@ import (
 
 func TestDiskUnderReserveRefusesClaimsAndWakesUntilItRecovers(t *testing.T) {
 	m := diskReserveManager(t)
-	sb := mustClaim(t, m, testKey)
-	hibernateClaim(t, m, sb)
+	sb := hibernatedClaim(t, m, testKey)
 
 	m.pressure.checkDisk(t.Context(), m.view.Load())
 	if _, err := claimAny(t.Context(), m, testKey, ClaimOptions{TTL: time.Hour}); !errors.Is(err, ErrQuota) {
