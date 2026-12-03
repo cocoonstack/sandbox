@@ -153,12 +153,7 @@ func TestShipLandsEveryTickAndOnceMoreWhenItsContextEnds(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		path, store := journalAt(t), &memStore{}
 		appendEvents(t, path, "a")
-		ctx, cancel := context.WithCancel(t.Context())
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			Ship(ctx, path, "n1", store, 0)
-		}()
+		stop := startShip(t, path, store, 0)
 		synctest.Wait()
 		assertLanded(t, store, "a")
 		appendEvents(t, path, "b")
@@ -166,8 +161,7 @@ func TestShipLandsEveryTickAndOnceMoreWhenItsContextEnds(t *testing.T) {
 		synctest.Wait()
 		assertLanded(t, store, "a,b")
 		appendEvents(t, path, "c")
-		cancel()
-		<-done
+		stop()
 		assertLanded(t, store, "a,b,c")
 	})
 }
@@ -176,12 +170,7 @@ func TestShipPrunesHourlyOnlyWithARetentionAndWhileLanding(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		path, store := journalAt(t), &memStore{}
 		appendEvents(t, path, "a")
-		ctx, cancel := context.WithCancel(t.Context())
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			Ship(ctx, path, "n1", store, 48*time.Hour)
-		}()
+		stop := startShip(t, path, store, 48*time.Hour)
 		synctest.Wait()
 		time.Sleep(pruneEvery)
 		synctest.Wait()
@@ -195,25 +184,29 @@ func TestShipPrunesHourlyOnlyWithARetentionAndWhileLanding(t *testing.T) {
 		if n := len(store.pruned()); n != 1 {
 			t.Errorf("%d prunes after an hour of failed lands, want still 1", n)
 		}
-		cancel()
-		<-done
+		stop()
 	})
 	synctest.Test(t, func(t *testing.T) {
 		path, store := journalAt(t), &memStore{}
-		ctx, cancel := context.WithCancel(t.Context())
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			Ship(ctx, path, "n1", store, 0)
-		}()
+		stop := startShip(t, path, store, 0)
 		time.Sleep(2 * pruneEvery)
 		synctest.Wait()
 		if n := len(store.pruned()); n != 0 {
 			t.Errorf("%d prunes without a retention, want 0", n)
 		}
-		cancel()
-		<-done
+		stop()
 	})
+}
+
+func startShip(t *testing.T, path string, store Store, retention time.Duration) func() {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		Ship(ctx, path, "n1", store, retention)
+	}()
+	return func() { cancel(); <-done }
 }
 
 func journalAt(t *testing.T) string {

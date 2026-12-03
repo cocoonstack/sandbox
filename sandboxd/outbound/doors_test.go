@@ -138,9 +138,7 @@ func TestARearmedClaimKeepsADoorItsGuestCanDial(t *testing.T) {
 	sb := outboundtest.VsockSandbox(t, "sb_rearm", testKey)
 	t.Cleanup(func() { h.Disarm(sb.ID, true) })
 	for range 2 {
-		if err := h.ArmProxy(t.Context(), sb); err != nil {
-			t.Fatalf("arm proxy: %v", err)
-		}
+		mustArmProxy(t, h, sb)
 	}
 	for _, path := range []string{engine.DoorPath(sb.VsockSocket, engine.EgressPort), engine.DoorPath(sb.VsockSocket, engine.SocksPort)} {
 		conn, err := net.Dial("unix", path)
@@ -156,9 +154,7 @@ func TestARearmWithNoPolicyLeftClosesTheDoor(t *testing.T) {
 	cur.Store(NewView(poolConfig(testKey, &egress.Policy{Allow: []egress.Rule{{Host: "example.com"}}}), nil))
 	h := newHost(t, &fakeEngine{}, &config.Config{}, func(o *Options) { o.View = cur.Load })
 	sb := outboundtest.VsockSandbox(t, "sb_rearm_none", testKey)
-	if err := h.ArmProxy(t.Context(), sb); err != nil {
-		t.Fatalf("arm proxy: %v", err)
-	}
+	mustArmProxy(t, h, sb)
 	cur.Store(NewView(&config.Config{}, nil))
 	if err := h.ArmProxy(t.Context(), sb); err != nil {
 		t.Fatalf("second arm: %v", err)
@@ -166,9 +162,7 @@ func TestARearmWithNoPolicyLeftClosesTheDoor(t *testing.T) {
 	if route := h.Route(sb); route != types.NetRouteNone {
 		t.Errorf("route %q, want none", route)
 	}
-	if _, err := net.Dial("unix", engine.DoorPath(sb.VsockSocket, engine.EgressPort)); err == nil {
-		t.Error("the door still accepts with no policy left")
-	}
+	assertNoDoor(t, engine.DoorPath(sb.VsockSocket, engine.EgressPort), "the door still accepts with no policy left")
 }
 
 func TestAClaimDisarmedWhileItsDoorsBindGetsNoDoors(t *testing.T) {
@@ -212,10 +206,7 @@ func TestAClaimDisarmedWhileItsDoorsBindGetsNoDoors(t *testing.T) {
 			}
 
 			for _, path := range []string{engine.DoorPath(sb.VsockSocket, engine.BootPort), engine.DoorPath(sb.VsockSocket, engine.EgressPort)} {
-				if conn, err := net.Dial("unix", path); err == nil {
-					_ = conn.Close()
-					t.Errorf("%s accepts for a claim disarmed mid-arm", path)
-				}
+				assertNoDoor(t, path, path+" accepts for a claim disarmed mid-arm")
 			}
 			h.mu.Lock()
 			_, keptDoors := h.doors[id]
@@ -243,9 +234,7 @@ func TestAReloadDuringAnArmSkipsTheReservedSlot(t *testing.T) {
 	sb := outboundtest.VsockSandbox(t, "sb_reload_arm", testKey)
 	t.Cleanup(func() { h.Disarm(sb.ID, true) })
 
-	if err := h.ArmProxy(t.Context(), sb); err != nil {
-		t.Fatalf("arm proxy: %v", err)
-	}
+	mustArmProxy(t, h, sb)
 
 	if conn, err := net.Dial("unix", engine.DoorPath(sb.VsockSocket, engine.EgressPort)); err != nil {
 		t.Errorf("dial after an arm a reload crossed: %v", err)
@@ -259,9 +248,7 @@ func TestAPolicylessArmLeavesNoDoorsEntry(t *testing.T) {
 	sb := outboundtest.VsockSandbox(t, "sb_no_policy", testKey)
 	t.Cleanup(func() { h.Disarm(sb.ID, true) })
 
-	if err := h.ArmProxy(t.Context(), sb); err != nil {
-		t.Fatalf("arm proxy: %v", err)
-	}
+	mustArmProxy(t, h, sb)
 
 	h.mu.Lock()
 	_, kept := h.doors[sb.ID]

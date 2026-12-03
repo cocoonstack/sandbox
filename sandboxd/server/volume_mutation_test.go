@@ -53,14 +53,9 @@ func TestLiveVolumeRoutesAuthorizeAndDecode(t *testing.T) {
 				if method == http.MethodPatch {
 					body = `{"remove":["data"]}`
 				}
-				resp := doReq(t, method, ts.URL+"/v1/sandboxes/sb_1/volumes", cred.token, body)
-				defer resp.Body.Close()
-				var got types.SandboxVolumesResponse
-				if err := json.UnmarshalRead(resp.Body, &got); err != nil {
-					t.Fatal(err)
-				}
-				if resp.StatusCode != http.StatusOK || !called || len(got.VolumesWant) != 1 || got.States[0].State != "pending" {
-					t.Fatalf("status=%d called=%v view=%+v", resp.StatusCode, called, got)
+				code, got := replyOf[types.SandboxVolumesResponse](t, method, ts.URL+"/v1/sandboxes/sb_1/volumes", cred.token, body)
+				if code != http.StatusOK || !called || len(got.VolumesWant) != 1 || got.States[0].State != "pending" {
+					t.Fatalf("status=%d called=%v view=%+v", code, called, got)
 				}
 			})
 		}
@@ -159,10 +154,7 @@ func TestLiveVolumeRoutesReportRefusalsOverRecordedDiagnostics(t *testing.T) {
 			ts := newTestServer(t, "root", mgr, nil)
 			resp := doReq(t, http.MethodPut, ts.URL+"/v1/sandboxes/sb_1/volumes", "root", `{"volumes":[]}`)
 			defer resp.Body.Close()
-			var got types.SandboxVolumesResponse
-			if err := json.UnmarshalRead(resp.Body, &got); err != nil {
-				t.Fatal(err)
-			}
+			got := decodeJSON[types.SandboxVolumesResponse](t, resp.Body)
 			if resp.Header.Get("Retry-After") != "" {
 				t.Fatal("permanent conflict advertises a retry delay")
 			}

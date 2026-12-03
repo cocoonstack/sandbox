@@ -34,10 +34,7 @@ func TestRuntimeVolumeRegistrationThroughHTTP(t *testing.T) {
 		want    []string
 		private bool
 	}{{"acme-token", []string{"home", "private", "public"}, true}, {"beta-token", []string{"home", "public"}, false}} {
-		client, err := sandbox.Connect(st.addr, sandbox.WithAPIToken(tt.token))
-		if err != nil {
-			t.Fatal(err)
-		}
+		client := connect(t, st.addr, tt.token)
 		volumes, err := client.Volumes(t.Context())
 		names := make([]string, 0, len(volumes))
 		for _, volume := range volumes {
@@ -83,10 +80,7 @@ func TestRuntimeVolumeDetachHibernateWakeThroughHTTP(t *testing.T) {
 	if status, body := rawJSON(t, st, http.MethodPut, "/v1/volumes/home", string(request)); status != http.StatusNoContent {
 		t.Fatalf("registration: %d %s", status, body)
 	}
-	acme, err := sandbox.Connect(st.addr, sandbox.WithAPIToken("acme-token"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	acme := connect(t, st.addr, "acme-token")
 	claim, err := acme.New(t.Context(), "rt:24.04")
 	if err != nil {
 		t.Fatal(err)

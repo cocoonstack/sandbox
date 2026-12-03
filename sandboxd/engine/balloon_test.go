@@ -2,8 +2,6 @@ package engine
 
 import (
 	"errors"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -25,9 +23,7 @@ esac
 `
 
 func TestBalloonCallsBuildCocoonsArgsAndClassifyItsRefusals(t *testing.T) {
-	trace := filepath.Join(t.TempDir(), "trace")
-	t.Setenv("COCOON_TEST_TRACE", trace)
-	fakeCocoon(t, balloonCocoon)
+	cocoonCalls := traceCocoon(t, balloonCocoon)
 	e := New("cocoon", nil, nil, false, false, types.RestoreMmap)
 
 	if err := e.CheckBalloonSupport(t.Context()); err != nil {
@@ -53,10 +49,6 @@ func TestBalloonCallsBuildCocoonsArgsAndClassifyItsRefusals(t *testing.T) {
 		t.Errorf("target past guest memory: %v, want ErrBalloonTarget carrying cocoon's reason", err)
 	}
 
-	data, err := os.ReadFile(trace)
-	if err != nil {
-		t.Fatal(err)
-	}
 	want := []string{
 		"vm balloon --help",
 		"vm balloon --output json -- sbx-1 50%",
@@ -66,7 +58,7 @@ func TestBalloonCallsBuildCocoonsArgsAndClassifyItsRefusals(t *testing.T) {
 		"vm balloon --output json -- sbx-stopped 50%",
 		"vm balloon --output json -- sbx-big 4G",
 	}
-	if calls := strings.Split(strings.TrimSpace(string(data)), "\n"); !slices.Equal(calls, want) {
+	if calls := cocoonCalls(); !slices.Equal(calls, want) {
 		t.Errorf("cocoon calls\n%q\nwant\n%q", calls, want)
 	}
 }

@@ -42,9 +42,7 @@ func TestDNSDoorBindsOnlyWhenOptedIn(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			h := newHost(t, &fakeEngine{}, poolConfig(testKey, tt.policy), nil)
 			sb := outboundtest.VsockSandbox(t, "sb_dns", testKey)
-			if err := h.ArmProxy(t.Context(), sb); err != nil {
-				t.Fatalf("arm proxy: %v", err)
-			}
+			mustArmProxy(t, h, sb)
 			paths := []string{engine.DoorPath(sb.VsockSocket, engine.DNSPort), engine.DoorPath(sb.VsockSocket, engine.DNSGramPort)}
 			for _, path := range paths {
 				conn, err := net.Dial("unix", path)
@@ -57,9 +55,7 @@ func TestDNSDoorBindsOnlyWhenOptedIn(t *testing.T) {
 			}
 			h.Disarm(sb.ID, true)
 			for _, path := range paths {
-				if _, err := net.Dial("unix", path); err == nil {
-					t.Errorf("%s still accepts after disarm", filepath.Base(path))
-				}
+				assertNoDoor(t, path, filepath.Base(path)+" still accepts after disarm")
 			}
 		})
 	}
@@ -104,10 +100,7 @@ func TestDNSDoorDropsInternalAnswersAndRemembersTheRest(t *testing.T) {
 }
 
 func TestDNSDoorPassesAnUnfilteredAnswerByteForByte(t *testing.T) {
-	upstream := newFakeNameserver(t)
-	h := newHost(t, &fakeEngine{}, poolConfig(testKey, dnsPolicy), func(o *Options) {
-		o.Nameservers = func() []string { return []string{upstream} }
-	})
+	h := newDNSHost(t, nil)
 	conn := dialDNS(t, armDNS(t, h))
 	query := packQuery(t, dnsmessage.Header{ID: 0x5a5a, RecursionDesired: true}, "raw.test.")
 	if err := writeDNSMsg(conn, query); err != nil {
@@ -123,12 +116,8 @@ func TestDNSDoorPassesAnUnfilteredAnswerByteForByte(t *testing.T) {
 }
 
 func TestDNSDoorDropsAnInternalGlueRecord(t *testing.T) {
-	upstream := newFakeNameserver(t)
 	events := &dnsEvents{}
-	h := newHost(t, &fakeEngine{}, poolConfig(testKey, dnsPolicy), func(o *Options) {
-		o.Nameservers = func() []string { return []string{upstream} }
-		o.RecordDNS = events.record
-	})
+	h := newDNSHost(t, func(o *Options) { o.RecordDNS = events.record })
 	msg := queryDoor(t, armDNS(t, h), "glue.test.")
 	if got := addresses(msg); !slices.Equal(got, []string{"93.184.216.37"}) {
 		t.Errorf("answers %v, want the public address", got)
@@ -142,10 +131,7 @@ func TestDNSDoorDropsAnInternalGlueRecord(t *testing.T) {
 }
 
 func TestDNSDoorDisarmEndsAnOpenConnection(t *testing.T) {
-	upstream := newFakeNameserver(t)
-	h := newHost(t, &fakeEngine{}, poolConfig(testKey, dnsPolicy), func(o *Options) {
-		o.Nameservers = func() []string { return []string{upstream} }
-	})
+	h := newDNSHost(t, nil)
 	sb := armDNS(t, h)
 	conn := dialDNS(t, sb)
 	if got := addresses(exchangeDoor(t, conn, "public.test.")); len(got) != 2 {
@@ -160,10 +146,7 @@ func TestDNSDoorDisarmEndsAnOpenConnection(t *testing.T) {
 }
 
 func TestADisarmedResolverDropsAQueryItReadsAfterTheDisarm(t *testing.T) {
-	upstream := newFakeNameserver(t)
-	h := newHost(t, &fakeEngine{}, poolConfig(testKey, dnsPolicy), func(o *Options) {
-		o.Nameservers = func() []string { return []string{upstream} }
-	})
+	h := newDNSHost(t, nil)
 	for range 20 {
 		ctx, cancel := context.WithCancel(t.Context())
 		r := newResolver(ctx, h, new(atomic.Bool).Load, func(DNSEvent) {})
@@ -229,10 +212,7 @@ func TestADisarmLandingWhileAQueryIsAnsweredWritesNoReplyAndRecordsNoFailure(t *
 }
 
 func TestDNSDoorsHandATruncatedAnswerToEachTransport(t *testing.T) {
-	upstream := newFakeNameserver(t)
-	h := newHost(t, &fakeEngine{}, poolConfig(testKey, dnsPolicy), func(o *Options) {
-		o.Nameservers = func() []string { return []string{upstream} }
-	})
+	h := newDNSHost(t, nil)
 	sb := armDNS(t, h)
 	gram, err := net.Dial("unix", engine.DoorPath(sb.VsockSocket, engine.DNSGramPort))
 	if err != nil {
@@ -248,10 +228,7 @@ func TestDNSDoorsHandATruncatedAnswerToEachTransport(t *testing.T) {
 }
 
 func TestAPreboundDoorRefusesAGuestUntilTheClaimServesIt(t *testing.T) {
-	upstream := newFakeNameserver(t)
-	h := newHost(t, &fakeEngine{}, poolConfig(testKey, dnsPolicy), func(o *Options) {
-		o.Nameservers = func() []string { return []string{upstream} }
-	})
+	h := newDNSHost(t, nil)
 	sb := outboundtest.VsockSandbox(t, "sb_dns", testKey)
 	sb.VMName = "sbx-dns-1"
 	h.Prebind(t.Context(), sb)
@@ -265,9 +242,7 @@ func TestAPreboundDoorRefusesAGuestUntilTheClaimServesIt(t *testing.T) {
 			t.Errorf("dial %s before the claim: %v, want it refused", path, err)
 		}
 	}
-	if err := h.ArmProxy(t.Context(), sb); err != nil {
-		t.Fatalf("arm proxy: %v", err)
-	}
+	mustArmProxy(t, h, sb)
 	t.Cleanup(func() { h.Disarm(sb.ID, true) })
 	if h.doors[sb.ID].ln != prebound {
 		t.Error("the claim bound fresh doors in place of the pre-bound ones")
@@ -313,12 +288,8 @@ func TestDNSDoorAnswersServfailWhenNoNameserverAnswers(t *testing.T) {
 }
 
 func TestDNSDoorRefusesAQueryFloodPastItsBucket(t *testing.T) {
-	upstream := newFakeNameserver(t)
 	events := &dnsEvents{}
-	h := newHost(t, &fakeEngine{}, poolConfig(testKey, dnsPolicy), func(o *Options) {
-		o.Nameservers = func() []string { return []string{upstream} }
-		o.RecordDNS = events.record
-	})
+	h := newDNSHost(t, func(o *Options) { o.RecordDNS = events.record })
 	sb := armDNS(t, h)
 	h.mu.Lock()
 	res := h.doors[sb.ID].resolver
@@ -355,9 +326,7 @@ func TestAFencedNodeRefusesDNSQueriesOfItsReplicatedClaimsOnly(t *testing.T) {
 	replicated.Replicated = true
 	plain := outboundtest.VsockSandbox(t, "sb_plain", testKey)
 	for _, sb := range []*types.Sandbox{replicated, plain} {
-		if err := h.ArmProxy(t.Context(), sb); err != nil {
-			t.Fatalf("arm proxy: %v", err)
-		}
+		mustArmProxy(t, h, sb)
 		t.Cleanup(func() { h.Disarm(sb.ID, true) })
 	}
 	conn := dialDNS(t, replicated)
@@ -375,10 +344,7 @@ func TestAFencedNodeRefusesDNSQueriesOfItsReplicatedClaimsOnly(t *testing.T) {
 }
 
 func TestDNSDoorDropsAndCountsMalformedQueries(t *testing.T) {
-	upstream := newFakeNameserver(t)
-	h := newHost(t, &fakeEngine{}, poolConfig(testKey, dnsPolicy), func(o *Options) {
-		o.Nameservers = func() []string { return []string{upstream} }
-	})
+	h := newDNSHost(t, nil)
 	sb := armDNS(t, h)
 	for _, tt := range []struct {
 		name   string
@@ -476,6 +442,17 @@ func TestReadNameserversReadsResolvConf(t *testing.T) {
 	if got := readNameservers(filepath.Join(dir, "missing")); !slices.Equal(got, []string{"127.0.0.1:53"}) {
 		t.Errorf("nameservers of a missing file = %v, want the loopback default", got)
 	}
+}
+
+func newDNSHost(t *testing.T, edit func(*Options)) *Host {
+	t.Helper()
+	upstream := newFakeNameserver(t)
+	return newHost(t, &fakeEngine{}, poolConfig(testKey, dnsPolicy), func(o *Options) {
+		o.Nameservers = func() []string { return []string{upstream} }
+		if edit != nil {
+			edit(o)
+		}
+	})
 }
 
 func newFakeNameserver(t testing.TB) string {
@@ -607,9 +584,7 @@ func fakeAnswer(query []byte, udp bool) []byte {
 func armDNS(t *testing.T, h *Host) *types.Sandbox {
 	t.Helper()
 	sb := outboundtest.VsockSandbox(t, "sb_dns", testKey)
-	if err := h.ArmProxy(t.Context(), sb); err != nil {
-		t.Fatalf("arm proxy: %v", err)
-	}
+	mustArmProxy(t, h, sb)
 	t.Cleanup(func() { h.Disarm(sb.ID, true) })
 	return sb
 }

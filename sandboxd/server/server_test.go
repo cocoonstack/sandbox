@@ -108,9 +108,7 @@ func TestClaimMapsEachManagerErrorToItsStatus(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			mgr := &fakeManager{
-				claim: func(context.Context, types.PoolKey, time.Duration) (*types.Sandbox, error) {
-					return nil, tt.err
-				},
+				claim: failClaim(tt.err),
 			}
 			ts := newTestServer(t, "", mgr, nil)
 			if code := statusOf(t, http.MethodPost, ts.URL+"/v1/claim", "", tt.body); code != tt.want {
@@ -205,9 +203,7 @@ func TestRenewRejectsWrongToken(t *testing.T) {
 func TestInfoReportsTheNodeAdvertiseAddr(t *testing.T) {
 	ts := newTestServer(t, "sekret", &fakeManager{}, nil)
 
-	resp := doReq(t, http.MethodGet, ts.URL+"/v1/info", "sekret", "")
-	defer resp.Body.Close()
-	info := decodeJSON[InfoResponse](t, resp.Body)
+	_, info := replyOf[InfoResponse](t, http.MethodGet, ts.URL+"/v1/info", "sekret", "")
 	if info.AdvertiseAddr != "node:7777" {
 		t.Errorf("advertise_addr = %q, want node:7777", info.AdvertiseAddr)
 	}
@@ -221,12 +217,7 @@ func TestInfoListsThePromotedTemplatesOnTheWire(t *testing.T) {
 	}}
 	ts := newTestServer(t, "sekret", mgr, nil)
 
-	resp := doReq(t, http.MethodGet, ts.URL+"/v1/info", "sekret", "")
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		t.Fatalf("read: %v", err)
-	}
+	_, body := bodyOf(t, http.MethodGet, ts.URL+"/v1/info", "sekret", "")
 	want := `"templates":[{"key":{"template":"app:v1","net":"none","size":"small"},"content_digest":"sha256:aa","cpu_count":1,"mem_total_bytes":536870912,"created_at":"2026-09-28T01:02:03Z"},` +
 		`{"key":{"template":"app:v2","net":"none","size":"medium"},"content_digest":"sha256:bb","tenant":"acme","cpu_count":2,"mem_total_bytes":1073741824,"created_at":"2026-09-28T01:02:03Z"}]`
 	if !strings.Contains(string(body), want) {
@@ -431,9 +422,7 @@ func TestVolumeCatalogReturnsScopedFleetProjection(t *testing.T) {
 	placer := &fakePlacer{volumeHolders: map[string]int{"imagenet": 3}}
 	mgr.tenants = []tenants.TenantSpec{{Name: "acme", Token: "acme-tok"}}
 	ts := newMeshTestServer(t, "root", mgr, placer, nil)
-	resp := doReq(t, http.MethodGet, ts.URL+"/v1/volumes", "acme-tok", "")
-	defer resp.Body.Close()
-	got := decodeJSON[VolumeListResponse](t, resp.Body)
+	_, got := replyOf[VolumeListResponse](t, http.MethodGet, ts.URL+"/v1/volumes", "acme-tok", "")
 	want := []types.VolumeInfo{{
 		Name: "imagenet", DefaultMount: "/volumes/imagenet", SizeBytes: 42, Available: true, Nodes: 3,
 	}}
@@ -452,9 +441,7 @@ func TestSandboxIndexReturnsScopedAppliedVolumes(t *testing.T) {
 		}}
 	}}
 	ts := newTenantTestServer(t, "root", []tenants.TenantSpec{{Name: "acme", Token: "acme-tok"}}, mgr, nil)
-	resp := doReq(t, http.MethodGet, ts.URL+"/v1/sandboxes", "acme-tok", "")
-	defer resp.Body.Close()
-	got := decodeJSON[SandboxListResponse](t, resp.Body)
+	_, got := replyOf[SandboxListResponse](t, http.MethodGet, ts.URL+"/v1/sandboxes", "acme-tok", "")
 	want := []types.Volume{{Name: "imagenet", Mount: "/datasets/imagenet"}}
 	if len(got.Sandboxes) != 1 || got.Sandboxes[0].ID != "sb_1" || !slices.Equal(got.Sandboxes[0].Volumes, want) {
 		t.Errorf("sandboxes = %+v, want sb_1 with %+v", got.Sandboxes, want)
@@ -467,9 +454,7 @@ func TestSandboxesReportClaimedAt(t *testing.T) {
 		return []pool.SandboxSummary{{ID: "sb_1", ClaimedAt: claimed}}
 	}}
 	ts := newTenantTestServer(t, "root", nil, mgr, nil)
-	resp := doReq(t, http.MethodGet, ts.URL+"/v1/sandboxes", "root", "")
-	defer resp.Body.Close()
-	got := decodeJSON[SandboxListResponse](t, resp.Body)
+	_, got := replyOf[SandboxListResponse](t, http.MethodGet, ts.URL+"/v1/sandboxes", "root", "")
 	if len(got.Sandboxes) != 1 || !got.Sandboxes[0].ClaimedAt.Equal(claimed) {
 		t.Errorf("sandboxes = %+v, want claimed_at %v", got.Sandboxes, claimed)
 	}
@@ -490,11 +475,9 @@ func TestSandboxByIDCarriesTheTokenOnlyForTheRootCredential(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ts := newTenantTestServer(t, tt.apiToken, tt.specs, mgr, nil)
-			resp := doReq(t, http.MethodGet, ts.URL+"/v1/sandboxes/sb_1", tt.bearer, "")
-			defer resp.Body.Close()
-			got := decodeJSON[pool.SandboxSummary](t, resp.Body)
-			if resp.StatusCode != tt.status || got.Token != tt.want {
-				t.Errorf("status %d token %q, want %d and %q", resp.StatusCode, got.Token, tt.status, tt.want)
+			code, got := replyOf[pool.SandboxSummary](t, http.MethodGet, ts.URL+"/v1/sandboxes/sb_1", tt.bearer, "")
+			if code != tt.status || got.Token != tt.want {
+				t.Errorf("status %d token %q, want %d and %q", code, got.Token, tt.status, tt.want)
 			}
 		})
 	}
@@ -723,11 +706,9 @@ func TestDrainSetsAndClearsDraining(t *testing.T) {
 		{http.MethodDelete, false},
 	} {
 		t.Run(tt.method, func(t *testing.T) {
-			resp := doReq(t, tt.method, ts.URL+"/v1/drain", "sekret", "")
-			info := decodeJSON[InfoResponse](t, resp.Body)
-			resp.Body.Close()
-			if resp.StatusCode != http.StatusOK || info.Draining != tt.draining || mgr.draining != tt.draining {
-				t.Fatalf("%s: status=%d draining=%v mgr=%v, want 200/%v", tt.method, resp.StatusCode, info.Draining, mgr.draining, tt.draining)
+			code, info := replyOf[InfoResponse](t, tt.method, ts.URL+"/v1/drain", "sekret", "")
+			if code != http.StatusOK || info.Draining != tt.draining || mgr.draining != tt.draining {
+				t.Fatalf("%s: status=%d draining=%v mgr=%v, want 200/%v", tt.method, code, info.Draining, mgr.draining, tt.draining)
 			}
 		})
 	}
@@ -745,11 +726,9 @@ func TestCordonSetsAndClearsCordonedWithoutDraining(t *testing.T) {
 		{http.MethodDelete, false, "sandboxd_cordoned 0\n"},
 	} {
 		t.Run(tt.method, func(t *testing.T) {
-			resp := doReq(t, tt.method, ts.URL+"/v1/cordon", "sekret", "")
-			info := decodeJSON[InfoResponse](t, resp.Body)
-			resp.Body.Close()
-			if resp.StatusCode != http.StatusOK || info.Cordoned != tt.cordoned || mgr.cordoned != tt.cordoned || info.Draining {
-				t.Fatalf("%s: status=%d info=%+v mgr=%v, want 200/%v and no drain", tt.method, resp.StatusCode, info, mgr.cordoned, tt.cordoned)
+			code, info := replyOf[InfoResponse](t, tt.method, ts.URL+"/v1/cordon", "sekret", "")
+			if code != http.StatusOK || info.Cordoned != tt.cordoned || mgr.cordoned != tt.cordoned || info.Draining {
+				t.Fatalf("%s: status=%d info=%+v mgr=%v, want 200/%v and no drain", tt.method, code, info, mgr.cordoned, tt.cordoned)
 			}
 			if _, body := bodyOf(t, http.MethodGet, ts.URL+"/metrics", "sekret", ""); !strings.Contains(string(body), tt.metric) {
 				t.Errorf("%s: metrics miss %q", tt.method, tt.metric)
@@ -783,11 +762,9 @@ func TestDrainEvacuateStartsAnEvacuationAndReportsIt(t *testing.T) {
 	if mgr.evacuated {
 		t.Fatal("a plain drain started an evacuation")
 	}
-	resp := doReq(t, http.MethodPost, ts.URL+"/v1/drain?evacuate=1", "", "")
-	info := decodeJSON[InfoResponse](t, resp.Body)
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || !mgr.evacuated || !info.Draining || info.Evacuating != 2 {
-		t.Fatalf("status=%d evacuated=%v info=%+v, want 200, an evacuation and 2 left", resp.StatusCode, mgr.evacuated, info)
+	code, info := replyOf[InfoResponse](t, http.MethodPost, ts.URL+"/v1/drain?evacuate=1", "", "")
+	if code != http.StatusOK || !mgr.evacuated || !info.Draining || info.Evacuating != 2 {
+		t.Fatalf("status=%d evacuated=%v info=%+v, want 200, an evacuation and 2 left", code, mgr.evacuated, info)
 	}
 	body := scrapeMetrics(t, ts.URL)
 	if want := "sandboxd_evacuating 2\n"; !strings.Contains(body, want) {
@@ -1255,16 +1232,12 @@ func TestCheckpointCanBeTakenClaimedAndDeleted(t *testing.T) {
 		t.Fatalf("claim from checkpoint: status %d, %+v, %v", resp2.StatusCode, claim, err)
 	}
 
-	resp3 := postJSON(t, ts.URL+"/v1/checkpoints/ck_ffffffffffffffff/claim", "api", `{}`)
-	defer resp3.Body.Close()
-	if resp3.StatusCode != http.StatusNotFound {
-		t.Errorf("unknown checkpoint claim: status %d, want 404", resp3.StatusCode)
+	if code := statusOf(t, http.MethodPost, ts.URL+"/v1/checkpoints/ck_ffffffffffffffff/claim", "api", `{}`); code != http.StatusNotFound {
+		t.Errorf("unknown checkpoint claim: status %d, want 404", code)
 	}
 
-	resp4 := doReq(t, http.MethodDelete, ts.URL+"/v1/checkpoints/"+cr.Checkpoint.ID, "api", "")
-	defer resp4.Body.Close()
-	if resp4.StatusCode != http.StatusNoContent {
-		t.Errorf("delete checkpoint: status %d, want 204", resp4.StatusCode)
+	if code := statusOf(t, http.MethodDelete, ts.URL+"/v1/checkpoints/"+cr.Checkpoint.ID, "api", ""); code != http.StatusNoContent {
+		t.Errorf("delete checkpoint: status %d, want 204", code)
 	}
 }
 
@@ -1297,8 +1270,7 @@ func TestDeleteCheckpointForgetsProbeCache(t *testing.T) {
 		prober.forgotten = nil
 		mgr := &fakeManager{deleteCheckpoint: func(string) error { return nil }}
 		ts := newProberTestServer(t, "api", mgr, prober)
-		resp := doReq(t, http.MethodDelete, ts.URL+"/v1/checkpoints/ck_0011223344556677", "api", "")
-		defer resp.Body.Close()
+		statusOf(t, http.MethodDelete, ts.URL+"/v1/checkpoints/ck_0011223344556677", "api", "")
 		if !slices.Equal(prober.forgotten, []string{"ck_0011223344556677"}) {
 			t.Errorf("forgotten = %v, want [ck_0011223344556677]", prober.forgotten)
 		}
@@ -1308,8 +1280,7 @@ func TestDeleteCheckpointForgetsProbeCache(t *testing.T) {
 		prober.forgotten = nil
 		mgr := &fakeManager{deleteCheckpoint: func(string) error { return pool.ErrUnknownCheckpoint }}
 		ts := newProberTestServer(t, "api", mgr, prober)
-		resp := doReq(t, http.MethodDelete, ts.URL+"/v1/checkpoints/ck_0011223344556677?no_forward=1", "api", "")
-		defer resp.Body.Close()
+		statusOf(t, http.MethodDelete, ts.URL+"/v1/checkpoints/ck_0011223344556677?no_forward=1", "api", "")
 		if !slices.Equal(prober.forgotten, []string{"ck_0011223344556677"}) {
 			t.Errorf("forgotten = %v, want [ck_0011223344556677] even though nothing was held locally", prober.forgotten)
 		}
@@ -1324,9 +1295,7 @@ func TestClaimRedirectsOnWarmMiss(t *testing.T) {
 	}}
 	ts := newMeshTestServer(t, "", mgr, &fakePlacer{addrs: []string{"node-b:7777", "node-c:7777"}}, nil)
 
-	resp := postJSON(t, ts.URL+"/v1/claim", "", `{"template":"rt:24.04"}`)
-	defer resp.Body.Close()
-	cr := decodeJSON[ClaimResponse](t, resp.Body)
+	_, cr := replyOf[ClaimResponse](t, http.MethodPost, ts.URL+"/v1/claim", "", `{"template":"rt:24.04"}`)
 	if !slices.Equal(cr.Redirect, []string{"node-b:7777", "node-c:7777"}) {
 		t.Errorf("redirect %v, want [node-b:7777 node-c:7777]", cr.Redirect)
 	}
@@ -1358,9 +1327,7 @@ func TestClaimRedirectsToTemplateOwner(t *testing.T) {
 			}
 			ts := newMeshTestServer(t, "", mgr, &fakePlacer{owners: []string{"node-b:7777"}}, nil)
 
-			resp := postJSON(t, ts.URL+"/v1/claim", "", `{"template":"tpl"}`)
-			defer resp.Body.Close()
-			cr := decodeJSON[ClaimResponse](t, resp.Body)
+			_, cr := replyOf[ClaimResponse](t, http.MethodPost, ts.URL+"/v1/claim", "", `{"template":"tpl"}`)
 			gotRedirect := len(cr.Redirect) > 0
 			if gotRedirect != tt.wantRedirect {
 				t.Errorf("redirect %v, want redirect=%v", cr.Redirect, tt.wantRedirect)
@@ -1416,9 +1383,7 @@ func TestClaimProvisionsWhenNoCandidate(t *testing.T) {
 	}}
 	ts := newMeshTestServer(t, "", mgr, &fakePlacer{addrs: nil}, nil)
 
-	resp := postJSON(t, ts.URL+"/v1/claim", "", `{"template":"rt:24.04","claim_ref":"ns1/w1"}`)
-	defer resp.Body.Close()
-	cr := decodeJSON[ClaimResponse](t, resp.Body)
+	_, cr := replyOf[ClaimResponse](t, http.MethodPost, ts.URL+"/v1/claim", "", `{"template":"rt:24.04","claim_ref":"ns1/w1"}`)
 	if cr.ID != "sb_local" || len(cr.Redirect) != 0 {
 		t.Errorf("got %+v, want local sandbox", cr)
 	}
@@ -1464,11 +1429,9 @@ func TestVolumeClaimUsesWarmBeforeRedirectOrProvision(t *testing.T) {
 			}
 			ts := newMeshTestServer(t, "", mgr, placer, nil)
 
-			resp := postJSON(t, ts.URL+"/v1/claim", "", `{"template":"rt:24.04","volumes":[{"name":"imagenet"}]}`)
-			defer resp.Body.Close()
-			got := decodeJSON[ClaimResponse](t, resp.Body)
-			if resp.StatusCode != http.StatusOK || got.ID != tt.wantID || !slices.Equal(got.Redirect, tt.wantRedirect) {
-				t.Errorf("status=%d response=%+v", resp.StatusCode, got)
+			code, got := replyOf[ClaimResponse](t, http.MethodPost, ts.URL+"/v1/claim", "", `{"template":"rt:24.04","volumes":[{"name":"imagenet"}]}`)
+			if code != http.StatusOK || got.ID != tt.wantID || !slices.Equal(got.Redirect, tt.wantRedirect) {
+				t.Errorf("status=%d response=%+v", code, got)
 			}
 			if tt.wantID != "" && !slices.Equal(got.Volumes, wantVolumes) {
 				t.Errorf("volumes=%+v, want %+v", got.Volumes, wantVolumes)
@@ -1638,9 +1601,7 @@ func TestVolumeClaimKeepsPoolContentAgainstPeerTemplates(t *testing.T) {
 				volumePlacement: func(types.PoolKey, string, []string) (bool, error) { return true, nil },
 			}
 			if tt.claimErr != nil {
-				mgr.claim = func(context.Context, types.PoolKey, time.Duration) (*types.Sandbox, error) {
-					return nil, tt.claimErr
-				}
+				mgr.claim = failClaim(tt.claimErr)
 			}
 			placer := &fakePlacer{owners: []string{"template:7777"}, templateVolumeOwners: []string{"both:7777"}}
 			ts := newMeshTestServer(t, "", mgr, placer, nil)
@@ -1738,32 +1699,24 @@ func TestARequiredPromotedClaimIsNeverSentToAWarmPeer(t *testing.T) {
 		{"a required promoted claim at quota answers 429 rather than a warm peer", true, pool.ErrQuota, http.StatusTooManyRequests, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			mgr := &fakeManager{claim: func(context.Context, types.PoolKey, time.Duration) (*types.Sandbox, error) {
-				return nil, tt.provision
-			}}
+			mgr := &fakeManager{claim: failClaim(tt.provision)}
 			ts := newMeshTestServer(t, "sekret", mgr, &fakePlacer{addrs: []string{"warm:7777"}}, nil)
 
 			body, _ := json.Marshal(ClaimRequest{Template: "ns/app", RequirePromoted: tt.require})
-			resp := postJSON(t, ts.URL+"/v1/claim", "sekret", string(body))
-			defer resp.Body.Close()
-			cr := decodeJSON[ClaimResponse](t, resp.Body)
-			if resp.StatusCode != tt.wantStatus || (len(cr.Redirect) > 0) != tt.wantWarm {
-				t.Errorf("status=%d redirect=%v, want %d and warm redirect %v", resp.StatusCode, cr.Redirect, tt.wantStatus, tt.wantWarm)
+			code, cr := replyOf[ClaimResponse](t, http.MethodPost, ts.URL+"/v1/claim", "sekret", string(body))
+			if code != tt.wantStatus || (len(cr.Redirect) > 0) != tt.wantWarm {
+				t.Errorf("status=%d redirect=%v, want %d and warm redirect %v", code, cr.Redirect, tt.wantStatus, tt.wantWarm)
 			}
 		})
 	}
 }
 
 func TestAClaimAtQuotaWithNoWarmPeerGoesToAPeerServingThePool(t *testing.T) {
-	mgr := &fakeManager{claim: func(context.Context, types.PoolKey, time.Duration) (*types.Sandbox, error) {
-		return nil, pool.ErrQuota
-	}}
+	mgr := &fakeManager{claim: failClaim(pool.ErrQuota)}
 	ts := newMeshTestServer(t, "sekret", mgr, &fakePlacer{poolPeers: []string{"cold:7777"}}, nil)
-	resp := postJSON(t, ts.URL+"/v1/claim", "sekret", `{"template":"ns/app"}`)
-	defer resp.Body.Close()
-	cr := decodeJSON[ClaimResponse](t, resp.Body)
-	if resp.StatusCode != http.StatusOK || !slices.Equal(cr.Redirect, []string{"cold:7777"}) {
-		t.Errorf("status=%d redirect=%v, want a redirect to the peer serving the pool", resp.StatusCode, cr.Redirect)
+	code, cr := replyOf[ClaimResponse](t, http.MethodPost, ts.URL+"/v1/claim", "sekret", `{"template":"ns/app"}`)
+	if code != http.StatusOK || !slices.Equal(cr.Redirect, []string{"cold:7777"}) {
+		t.Errorf("status=%d redirect=%v, want a redirect to the peer serving the pool", code, cr.Redirect)
 	}
 }
 
@@ -1786,9 +1739,7 @@ func TestAPlainClaimRequiringAPromotedTemplateNeverColdBoots(t *testing.T) {
 				return &types.Sandbox{ID: "sb_1", Token: "tok"}, nil
 			}}
 			if !tt.held && tt.require {
-				mgr.claim = func(context.Context, types.PoolKey, time.Duration) (*types.Sandbox, error) {
-					return nil, pool.ErrUnknownTemplate
-				}
+				mgr.claim = failClaim(pool.ErrUnknownTemplate)
 			}
 			if tt.warm {
 				mgr.warmClaim = func(context.Context, types.PoolKey, time.Duration) (*types.Sandbox, error) {
@@ -1827,9 +1778,7 @@ func TestVolumeClaimValidatesKeyBeforePlacement(t *testing.T) {
 }
 
 func TestVolumeClaimQuotaDoesNotRedirect(t *testing.T) {
-	mgr := &fakeManager{warmClaim: func(context.Context, types.PoolKey, time.Duration) (*types.Sandbox, error) {
-		return nil, pool.ErrQuota
-	}}
+	mgr := &fakeManager{warmClaim: failClaim(pool.ErrQuota)}
 	placer := &fakePlacer{
 		addrs: []string{"wrong-general-candidate:7777"}, volumeCandidates: []string{"wrong-volume-candidate:7777"},
 	}
@@ -1886,10 +1835,8 @@ func TestOwnerEndpointNamesThisNodeForAGoodTokenAnd404sABadOne(t *testing.T) {
 		t.Errorf("owner %q, want node-a:7777", body.OwnerAddr)
 	}
 
-	resp2 := doReq(t, http.MethodGet, ts.URL+"/v1/sandboxes/sb_1/owner", "wrong", "")
-	defer resp2.Body.Close()
-	if resp2.StatusCode != http.StatusNotFound {
-		t.Errorf("status %d, want 404", resp2.StatusCode)
+	if code := statusOf(t, http.MethodGet, ts.URL+"/v1/sandboxes/sb_1/owner", "wrong", ""); code != http.StatusNotFound {
+		t.Errorf("status %d, want 404", code)
 	}
 }
 
@@ -1919,24 +1866,18 @@ func TestOwnerEndpointAdoptsAnArchivedClaimItDoesNotHold(t *testing.T) {
 	}
 	ts := newMeshTestServer(t, "", mgr, nil, nil)
 
-	resp := doReq(t, http.MethodGet, ts.URL+"/v1/sandboxes/sb_1/owner", "good", "")
-	defer resp.Body.Close()
-	body := decodeJSON[ownerReply](t, resp.Body)
-	if resp.StatusCode != http.StatusOK || body.OwnerAddr != "node-a:7777" {
-		t.Errorf("adopted: status %d owner %q, want 200 node-a:7777", resp.StatusCode, body.OwnerAddr)
+	code, body := replyOf[ownerReply](t, http.MethodGet, ts.URL+"/v1/sandboxes/sb_1/owner", "good", "")
+	if code != http.StatusOK || body.OwnerAddr != "node-a:7777" {
+		t.Errorf("adopted: status %d owner %q, want 200 node-a:7777", code, body.OwnerAddr)
 	}
 
-	resp2 := doReq(t, http.MethodGet, ts.URL+"/v1/sandboxes/sb_1/owner", "wrong", "")
-	defer resp2.Body.Close()
-	if resp2.StatusCode != http.StatusNotFound {
-		t.Errorf("not adopted: status %d, want 404", resp2.StatusCode)
+	if code := statusOf(t, http.MethodGet, ts.URL+"/v1/sandboxes/sb_1/owner", "wrong", ""); code != http.StatusNotFound {
+		t.Errorf("not adopted: status %d, want 404", code)
 	}
 
 	adoptErr = fmt.Errorf("adopt sb_1: %w", pool.ErrArchiveStoreDown)
-	resp3 := doReq(t, http.MethodGet, ts.URL+"/v1/sandboxes/sb_2/owner", "good", "")
-	defer resp3.Body.Close()
-	if resp3.StatusCode != http.StatusServiceUnavailable {
-		t.Errorf("registry down: status %d, want 503", resp3.StatusCode)
+	if code := statusOf(t, http.MethodGet, ts.URL+"/v1/sandboxes/sb_2/owner", "good", ""); code != http.StatusServiceUnavailable {
+		t.Errorf("registry down: status %d, want 503", code)
 	}
 }
 
@@ -2058,11 +1999,8 @@ func TestCheckpointClaimNoRedirectResolvesLocally(t *testing.T) {
 	prober := &fakeProber{owners: []string{"owner-a:7777"}}
 	ts := newProberTestServer(t, "sekret", &fakeManager{}, prober)
 
-	resp := postJSON(t, ts.URL+"/v1/checkpoints/ck_00000000000000aa/claim", "sekret", `{"no_redirect":true}`)
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("status = %d, want 404: a no_redirect retry must not bounce again", resp.StatusCode)
+	if code := statusOf(t, http.MethodPost, ts.URL+"/v1/checkpoints/ck_00000000000000aa/claim", "sekret", `{"no_redirect":true}`); code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404: a no_redirect retry must not bounce again", code)
 	}
 }
 
@@ -2070,11 +2008,8 @@ func TestCheckpointClaimNoOwnersIs404(t *testing.T) {
 	mgr := &fakeManager{}
 	ts := newProberTestServer(t, "sekret", mgr, nil)
 
-	resp := postJSON(t, ts.URL+"/v1/checkpoints/ck_00000000000000aa/claim", "sekret", `{}`)
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("status = %d, want 404", resp.StatusCode)
+	if code := statusOf(t, http.MethodPost, ts.URL+"/v1/checkpoints/ck_00000000000000aa/claim", "sekret", `{}`); code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404", code)
 	}
 	if mgr.healCalls != 1 {
 		t.Errorf("heal called %d times, want 1: a miss with no owner must still try heal", mgr.healCalls)
@@ -2153,11 +2088,8 @@ func TestCheckpointClaimHealBusyIs503WithRetryAfter(t *testing.T) {
 func TestCheckpointBlobUnknownIs404(t *testing.T) {
 	ts := newTestServer(t, "sekret", &fakeManager{}, nil)
 
-	resp := doReq(t, http.MethodGet, ts.URL+"/v1/checkpoints/ck_00000000000000aa/blob", "sekret", "")
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("status = %d, want 404 so the puller tries the next owner", resp.StatusCode)
+	if code := statusOf(t, http.MethodGet, ts.URL+"/v1/checkpoints/ck_00000000000000aa/blob", "sekret", ""); code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404 so the puller tries the next owner", code)
 	}
 }
 
@@ -2283,11 +2215,9 @@ func TestClaimRejectsMetadataOrClaimRefOverABound(t *testing.T) {
 		t.Run(tt.want+" "+tt.path, func(t *testing.T) {
 			mgr := &fakeManager{}
 			ts := newTestServer(t, "sekret", mgr, nil)
-			resp := postJSON(t, ts.URL+tt.path, "sekret", tt.body)
-			got := decodeJSON[errorReply](t, resp.Body)
-			resp.Body.Close()
-			if resp.StatusCode != http.StatusBadRequest || !strings.Contains(got.Error, tt.want) {
-				t.Errorf("%s: status %d error %q, want 400 naming %q", tt.path, resp.StatusCode, got.Error, tt.want)
+			code, got := replyOf[errorReply](t, http.MethodPost, ts.URL+tt.path, "sekret", tt.body)
+			if code != http.StatusBadRequest || !strings.Contains(got.Error, tt.want) {
+				t.Errorf("%s: status %d error %q, want 400 naming %q", tt.path, code, got.Error, tt.want)
 			}
 			if mgr.warmCalls+mgr.provisionCalls+mgr.healCalls != 0 || mgr.gotMetadata != nil {
 				t.Errorf("%s: the manager ran on a rejected claim", tt.path)
@@ -2429,11 +2359,9 @@ func TestExpireActionThreadsThroughEveryDecoder(t *testing.T) {
 			mgr = &fakeManager{}
 			tt.setup(mgr)
 			ts = newTestServer(t, "sekret", mgr, nil)
-			resp := postJSON(t, ts.URL+tt.path, "sekret", strings.Replace(tt.body, `"archive"`, `"pause"`, 1))
-			got := decodeJSON[errorReply](t, resp.Body)
-			resp.Body.Close()
-			if resp.StatusCode != http.StatusBadRequest || !strings.Contains(got.Error, "on_expire") {
-				t.Errorf("%s with on_expire pause: status %d error %q, want 400 naming on_expire", tt.name, resp.StatusCode, got.Error)
+			code, got := replyOf[errorReply](t, http.MethodPost, ts.URL+tt.path, "sekret", strings.Replace(tt.body, `"archive"`, `"pause"`, 1))
+			if code != http.StatusBadRequest || !strings.Contains(got.Error, "on_expire") {
+				t.Errorf("%s with on_expire pause: status %d error %q, want 400 naming on_expire", tt.name, code, got.Error)
 			}
 		})
 	}
@@ -2594,6 +2522,10 @@ type errorReply struct {
 }
 
 type claimFunc func(context.Context, types.PoolKey, time.Duration) (*types.Sandbox, error)
+
+func failClaim(err error) claimFunc {
+	return func(context.Context, types.PoolKey, time.Duration) (*types.Sandbox, error) { return nil, err }
+}
 
 type sandboxVerbFunc func(string, string) error
 
@@ -3391,6 +3323,13 @@ func bodyOf(t *testing.T, method, url, token, body string) (int, []byte) {
 		t.Fatalf("read response: %v", err)
 	}
 	return resp.StatusCode, out
+}
+
+func replyOf[T any](t *testing.T, method, url, token, body string) (int, T) {
+	t.Helper()
+	resp := doReq(t, method, url, token, body)
+	defer resp.Body.Close()
+	return resp.StatusCode, decodeJSON[T](t, resp.Body)
 }
 
 func decodeJSON[T any](t *testing.T, r io.Reader) T {

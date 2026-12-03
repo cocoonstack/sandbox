@@ -14,12 +14,8 @@ func TestFindStreamsMatches(t *testing.T) {
 	if err := sb.Mkdir(ctx, "/work", true); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
-	if err := sb.WriteFile(ctx, "/work/a.rs", []byte("fn main() {\n// TODO fix\n}\n"), nil); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-	if err := sb.WriteFile(ctx, "/work/b.txt", []byte("TODO decoy\n"), nil); err != nil {
-		t.Fatalf("write: %v", err)
-	}
+	put(t, sb, "/work/a.rs", []byte("fn main() {\n// TODO fix\n}\n"))
+	put(t, sb, "/work/b.txt", []byte("TODO decoy\n"))
 
 	matches, err := sb.Find(ctx, "/work", "TODO", "*.rs")
 	if err != nil {
@@ -39,9 +35,7 @@ func TestFindSeqStopsAfterTheCallerBreaks(t *testing.T) {
 	if err := sb.Mkdir(ctx, "/work", true); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
-	if err := sb.WriteFile(ctx, "/work/many.txt", []byte(strings.Repeat("TODO\n", 500)), nil); err != nil {
-		t.Fatalf("write: %v", err)
-	}
+	put(t, sb, "/work/many.txt", []byte(strings.Repeat("TODO\n", 500)))
 
 	var seen []wire.Match
 	for m, err := range sb.FindSeq(ctx, "/work", "TODO", "") {
@@ -79,9 +73,7 @@ func TestReplaceRewritesAndCounts(t *testing.T) {
 	if err := sb.Mkdir(ctx, "/work", true); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
-	if err := sb.WriteFile(ctx, "/work/r.txt", []byte("foo foo bar"), nil); err != nil {
-		t.Fatalf("write: %v", err)
-	}
+	put(t, sb, "/work/r.txt", []byte("foo foo bar"))
 
 	res, err := sb.Replace(ctx, []string{"/work/r.txt"}, "foo", "baz")
 	if err != nil {

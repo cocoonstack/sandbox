@@ -37,9 +37,7 @@ func TestTheBootDoorOfAPolicylessClaimHandsANoticeOnAndAcks(t *testing.T) {
 		t.Fatalf("write the early notice: %v", err)
 	}
 	_ = early.Close()
-	if err := h.ArmProxy(t.Context(), sb); err != nil {
-		t.Fatalf("arm proxy: %v", err)
-	}
+	mustArmProxy(t, h, sb)
 	if n := prebootCount(h); n != 0 {
 		t.Errorf("%d prebound boot doors after the arm, want the claim to take its own", n)
 	}
@@ -65,10 +63,7 @@ func TestTheBootDoorOfAPolicylessClaimHandsANoticeOnAndAcks(t *testing.T) {
 	}
 
 	h.Disarm(sb.ID, true)
-	if conn, err := net.Dial("unix", path); err == nil {
-		_ = conn.Close()
-		t.Error("the boot door still accepts after disarm")
-	}
+	assertNoDoor(t, path, "the boot door still accepts after disarm")
 }
 
 func TestARearmReplacesTheBootDoorAndClosePreboundDropsAnUnclaimedOne(t *testing.T) {
@@ -79,9 +74,7 @@ func TestARearmReplacesTheBootDoorAndClosePreboundDropsAnUnclaimedOne(t *testing
 	sb := outboundtest.VsockSandbox(t, "sb_boot_rearm", testKey)
 	t.Cleanup(func() { h.Disarm(sb.ID, true) })
 	for range 2 {
-		if err := h.ArmProxy(t.Context(), sb); err != nil {
-			t.Fatalf("arm proxy: %v", err)
-		}
+		mustArmProxy(t, h, sb)
 	}
 	if ack := sendBootNotice(t, engine.DoorPath(sb.VsockSocket, engine.BootPort), "0f6a3c1e-2b4d-4e8f-9a7c-5d3e1b2a4c6f\n"); ack != "\n" || <-notices != "0f6a3c1e-2b4d-4e8f-9a7c-5d3e1b2a4c6f" {
 		t.Errorf("ack %q after a re-arm, want the notice taken", ack)
@@ -103,9 +96,7 @@ func TestTheBootDoorPacesTheNoticesItHandsOn(t *testing.T) {
 	})
 	sb := outboundtest.VsockSandbox(t, "sb_boot_pace", testKey)
 	t.Cleanup(func() { h.Disarm(sb.ID, true) })
-	if err := h.ArmProxy(t.Context(), sb); err != nil {
-		t.Fatalf("arm proxy: %v", err)
-	}
+	mustArmProxy(t, h, sb)
 	path := engine.DoorPath(sb.VsockSocket, engine.BootPort)
 
 	sendBootNotice(t, path, "5f1c0e2a-77b1-4c43-9d2e-0a1b2c3d4e5f\n")
@@ -130,10 +121,7 @@ func TestABootDoorDisarmedWhileItBindsIsClosedNotPublished(t *testing.T) {
 		t.Fatalf("arm proxy: %v", err)
 	}
 
-	if conn, err := net.Dial("unix", path); err == nil {
-		_ = conn.Close()
-		t.Error("the boot door of a claim disarmed while it bound accepts")
-	}
+	assertNoDoor(t, path, "the boot door of a claim disarmed while it bound accepts")
 	if n := bootEntries(h, sb.ID); n != 0 {
 		t.Errorf("%d boot door entries left, want none", n)
 	}

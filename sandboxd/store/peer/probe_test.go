@@ -169,62 +169,50 @@ func TestOwnersCacheCollapsesRepeatedRedirects(t *testing.T) {
 	}
 }
 
-func TestOwnersCacheExpires(t *testing.T) {
-	ok, hits := countingServer(t, http.StatusOK)
+func TestOwnersCacheExpiresAndForgets(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		ttl      time.Duration
+		forget   string
+		wantHits int32
+		msg      string
+	}{
+		{"TestOwnersCacheExpires", -time.Second, "", 2, "peer hit %d times across two Owners calls spanning the TTL, want 2 (expired)"},
+		{"TestForgetEvictsCachedEntry", 0, testID, 2, "peer hit %d times across two Owners calls with a Forget between, want 2 (re-probed)"},
+		{"TestForgetOtherIDLeavesCacheAlone", 0, "ck_ffffffffffffffff", 1, "peer hit %d times, want 1 (Forget of a different id must not evict testID)"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ok, hits := countingServer(t, http.StatusOK)
 
-	p := &HTTPProber{Peers: func() []string { return []string{ok.URL} }, cacheTTL: -time.Second}
-	p.Owners(t.Context(), testID)
-	p.Owners(t.Context(), testID)
-	if got := hits.Load(); got != 2 {
-		t.Errorf("peer hit %d times across two Owners calls spanning the TTL, want 2 (expired)", got)
+			p := &HTTPProber{Peers: func() []string { return []string{ok.URL} }, cacheTTL: tt.ttl}
+			p.Owners(t.Context(), testID)
+			if tt.forget != "" {
+				p.Forget(tt.forget)
+			}
+			p.Owners(t.Context(), testID)
+			if got := hits.Load(); got != tt.wantHits {
+				t.Errorf(tt.msg, got)
+			}
+		})
 	}
 }
 
-func TestForgetEvictsCachedEntry(t *testing.T) {
-	ok, hits := countingServer(t, http.StatusOK)
-
-	p := &HTTPProber{Peers: func() []string { return []string{ok.URL} }}
-	p.Owners(t.Context(), testID)
-	p.Forget(testID)
-	p.Owners(t.Context(), testID)
-	if got := hits.Load(); got != 2 {
-		t.Errorf("peer hit %d times across two Owners calls with a Forget between, want 2 (re-probed)", got)
-	}
-}
-
-func TestForgetOtherIDLeavesCacheAlone(t *testing.T) {
-	ok, hits := countingServer(t, http.StatusOK)
-
-	p := &HTTPProber{Peers: func() []string { return []string{ok.URL} }}
-	p.Owners(t.Context(), testID)
-	p.Forget("ck_ffffffffffffffff")
-	p.Owners(t.Context(), testID)
-	if got := hits.Load(); got != 1 {
-		t.Errorf("peer hit %d times, want 1 (Forget of a different id must not evict testID)", got)
-	}
-}
-
-func TestVerifyProbeMACRejectsWrongKey(t *testing.T) {
+func TestVerifyProbeMACRejects(t *testing.T) {
 	key := DeriveProbeKey([]byte("cluster-secret"))
 	other := DeriveProbeKey([]byte("different-secret"))
-	sig := probeMAC(other, testID, currentBucket())
-	if VerifyProbeMAC(key, testID, sig) {
-		t.Error("VerifyProbeMAC accepted a MAC signed with a different key")
-	}
-}
-
-func TestVerifyProbeMACRejectsWrongID(t *testing.T) {
-	key := DeriveProbeKey([]byte("cluster-secret"))
-	sig := probeMAC(key, testID, currentBucket())
-	if VerifyProbeMAC(key, "ck_ffffffffffffffff", sig) {
-		t.Error("VerifyProbeMAC accepted a MAC signed for a different id")
-	}
-}
-
-func TestVerifyProbeMACRejectsEmptySignature(t *testing.T) {
-	key := DeriveProbeKey([]byte("cluster-secret"))
-	if VerifyProbeMAC(key, testID, "") {
-		t.Error("VerifyProbeMAC accepted an empty signature")
+	for _, tt := range []struct {
+		name, id, sig, msg string
+	}{
+		{"TestVerifyProbeMACRejectsWrongKey", testID, probeMAC(other, testID, currentBucket()), "VerifyProbeMAC accepted a MAC signed with a different key"},
+		{"TestVerifyProbeMACRejectsWrongID", "ck_ffffffffffffffff", probeMAC(key, testID, currentBucket()), "VerifyProbeMAC accepted a MAC signed for a different id"},
+		{"TestVerifyProbeMACRejectsEmptySignature", testID, "", "VerifyProbeMAC accepted an empty signature"},
+		{"TestVerifyProbeMACRejectsOutsideWindow", testID, probeMAC(key, testID, currentBucket()-2), "VerifyProbeMAC accepted a bucket two steps away, want rejected"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if VerifyProbeMAC(key, tt.id, tt.sig) {
+				t.Error(tt.msg)
+			}
+		})
 	}
 }
 
@@ -235,14 +223,6 @@ func TestVerifyProbeMACToleratesAdjacentBucket(t *testing.T) {
 		if !VerifyProbeMAC(key, testID, sig) {
 			t.Errorf("VerifyProbeMAC rejected bucket delta %d, want tolerated clock skew", delta)
 		}
-	}
-}
-
-func TestVerifyProbeMACRejectsOutsideWindow(t *testing.T) {
-	key := DeriveProbeKey([]byte("cluster-secret"))
-	sig := probeMAC(key, testID, currentBucket()-2)
-	if VerifyProbeMAC(key, testID, sig) {
-		t.Error("VerifyProbeMAC accepted a bucket two steps away, want rejected")
 	}
 }
 

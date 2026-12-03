@@ -22,6 +22,14 @@ import (
 	"github.com/cocoonstack/sandbox/sandboxd/pool"
 )
 
+var previewFronts = []struct {
+	name  string
+	front previewFront
+}{
+	{"on the owner", newPreviewFront},
+	{"through a forward hop", newForwardingFront},
+}
+
 func TestPreviewTokenVerifiesOnlyUntamperedUnderItsSecret(t *testing.T) {
 	ps := NewPreviewServer("secret", "https://preview.example.com", "node:7777", &fakePreviewMgr{})
 	token := mintToken(ps, "sb_1", 8080, time.Hour)
@@ -53,19 +61,13 @@ func TestPreviewProxiesToGuest(t *testing.T) {
 	guestAddr := newGuestServer(t, func(r *http.Request) string { return "guest saw " + r.URL.EscapedPath() })
 
 	dialed := 0
-	ps := NewPreviewServer("secret", "node:9000", "node:7777", &fakePreviewMgr{
-		dial: func(id string, port uint16) (net.Conn, error) {
-			dialed++
-			if id != "sb_1" || port != 8080 {
-				t.Errorf("dial %s:%d", id, port)
-			}
-			return net.Dial("tcp", guestAddr)
-		},
+	token, ts := newPreviewFrontDial(t, func(id string, port uint16) (net.Conn, error) {
+		dialed++
+		if id != "sb_1" || port != 8080 {
+			t.Errorf("dial %s:%d", id, port)
+		}
+		return net.Dial("tcp", guestAddr)
 	})
-	ts := httptest.NewServer(ps.Handler())
-	t.Cleanup(ts.Close)
-
-	token := mintToken(ps, "sb_1", 8080, time.Hour)
 	for _, tt := range []struct{ prefix, path string }{
 		{"/p/", "/hello/world"},
 		{"/p/", "/repo/a%2Fb/tree"},
@@ -132,18 +134,14 @@ func TestPreviewRechecksClaimForEveryRequest(t *testing.T) {
 	var live atomic.Bool
 	var dials atomic.Int32
 	live.Store(true)
-	ps := NewPreviewServer("secret", "node:9000", "node:7777", &fakePreviewMgr{
-		dial: func(string, uint16) (net.Conn, error) {
-			dials.Add(1)
-			if !live.Load() {
-				return nil, net.ErrClosed
-			}
-			return net.Dial("tcp", guestAddr)
-		},
+	token, ts := newPreviewFrontDial(t, func(string, uint16) (net.Conn, error) {
+		dials.Add(1)
+		if !live.Load() {
+			return nil, net.ErrClosed
+		}
+		return net.Dial("tcp", guestAddr)
 	})
-	ts := httptest.NewServer(ps.Handler())
-	t.Cleanup(ts.Close)
-	url := ts.URL + "/p/" + mintToken(ps, "sb_1", 8080, time.Hour) + "/"
+	url := ts.URL + "/p/" + token + "/"
 
 	resp, err := http.Get(url)
 	if err != nil {
@@ -248,13 +246,7 @@ func TestPreviewForwardStopsAfterOneHop(t *testing.T) {
 
 func TestPreviewRelaysAWholeReplyWhenTheGuestAnswersBeforeTheUploadEnds(t *testing.T) {
 	reply := strings.Repeat("r", 256<<10)
-	for _, tt := range []struct {
-		name  string
-		front previewFront
-	}{
-		{"on the owner", newPreviewFront},
-		{"through a forward hop", newForwardingFront},
-	} {
+	for _, tt := range previewFronts {
 		t.Run(tt.name, func(t *testing.T) {
 			token, ts := tt.front(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				rc := http.NewResponseController(w)
@@ -403,13 +395,7 @@ func TestPreviewGivesAClientThatStopsSendingAtAnEarlyChunkedAnswerTheWholeReply(
 
 func TestPreviewRelaysAnExpectContinueUploadTheGuestReads(t *testing.T) {
 	upload := strings.Repeat("u", 16<<10)
-	for _, tt := range []struct {
-		name  string
-		front previewFront
-	}{
-		{"on the owner", newPreviewFront},
-		{"through a forward hop", newForwardingFront},
-	} {
+	for _, tt := range previewFronts {
 		t.Run(tt.name, func(t *testing.T) {
 			token, ts := tt.front(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				body, _ := io.ReadAll(r.Body)
@@ -468,10 +454,7 @@ func TestPreviewClosesTheConnectionOfAnExpectUploadTheOwnerRefusedBeforeAskingFo
 	if r := readPreviewReply(t, br); r.status != http.StatusForbidden || r.body != "nope" || r.err != nil || !r.close {
 		t.Fatalf("reply %d %q, read error %v, Connection: close %t; want the whole 403 with no 100 before it and a close", r.status, r.body, r.err, r.close)
 	}
-	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-	if _, err := br.ReadByte(); !errors.Is(err, io.EOF) {
-		t.Errorf("read after the refusal: %v; want io.EOF without the client sending the body it was never asked for", err)
-	}
+	expectEOF(t, conn, br, 2*time.Second, "read after the refusal: %v; want io.EOF without the client sending the body it was never asked for")
 }
 
 func TestPreviewConnectionServesTheNextRequestAfterAFullySentUpload(t *testing.T) {
@@ -620,13 +603,7 @@ func TestPreviewRelaysAnUpgradedConnectionBothWays(t *testing.T) {
 }
 
 func TestPreviewRelaysTheUpgradeOfARequestThatCarriesABody(t *testing.T) {
-	for _, tt := range []struct {
-		name  string
-		front previewFront
-	}{
-		{"on the owner", newPreviewFront},
-		{"through a forward hop", newForwardingFront},
-	} {
+	for _, tt := range previewFronts {
 		t.Run(tt.name, func(t *testing.T) {
 			token, ts := tt.front(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				conn, _, err := http.NewResponseController(w).Hijack()
@@ -1010,10 +987,7 @@ func TestPreviewClosesTheConnectionWhenItAnswers502ForAnUpgradeTheClientDidNotAs
 	if r.status != http.StatusBadGateway || !r.close {
 		t.Fatalf("reply %d, Connection: close %t; want 502 with a close while the upload is still being sent", r.status, r.close)
 	}
-	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-	if _, err := br.ReadByte(); !errors.Is(err, io.EOF) {
-		t.Errorf("read after the 502: %v; want io.EOF once the upload has been sent", err)
-	}
+	expectEOF(t, conn, br, 3*time.Second, "read after the 502: %v; want io.EOF once the upload has been sent")
 }
 
 type previewDial func(id string, port uint16) (net.Conn, error)

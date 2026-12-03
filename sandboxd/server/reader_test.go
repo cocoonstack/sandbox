@@ -29,10 +29,7 @@ var (
 
 func TestSleepingReadIsServedByTheReaderWithoutWaking(t *testing.T) {
 	env := newSleepingEnv(t)
-	conn, r := env.upgrade(t)
-
-	send(t, conn, statFrame)
-	expectLine(t, r, "reader")
+	env.upgradeAfterRead(t)
 	if wakes, dials := env.reader.counts(); wakes != 0 || dials != 1 {
 		t.Errorf("wakes=%d reader dials=%d, want the read served by one reader and no wake", wakes, dials)
 	}
@@ -60,10 +57,7 @@ func TestSleepingInfoWakes(t *testing.T) {
 
 func TestSleepingInfoAfterAReadWakes(t *testing.T) {
 	env := newSleepingEnv(t)
-	conn, r := env.upgrade(t)
-
-	send(t, conn, statFrame)
-	expectLine(t, r, "reader")
+	conn, r := env.upgradeAfterRead(t)
 	send(t, conn, infoFrame)
 	expectLine(t, r, "guest")
 	if wakes, _ := env.reader.counts(); wakes != 1 {
@@ -91,9 +85,7 @@ func TestSleepingFirstWriteWakesTheSandboxWithoutAReader(t *testing.T) {
 
 func TestSleepingLaterWriteMovesTheConnectionToTheGuest(t *testing.T) {
 	env := newSleepingEnv(t)
-	conn, r := env.upgrade(t)
-	send(t, conn, statFrame)
-	expectLine(t, r, "reader")
+	conn, r := env.upgradeAfterRead(t)
 
 	send(t, conn, execFrame)
 	expectLine(t, r, "guest")
@@ -111,9 +103,7 @@ func TestSleepingLaterWriteMovesTheConnectionToTheGuest(t *testing.T) {
 
 func TestSleepingReaderStopsServingOnceTheClaimWoke(t *testing.T) {
 	env := newSleepingEnv(t)
-	conn, r := env.upgrade(t)
-	send(t, conn, statFrame)
-	expectLine(t, r, "reader")
+	conn, r := env.upgradeAfterRead(t)
 
 	env.reader.setSource("")
 	send(t, conn, statFrame)
@@ -123,9 +113,7 @@ func TestSleepingReaderStopsServingOnceTheClaimWoke(t *testing.T) {
 
 func TestSleepingConnectionMovesToAFreshReaderWhenTheClaimSleepsAgain(t *testing.T) {
 	env := newSleepingEnv(t)
-	conn, r := env.upgrade(t)
-	send(t, conn, statFrame)
-	expectLine(t, r, "reader")
+	conn, r := env.upgradeAfterRead(t)
 
 	env.reader.setSource("snap-2")
 	send(t, conn, readFrame)
@@ -142,9 +130,7 @@ func TestSleepingConnectionMovesToAFreshReaderWhenTheClaimSleepsAgain(t *testing
 
 func TestSleepingFreshReaderEndClosesTheClient(t *testing.T) {
 	env := newSleepingEnv(t)
-	conn, r := env.upgrade(t)
-	send(t, conn, statFrame)
-	expectLine(t, r, "reader")
+	conn, r := env.upgradeAfterRead(t)
 
 	env.reader.mu.Lock()
 	env.reader.src = "snap-2"
@@ -230,10 +216,7 @@ func TestSleepingHandoverEndsWhenItsClaimIsFenced(t *testing.T) {
 	expectLine(t, r, "guest")
 
 	close(fenced)
-	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-	if _, err := r.ReadByte(); !errors.Is(err, io.EOF) {
-		t.Errorf("handed-over relay after the fence: %v, want EOF", err)
-	}
+	expectEOF(t, conn, r, 3*time.Second, "handed-over relay after the fence: %v, want EOF")
 }
 
 func TestASleepingHandoverWhoseSilkdNeverAnswersNotesTheGuest(t *testing.T) {
@@ -259,9 +242,7 @@ func TestASleepingHandoverWhoseSilkdNeverAnswersNotesTheGuest(t *testing.T) {
 				go guest(guestEnd)
 				return relayEnd, nil
 			}}
-			conn, r := env.upgrade(t)
-			send(t, conn, statFrame)
-			expectLine(t, r, "reader")
+			conn, r := env.upgradeAfterRead(t)
 			send(t, conn, execFrame)
 			if tt.answer {
 				expectLine(t, r, "guest")
@@ -289,9 +270,7 @@ func TestSleepingFramesAreAuditedOnceOnEitherPath(t *testing.T) {
 		audited = append(audited, string(frame))
 		mu.Unlock()
 	}
-	conn, r := env.upgrade(t)
-	send(t, conn, statFrame)
-	expectLine(t, r, "reader")
+	conn, r := env.upgradeAfterRead(t)
 	send(t, conn, execFrame)
 	expectLine(t, r, "guest")
 
@@ -348,9 +327,7 @@ func TestSleepingReaderClosesWhenItsClientLeavesMidReply(t *testing.T) {
 
 func TestSleepingCloseRelaysEndsReaderConnections(t *testing.T) {
 	env := newSleepingEnv(t)
-	conn, r := env.upgrade(t)
-	send(t, conn, statFrame)
-	expectLine(t, r, "reader")
+	_, r := env.upgradeAfterRead(t)
 
 	done := make(chan struct{})
 	go func() {
@@ -399,6 +376,14 @@ type sleepingEnv struct {
 func (e *sleepingEnv) upgrade(t *testing.T) (net.Conn, *bufio.Reader) {
 	t.Helper()
 	return upgradeConn(t, e.ts)
+}
+
+func (e *sleepingEnv) upgradeAfterRead(t *testing.T) (net.Conn, *bufio.Reader) {
+	t.Helper()
+	conn, r := e.upgrade(t)
+	send(t, conn, statFrame)
+	expectLine(t, r, "reader")
+	return conn, r
 }
 
 type frameLog struct {
@@ -507,6 +492,14 @@ func send(t *testing.T, conn net.Conn, frame string) {
 	t.Helper()
 	if _, err := io.WriteString(conn, frame); err != nil {
 		t.Fatalf("write frame: %v", err)
+	}
+}
+
+func expectEOF(t *testing.T, conn net.Conn, r *bufio.Reader, d time.Duration, format string) {
+	t.Helper()
+	_ = conn.SetReadDeadline(time.Now().Add(d))
+	if _, err := r.ReadByte(); !errors.Is(err, io.EOF) {
+		t.Errorf(format, err)
 	}
 }
 

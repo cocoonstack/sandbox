@@ -1,8 +1,6 @@
 package engine
 
 import (
-	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -20,9 +18,7 @@ esac
 `
 
 func TestMigrateCallsBuildCocoonsArgsAndParseItsJSON(t *testing.T) {
-	trace := filepath.Join(t.TempDir(), "trace")
-	t.Setenv("COCOON_TEST_TRACE", trace)
-	fakeCocoon(t, migrateCocoon)
+	cocoonCalls := traceCocoon(t, migrateCocoon)
 	e := New("cocoon", []string{"br0"}, nil, false, false, types.RestoreMmap)
 	none := types.PoolKey{Template: "rt:24.04", Net: types.NetNone, Size: types.SizeSmall}
 	egress := types.PoolKey{Template: "rt:24.04", Net: types.NetEgress, Size: types.SizeSmall}
@@ -48,10 +44,6 @@ func TestMigrateCallsBuildCocoonsArgsAndParseItsJSON(t *testing.T) {
 		t.Fatalf("abort: %v", err)
 	}
 
-	data, err := os.ReadFile(trace)
-	if err != nil {
-		t.Fatal(err)
-	}
 	receive := "vm migrate receive --from-dir /xfer/s1 --name sbx-1 --pull --output json --no-direct-io=false --restore-mode mmap"
 	wantCalls := []string{
 		"vm migrate capture sbx-1 --output json",
@@ -60,7 +52,7 @@ func TestMigrateCallsBuildCocoonsArgsAndParseItsJSON(t *testing.T) {
 		receive + " --bridge br0",
 		"vm migrate abort --series s1 sbx-1",
 	}
-	if calls := strings.Split(strings.TrimSpace(string(data)), "\n"); !slices.Equal(calls, wantCalls) {
+	if calls := cocoonCalls(); !slices.Equal(calls, wantCalls) {
 		t.Errorf("cocoon calls\n%q\nwant\n%q", calls, wantCalls)
 	}
 }
@@ -86,9 +78,7 @@ func TestMigrateCaptureRejectsOutputThatIsNotARound(t *testing.T) {
 }
 
 func TestMigrateReceiveLeavesTheOndemandRestoreModeToCocoon(t *testing.T) {
-	trace := filepath.Join(t.TempDir(), "trace")
-	t.Setenv("COCOON_TEST_TRACE", trace)
-	fakeCocoon(t, migrateCocoon)
+	cocoonCalls := traceCocoon(t, migrateCocoon)
 	key := types.PoolKey{Template: "rt:24.04", Net: types.NetNone, Size: types.SizeSmall}
 	for _, mode := range []types.RestoreMode{types.RestoreOnDemand, types.RestoreCopy} {
 		e := New("cocoon", nil, nil, false, false, mode)
@@ -97,11 +87,7 @@ func TestMigrateReceiveLeavesTheOndemandRestoreModeToCocoon(t *testing.T) {
 		}
 		_, _ = e.Clone(t.Context(), "/golden", "sbx-2", key)
 	}
-	data, err := os.ReadFile(trace)
-	if err != nil {
-		t.Fatal(err)
-	}
-	calls := strings.Split(strings.TrimSpace(string(data)), "\n")
+	calls := cocoonCalls()
 	receive := "vm migrate receive --from-dir /xfer/s1 --name sbx-1 --pull --output json --no-direct-io=false"
 	clone := "vm clone --from-dir /golden --name sbx-2 --pull --output json --no-direct-io=false --restore-mode "
 	want := []string{receive, clone + "ondemand", receive + " --restore-mode copy", clone + "copy"}

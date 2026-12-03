@@ -1,7 +1,6 @@
 package egress
 
 import (
-	"bufio"
 	"bytes"
 	"io"
 	"net"
@@ -333,22 +332,14 @@ func openConnect(t *testing.T, target string, edits ...proxyEdit) (*Proxy, io.Re
 		edit(p)
 	}
 	t.Cleanup(p.Close)
-	conn := dialConnect(t, serveFront(t, p).Listener.Addr().String(), "bulk.internal:443")
-	t.Cleanup(func() { _ = conn.Close() })
-	br := bufio.NewReader(conn)
-	if status := readStatus(t, br); status != "HTTP/1.1 200 Connection Established" {
-		t.Fatalf("CONNECT status = %q", status)
-	}
+	conn, br := openTunnel(t, serveFront(t, p), "bulk.internal:443")
 	return p, br, conn
 }
 
 func openSocks(t *testing.T, target string, _ ...proxyEdit) (*Proxy, io.Reader, net.Conn) {
 	t.Helper()
 	p, addr := socksProxy(t, Policy{Allow: []Rule{{Host: "bulk.internal"}}}, nil, fixedDial(target), nil, nil)
-	conn, reply := socksExchange(t, addr, socksGreeting, socksNameRequest("bulk.internal", 443))
-	if reply[1] != socksGranted {
-		t.Fatalf("reply code = %#x, want granted", reply[1])
-	}
+	conn := grantedSocks(t, addr, socksNameRequest("bulk.internal", 443))
 	return p, conn, conn
 }
 
