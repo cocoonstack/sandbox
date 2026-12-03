@@ -1085,6 +1085,12 @@ func TestRenewRefusesAClaimBeingArchived(t *testing.T) {
 	if !sb.Deadline.Equal(before) {
 		t.Error("a renew the landing archive would overwrite was still reported as granted")
 	}
+	m.mu.Lock()
+	settled, blocker := m.vmSettledLocked(sb), m.moveBlocker(sb)
+	m.mu.Unlock()
+	if settled || blocker != archivedOrArchiving {
+		t.Errorf("claim under export settled=%t move blocker %q, want unsettled and %q", settled, blocker, archivedOrArchiving)
+	}
 }
 
 func TestRenewRollsBackOnPersistFailure(t *testing.T) {

@@ -125,7 +125,62 @@ func TestAClaimNobodyTakesFromARunningArchiveExportStaysArchiving(t *testing.T) 
 	})
 }
 
+func TestAWakeOfAClaimWhoseArchiveJobIsTearingDownIsNotArchiving(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		eng := newFakeEngine()
+		m, sb := newArchiveDueClaim(t, eng)
+		stall := make(chan struct{})
+		eng.mu.Lock()
+		eng.removeStall = stall
+		eng.mu.Unlock()
+		m.archiveOnce(t.Context())
+		synctest.Wait()
+		eng.mu.Lock()
+		eng.removeStall = nil
+		eng.mu.Unlock()
+		m.mu.Lock()
+		archived := sb.ArchiveCk
+		m.mu.Unlock()
+		if archived == "" {
+			t.Fatal("the archive did not commit before its teardown")
+		}
+
+		if err := m.Wake(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
+			t.Fatalf("wake the archived claim: %v", err)
+		}
+		if _, err := m.Renew(t.Context(), sb.ID, Cred{Token: sb.Token}, time.Hour, ""); err != nil {
+			t.Errorf("renew of the woken claim: %v, want nil", err)
+		}
+		m.mu.Lock()
+		settled, blocker := m.vmSettledLocked(sb), m.moveBlocker(sb)
+		_, marked := m.archiving[sb.ID]
+		m.mu.Unlock()
+		if !settled || blocker == archivedOrArchiving || !marked {
+			t.Errorf("woken claim settled=%t move blocker %q mark=%t, want settled, not archiving, and the job still marked", settled, blocker, marked)
+		}
+
+		close(stall)
+		waitFor(t, func() bool { return !m.sweeps.archive.Load() })
+		m.mu.Lock()
+		_, marked = m.archiving[sb.ID]
+		archived = sb.ArchiveCk
+		m.mu.Unlock()
+		if marked || archived != "" {
+			t.Errorf("after the teardown mark=%t ck=%q, want no mark and the claim running", marked, archived)
+		}
+	})
+}
+
 func holdArchiveExport(t *testing.T, eng *fakeEngine) (*Manager, *types.Sandbox, *stallingStore, string) {
+	t.Helper()
+	m, sb := newArchiveDueClaim(t, eng)
+	stall := &stallingStore{Store: m.ckpts, published: make(chan string, 1), release: make(chan struct{})}
+	m.ckpts = stall
+	m.archiveOnce(t.Context())
+	return m, sb, stall, <-stall.published
+}
+
+func newArchiveDueClaim(t *testing.T, eng *fakeEngine) (*Manager, *types.Sandbox) {
 	t.Helper()
 	xlarge := archivePool(keepAnHour)
 	xlarge.PoolKey, xlarge.Storage = xlargeKey, "40G"
@@ -133,8 +188,5 @@ func holdArchiveExport(t *testing.T, eng *fakeEngine) (*Manager, *types.Sandbox,
 	sb := mustClaim(t, m, testKey)
 	hibernateClaim(t, m, sb)
 	backdate(m, sb, time.Hour)
-	stall := &stallingStore{Store: m.ckpts, published: make(chan string, 1), release: make(chan struct{})}
-	m.ckpts = stall
-	m.archiveOnce(t.Context())
-	return m, sb, stall, <-stall.published
+	return m, sb
 }

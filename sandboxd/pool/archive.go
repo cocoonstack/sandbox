@@ -348,6 +348,7 @@ func (m *Manager) commitWake(ctx context.Context, sb, built *types.Sandbox) erro
 	m.setVMNameLocked(sb, built.VMName)
 	wokeAt := time.Now()
 	sb.Deadline = wokeAt.Add(clampTTL(types.Seconds(sb.LeaseSeconds))) // a woken sandbox is a fresh lease
+	m.markArchiveTakenLocked(sb.ID)
 	js, lease := m.store.set(sb), sb.Deadline
 	m.mu.Unlock()
 	if err := m.store.commit(js); err != nil {
