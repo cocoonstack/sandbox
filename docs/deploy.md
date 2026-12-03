@@ -1564,16 +1564,19 @@ exits. The whole mechanism is in sandboxd:
 - **Early replies**: a reply the guest app sends before it has read the whole
   request body, such as an early refusal of an upload, is relayed whole without
   waiting for the rest of the upload, whether the client goes on sending or
-  stops. It carries `Connection: close`, and the node stops relaying the upload
-  when the reply ends. It then reads at most 256 KiB more of the upload (none
-  when more than 256 KiB of a declared length is unread) and closes the
-  connection; a client that stops sending inside that window and keeps its
-  socket open holds the connection until it closes it. Two cases can still
-  truncate such a reply: a guest that closes its connection with part of the
-  upload unread, where the reset can overtake the reply; and a client that
-  reads nothing until it has written its whole upload, when the reply does not
-  fit its receive buffer and more than about 256 KiB of the upload is still
-  unread by the node.
+  stops. One client still waits: an upload sent with `Expect: 100-continue`
+  that pauses after the node asked for the body gets the reply only when it
+  sends more of the upload or closes, unless the reply is short and declares
+  its length. The reply carries `Connection: close`, and the node stops
+  relaying the upload when the reply ends. It then reads at most 256 KiB more
+  of the upload (none when more than 256 KiB of a declared length is unread)
+  and closes the connection; a client that stops sending inside that window
+  and keeps its socket open holds the connection until it closes it. Two cases
+  can still truncate such a reply: a guest that closes its connection with
+  part of the upload unread, where the reset can overtake the reply; and a
+  client that reads nothing until it has written its whole upload, when the
+  reply does not fit its receive buffer and more than about 256 KiB of the
+  upload is still unread by the node.
 - **The public entry point is a commodity dumb proxy.** Because any node
   can accept and forward, front the nodes with whatever terminates TLS and
   round-robins: a cloud HTTPS load balancer with a managed wildcard cert
