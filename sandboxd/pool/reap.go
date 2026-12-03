@@ -43,7 +43,7 @@ func (m *Manager) reapOnce(ctx context.Context) {
 		switch {
 		case m.expiryDropsRow(sb):
 			if _, busy := m.archiving[id]; !busy {
-				m.archiving[id] = struct{}{}
+				m.archiving[id] = false
 				unrows = append(unrows, sb)
 			}
 		case sb.ArchiveCk != "":
@@ -54,7 +54,7 @@ func (m *Manager) reapOnce(ctx context.Context) {
 			if _, busy := m.archiving[id]; busy || now.Before(sb.ArchiveRetryAt) {
 				continue
 			}
-			m.archiving[id] = struct{}{}
+			m.archiving[id] = false
 			action := reapArchive
 			if sb.HibernateSnap == "" {
 				action = reapPause

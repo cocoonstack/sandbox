@@ -200,9 +200,8 @@ func (m *Manager) markMoving(sb *types.Sandbox, mv *outMove) error {
 
 // Callers hold m.mu.
 func (m *Manager) moveBlocker(sb *types.Sandbox) string {
-	_, archiving := m.archiving[sb.ID]
 	switch {
-	case sb.ArchiveCk != "" || archiving:
+	case sb.ArchiveCk != "" || m.archivingLocked(sb):
 		return "it is archived or archiving"
 	case sb.HibernateSnap != "" || sb.PendingSnap != "":
 		return "it is hibernated"

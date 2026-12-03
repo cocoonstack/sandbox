@@ -116,6 +116,7 @@ func (m *Manager) reshape(ctx context.Context, sb *types.Sandbox, key types.Pool
 	snap, readerSafe, deadline := sb.HibernateSnap, sb.ReaderSafe, sb.Deadline
 	sb.HibernateSnap, sb.ReaderSafe = "", false
 	m.renewWokenLeaseLocked(sb)
+	m.markArchiveTakenLocked(sb.ID)
 	next.ClaimRecord = dtoOf(sb)
 	next.Key = key
 	if next.VolumesWant == nil {

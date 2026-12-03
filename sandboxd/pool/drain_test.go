@@ -186,7 +186,7 @@ func TestEvacuateWaitsOutAnArchiveInFlight(t *testing.T) {
 		_, a, b := newFailoverPair(t)
 		sb := archivedClaim(t, a, testKey)
 		a.mu.Lock()
-		a.archiving[sb.ID] = struct{}{}
+		a.archiving[sb.ID] = false
 		a.mu.Unlock()
 
 		evacuateSettled(t, a)

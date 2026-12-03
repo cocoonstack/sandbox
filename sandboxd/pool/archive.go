@@ -66,7 +66,7 @@ func (m *Manager) archiveOnce(ctx context.Context) {
 		m.mu.Lock()
 		due := m.holdsLocked(sb) && m.archiveDueLocked(sb, time.Now())
 		if due {
-			m.archiving[sb.ID] = struct{}{}
+			m.archiving[sb.ID] = false
 		}
 		m.mu.Unlock()
 		if due {
@@ -81,6 +81,17 @@ func (m *Manager) archiveDueLocked(sb *types.Sandbox, now time.Time) bool {
 	}
 	after := m.archiveAfterFor(sb.Key)
 	return after > 0 && now.Sub(sb.LastSeen()) >= after && !now.Before(sb.ArchiveRetryAt)
+}
+
+func (m *Manager) archivingLocked(sb *types.Sandbox) bool {
+	taken, marked := m.archiving[sb.ID]
+	return marked && (!taken || !runningShaped(sb))
+}
+
+func (m *Manager) markArchiveTakenLocked(id string) {
+	if _, marked := m.archiving[id]; marked {
+		m.archiving[id] = true
+	}
 }
 
 func (m *Manager) archive(ctx context.Context, sb *types.Sandbox) (err error) {
@@ -337,6 +348,7 @@ func (m *Manager) commitWake(ctx context.Context, sb, built *types.Sandbox) erro
 	m.setVMNameLocked(sb, built.VMName)
 	wokeAt := time.Now()
 	sb.Deadline = wokeAt.Add(clampTTL(types.Seconds(sb.LeaseSeconds))) // a woken sandbox is a fresh lease
+	m.markArchiveTakenLocked(sb.ID)
 	js, lease := m.store.set(sb), sb.Deadline
 	m.mu.Unlock()
 	if err := m.store.commit(js); err != nil {

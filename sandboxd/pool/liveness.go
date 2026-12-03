@@ -397,6 +397,7 @@ func (m *Manager) settleColdBootLocked(ctx context.Context, sb *types.Sandbox) e
 		snap, sb.HibernateSnap, sb.ReaderSafe = sb.HibernateSnap, "", false
 		if snap != "" {
 			m.renewWokenLeaseLocked(sb)
+			m.markArchiveTakenLocked(sb.ID)
 			m.recordWake(ctx, sb)
 		}
 		sb.Failed, sb.ColdBooting, sb.RebootPending = "", false, false
@@ -507,9 +508,8 @@ func (m *Manager) leaseLapsed(sb *types.Sandbox, now time.Time) bool {
 }
 
 func (m *Manager) vmSettledLocked(sb *types.Sandbox) bool {
-	_, archiving := m.archiving[sb.ID]
 	_, moving := m.moving[sb.ID]
-	return runningShaped(sb) && !archiving && !moving
+	return runningShaped(sb) && !m.archivingLocked(sb) && !moving
 }
 
 // runningShaped reports whether sb's VM should be up; callers hold m.mu or sb.Transition.
