@@ -324,6 +324,7 @@ func (m *Manager) commitTransition(ctx context.Context, sb *types.Sandbox, snap,
 			m.recordHibernate(ctx, sb)
 		} else {
 			m.renewWokenLeaseLocked(sb)
+			m.markArchiveTakenLocked(sb.ID)
 			m.recordWake(ctx, sb)
 		}
 	})

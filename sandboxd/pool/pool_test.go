@@ -1076,7 +1076,7 @@ func TestRenewRefusesAClaimBeingArchived(t *testing.T) {
 	sb := mustClaim(t, m, testKey)
 	before := sb.Deadline
 	m.mu.Lock()
-	m.archiving[sb.ID] = struct{}{}
+	m.archiving[sb.ID] = false
 	m.mu.Unlock()
 
 	if _, err := m.Renew(t.Context(), sb.ID, Cred{Token: sb.Token}, time.Hour, ""); !errors.Is(err, ErrArchived) {

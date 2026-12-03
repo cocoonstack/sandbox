@@ -66,7 +66,7 @@ func (m *Manager) archiveOnce(ctx context.Context) {
 		m.mu.Lock()
 		due := m.holdsLocked(sb) && m.archiveDueLocked(sb, time.Now())
 		if due {
-			m.archiving[sb.ID] = struct{}{}
+			m.archiving[sb.ID] = false
 		}
 		m.mu.Unlock()
 		if due {
@@ -81,6 +81,17 @@ func (m *Manager) archiveDueLocked(sb *types.Sandbox, now time.Time) bool {
 	}
 	after := m.archiveAfterFor(sb.Key)
 	return after > 0 && now.Sub(sb.LastSeen()) >= after && !now.Before(sb.ArchiveRetryAt)
+}
+
+func (m *Manager) archivingLocked(id string) bool {
+	taken, marked := m.archiving[id]
+	return marked && !taken
+}
+
+func (m *Manager) markArchiveTakenLocked(id string) {
+	if _, marked := m.archiving[id]; marked {
+		m.archiving[id] = true
+	}
 }
 
 func (m *Manager) archive(ctx context.Context, sb *types.Sandbox) (err error) {

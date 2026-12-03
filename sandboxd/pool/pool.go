@@ -314,8 +314,8 @@ type Manager struct {
 	vmmEvents  atomic.Bool
 	lastVMPoll atomic.Int64
 
-	// archiving holds ids with an export or a registry drop in flight; pendingCks pins ids mid-commit; both under m.mu.
-	archiving  map[string]struct{}
+	// archiving holds ids with an export or a registry drop in flight, true once a wake or a resize took the claim; pendingCks pins ids mid-commit; both under m.mu.
+	archiving  map[string]bool
 	pendingCks map[string]struct{}
 	silent     map[string]time.Time
 	reboots    map[*types.Sandbox]rebootGate
@@ -433,7 +433,7 @@ func NewManager(ctx context.Context, cfg *config.Config, eng Engine, secrets *eg
 		heldTenants:     map[string]int{},
 		tenantLive:      map[string]int{},
 		readers:         &readerSet{live: map[string]*reader{}},
-		archiving:       map[string]struct{}{},
+		archiving:       map[string]bool{},
 		pendingCks:      map[string]struct{}{},
 		silent:          map[string]time.Time{},
 		reboots:         map[*types.Sandbox]rebootGate{},
@@ -751,7 +751,7 @@ func (m *Manager) withSlots(ctx context.Context, f func()) bool {
 	return true
 }
 
-func (m *Manager) untrack(set map[string]struct{}, key string) {
+func (m *Manager) untrack[V any](set map[string]V, key string) {
 	m.mu.Lock()
 	delete(set, key)
 	m.mu.Unlock()

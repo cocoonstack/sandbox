@@ -973,7 +973,7 @@ func TestArchiveOnceSkipsInFlight(t *testing.T) {
 		backdate(m, sb, time.Hour)
 
 		m.mu.Lock()
-		m.archiving[sb.ID] = struct{}{}
+		m.archiving[sb.ID] = false
 		m.mu.Unlock()
 		exportsBefore := eng.exportCount()
 

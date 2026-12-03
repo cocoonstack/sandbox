@@ -102,7 +102,7 @@ func (m *Manager) evacuateClaim(ctx context.Context, sb *types.Sandbox) error {
 	archived, tenantGone := sb.ArchiveCk != "", m.tenantGone(sb.Tenant)
 	pause := !gone && !tenantGone && !busy && !archived
 	if pause {
-		m.archiving[sb.ID] = struct{}{}
+		m.archiving[sb.ID] = false
 	}
 	m.mu.Unlock()
 	switch {
