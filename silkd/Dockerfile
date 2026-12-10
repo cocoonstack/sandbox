@@ -1,7 +1,7 @@
 # Binaries-only carrier the os-images COPY --from: /silkd is glibc-dynamic
 # (Debian's glibc is older than Ubuntu 24.04's), /silkd-static is musl-static
 # for guests without glibc, such as android. TARGETARCH picks the musl triple.
-FROM rust:1.100.0-slim-bookworm@sha256:7c7d4eb4d05b7781187a327809466cfddf29753f6defdc3d19a0e291951b7a37 AS build
+FROM rust:1.100.1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc AS build
 ARG TARGETARCH
 WORKDIR /silkd
 # The pin, not the base image's default, is the compiler: copy it before any rustup or cargo call.
