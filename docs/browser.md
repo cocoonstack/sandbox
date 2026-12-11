@@ -3,9 +3,9 @@
 The `browser` flavor boots with headless Chromium (Chrome for Testing)
 already running and its CDP endpoint on guest loopback `9222`. An agent
 claims it and drives it with any CDP client — Playwright `connectOverCDP`,
-Puppeteer, Stagehand — through the existing port relay. Two things no
-hosted browser service offers: checkpoint/branch of a live browser, and
-CDP on the no-network lane over vsock.
+Puppeteer, Stagehand — through the existing port relay. The sandbox
+supports checkpoint/branch of a live browser and CDP on the no-network
+lane over vsock.
 
 ```go
 sb, err := client.New(ctx, "ghcr.io/cocoonstack/sandbox/browser:24.04",
@@ -54,9 +54,15 @@ through an authorized claim and never sits on a guest NIC.
 
 On the `none` lane, `sb.Checkpoint` + `ck.New` fork a warmed browser —
 in-memory tabs, cookies, localStorage — in checkpoint-restore time; the
-branch answers `/json/version` without relaunching Chrome. Hosted browser services
-cold-start a browser per session; here a warmed profile is a template you
-branch from.
+branch answers `/json/version` without relaunching Chrome.
+
+Distinguish this from reconnecting to an existing browser or forking a saved
+profile. Reconnecting over CDP can keep an existing process and its tabs
+alive. A profile fork can preserve cookies, localStorage and IndexedDB without
+copying the running process or a page's unsaved in-memory changes; for example,
+[Cloudbrowser's lifecycle guide](https://cloudbrowser.tv/docs/browsers) requires
+a paused source for a profile fork. Here the VM checkpoint also retains the
+running Chromium process and its in-memory state under the conditions above.
 
 ## What works, what differs
 
