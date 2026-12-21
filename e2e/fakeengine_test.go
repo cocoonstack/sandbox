@@ -208,6 +208,10 @@ func (f *fakeEngine) Probe(ctx context.Context, vsockSocket string, timeout time
 	return f.real.Probe(ctx, vsockSocket, timeout)
 }
 
+func (f *fakeEngine) Resume(context.Context, string) error { return nil }
+
+func (f *fakeEngine) GuestOS(context.Context, string) (string, error) { return "", nil }
+
 func (f *fakeEngine) DialGuestPort(context.Context, string, uint16) (net.Conn, error) {
 	return nil, errors.New("fakeEngine has no guest port")
 }

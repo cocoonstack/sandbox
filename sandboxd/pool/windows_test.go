@@ -3,9 +3,12 @@ package pool
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/cocoonstack/sandbox/sandboxd/config"
 	"github.com/cocoonstack/sandbox/sandboxd/types"
@@ -15,6 +18,7 @@ var winKey = types.PoolKey{Template: "win:11", Net: types.NetNone, Size: types.S
 
 func TestWindowsGoldenBuildUsesTheWindowsForms(t *testing.T) {
 	eng := newFakeEngine()
+	eng.guestOS = "windows"
 	m := windowsManager(t, eng, config.PoolSpec{PoolKey: winKey, Warm: 1, Warmup: []string{"cmd", "/c", "ver"}, Egress: interceptPolicy()})
 	final := buildGoldenAt(t, m, winKey, "")
 	if !slices.Equal(eng.coldWindows, []bool{true}) || !slices.Equal(eng.warmupWindows, []bool{true}) || !slices.Equal(eng.caWindows, []bool{true}) {
@@ -124,6 +128,91 @@ func TestWindowsClaimsRefusePromote(t *testing.T) {
 	sb := mustClaim(t, m, winKey)
 	if _, _, err := m.Promote(t.Context(), sb.ID, Cred{Token: sb.Token}, "tpl:win", ""); !errors.Is(err, ErrWindowsUnsupported) {
 		t.Errorf("Promote of a windows claim = %v, want ErrWindowsUnsupported", err)
+	}
+}
+
+func TestProbeReadySendsOneResumeAfterTheProbeForAWindowsTemplateOnly(t *testing.T) {
+	eng := newFakeEngine()
+	m := windowsManager(t, eng)
+	for _, tt := range []struct {
+		template string
+		resumes  int
+	}{{"rt:24.04", 0}, {"win:11", 1}} {
+		eng.mu.Lock()
+		eng.resumes, eng.volumeOps = 0, nil
+		eng.mu.Unlock()
+		if _, err := m.probeReady(t.Context(), tt.template, "vm", "sock", time.Second); err != nil {
+			t.Fatalf("%s: probeReady: %v", tt.template, err)
+		}
+		wantOps := []string{"probe"}
+		if tt.resumes > 0 {
+			wantOps = append(wantOps, "resume")
+		}
+		if eng.resumes != tt.resumes || !slices.Equal(eng.volumeOps, wantOps) {
+			t.Errorf("%s: resumes %d, ops %v; want %d resumes in order %v", tt.template, eng.resumes, eng.volumeOps, tt.resumes, wantOps)
+		}
+	}
+}
+
+func TestAFailedResumeFailsAReadyVMAndDestroysIt(t *testing.T) {
+	eng := newFakeEngine()
+	eng.resumeErr = errors.New("resume: silkd unimplemented")
+	m := windowsManager(t, eng)
+	sb := &types.Sandbox{VMName: "win-vm", Key: winKey, VsockSocket: "sock"}
+	_, err := m.readyVM(t.Context(), sb, time.Now().Add(time.Second))
+	if err == nil || !strings.Contains(err.Error(), `template "win:11" is in windows_templates: resume`) {
+		t.Fatalf("readyVM = %v, want the resume error naming windows_templates and the template", err)
+	}
+	if removed := eng.removedNames(); !slices.Equal(removed, []string{"win-vm"}) {
+		t.Errorf("removed %v, want the VM destroyed as after a failed probe", removed)
+	}
+}
+
+func TestAWindowsWakeRestoresAgainWhenTheGuestFailsOneResume(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		eng := newFakeEngine()
+		m := windowsManager(t, eng, config.PoolSpec{PoolKey: winKey})
+		sb := hibernatedClaim(t, m, winKey)
+		eng.mu.Lock()
+		eng.resumes, eng.resumeFails = 0, 1
+		eng.mu.Unlock()
+		if sock, _, _, err := m.WakeAgentSocket(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil || sock == "" {
+			t.Fatalf("wake: %q, %v", sock, err)
+		}
+		if len(eng.restores) != 2 || len(eng.starts) != 0 || eng.resumes != 2 {
+			t.Errorf("restores=%d starts=%v resumes=%d, want a second restore, no cold boot and two resumes", len(eng.restores), eng.starts, eng.resumes)
+		}
+		if !slices.Contains(eng.stops, sb.VMName) {
+			t.Errorf("stops %v, want %s stopped between the failed restore and the second", eng.stops, sb.VMName)
+		}
+	})
+}
+
+func TestWindowsGoldenBuildChecksTheGuestOS(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		template string
+		guestOS  string
+		want     string
+	}{
+		{"listed windows", "win:11", "windows", ""},
+		{"unlisted windows", "rt:24.04", "windows", `template "rt:24.04" is not in windows_templates but its guest answers os "windows"`},
+		{"unlisted linux", "rt:24.04", "linux", ""},
+		{"unlisted legacy", "rt:24.04", "", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			eng := newFakeEngine()
+			eng.guestOS = tt.guestOS
+			key := types.PoolKey{Template: tt.template, Net: types.NetNone, Size: types.SizeLarge}
+			m := windowsManager(t, eng, config.PoolSpec{PoolKey: key, Warm: 1})
+			err := m.buildGoldenSteps(t.Context(), m.view.Load(), &pool{key: key}, "sbx-gb-"+key.Hash(), "snap", filepath.Join(m.goldensDir(), key.Hash()), "img")
+			switch {
+			case tt.want == "" && err != nil:
+				t.Errorf("build = %v, want it to pass", err)
+			case tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)):
+				t.Errorf("build = %v, want %q", err, tt.want)
+			}
+		})
 	}
 }
 

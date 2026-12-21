@@ -59,6 +59,9 @@ type fakeSilkd struct {
 
 	tunOps []string
 	tunErr string
+
+	resumes    []uint64
+	resumeKind string
 }
 
 func newFakeSilkd(t *testing.T) (*fakeSilkd, string) {
@@ -116,6 +119,7 @@ func (f *fakeSilkd) serve(conn net.Conn) {
 		Argv   []string          `json:"argv"`
 		Env    map[string]string `json:"env"`
 		Detach bool              `json:"detach"`
+		UnixMs uint64            `json:"unix_ms"`
 	}
 	if json.Unmarshal([]byte(line), &req) != nil {
 		return
@@ -135,6 +139,8 @@ func (f *fakeSilkd) serve(conn net.Conn) {
 		f.handleExec(conn, req.Argv, req.Env, req.Detach)
 	case "tun_up", "tun_down":
 		f.handleTun(conn, req.Op)
+	case "resume":
+		f.handleResume(conn, req.UnixMs)
 	}
 }
 
@@ -283,6 +289,18 @@ func (f *fakeSilkd) handleTun(conn net.Conn, op string) {
 	f.mu.Unlock()
 	if reply != "" {
 		writeFakeSilkdResponse(conn, &wire.ErrorResp{Kind: wire.KindInternal, Message: reply})
+		return
+	}
+	writeFakeSilkdResponse(conn, &wire.Done{})
+}
+
+func (f *fakeSilkd) handleResume(conn net.Conn, unixMs uint64) {
+	f.mu.Lock()
+	f.resumes = append(f.resumes, unixMs)
+	kind := f.resumeKind
+	f.mu.Unlock()
+	if kind != "" {
+		writeFakeSilkdResponse(conn, &wire.ErrorResp{Kind: kind, Message: "resume"})
 		return
 	}
 	writeFakeSilkdResponse(conn, &wire.Done{})

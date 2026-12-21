@@ -374,7 +374,7 @@ func (m *Manager) restartLocked(ctx context.Context, sb *types.Sandbox) error {
 
 func (m *Manager) settleColdBootLocked(ctx context.Context, sb *types.Sandbox) error {
 	// cocoon keeps a VM's run dir across a cold boot, so the journaled socket path still holds
-	sock, err := m.probeReady(ctx, sb.VMName, sb.VsockSocket, coldProbeTimeout)
+	sock, err := m.probeReady(ctx, sb.Key.Template, sb.VMName, sb.VsockSocket, coldProbeTimeout)
 	if err != nil {
 		m.stopRestarted(ctx, sb)
 		return fmt.Errorf("probe after cold boot: %w", err)

@@ -198,7 +198,7 @@ func (m *Manager) startMovedGuest(ctx context.Context, sb *types.Sandbox, commit
 		}
 		return false
 	}
-	if sock, probeErr := m.probeReady(ctx, sb.VMName, sb.VsockSocket, claimProbeTimeout); probeErr != nil {
+	if sock, probeErr := m.probeReady(ctx, sb.Key.Template, sb.VMName, sb.VsockSocket, claimProbeTimeout); probeErr != nil {
 		logger.Warnf(ctx, "probe moved claim %s: %v", sb.ID, probeErr)
 	} else {
 		m.mu.Lock()

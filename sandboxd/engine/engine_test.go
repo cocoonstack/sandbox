@@ -83,7 +83,7 @@ func TestProbeSucceedsOnAnInfoFrame(t *testing.T) {
 func TestInfoRoundTripRejectsErrorFrame(t *testing.T) {
 	path := listenMuxer(t, "OK 2048\n", errFrame)
 
-	err := newTestEngine().infoRoundTrip(t.Context(), path, silkdPort)
+	_, err := newTestEngine().infoRoundTrip(t.Context(), path, silkdPort)
 	if err == nil || !strings.Contains(err.Error(), `info reply type "error"`) {
 		t.Errorf("got %v, want error-frame rejection", err)
 	}

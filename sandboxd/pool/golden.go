@@ -77,8 +77,11 @@ func (m *Manager) buildGoldenSteps(ctx context.Context, v *configView, p *pool, 
 	if err != nil {
 		return err
 	}
-	sock, err := m.probeReady(ctx, name, rec.VsockSocket, coldProbeTimeout)
+	sock, err := m.probeReady(ctx, key.Template, name, rec.VsockSocket, coldProbeTimeout)
 	if err != nil {
+		return err
+	}
+	if err = m.checkGuestOS(ctx, key.Template, sock); err != nil {
 		return err
 	}
 	if err = m.out.PrepareGuest(ctx, v.out, key, sock, windows); err != nil {

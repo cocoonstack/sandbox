@@ -1469,6 +1469,11 @@ type fakeEngine struct {
 	coldWindows      []bool
 	warmupWindows    []bool
 	caWindows        []bool
+	resumes          int
+	resumeErr        error
+	resumeFails      int
+	guestOS          string
+	guestOSErr       error
 	starts           []string
 	resizes          []string
 	resizeErr        error
@@ -1979,6 +1984,24 @@ func (f *fakeEngine) Probe(_ context.Context, _ string, timeout time.Duration) e
 		<-stall
 	}
 	return err
+}
+
+func (f *fakeEngine) Resume(context.Context, string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.resumes++
+	f.volumeOps = append(f.volumeOps, "resume")
+	if f.resumeFails > 0 {
+		f.resumeFails--
+		return errors.New("resume: silkd unimplemented")
+	}
+	return f.resumeErr
+}
+
+func (f *fakeEngine) GuestOS(context.Context, string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.guestOS, f.guestOSErr
 }
 
 func (f *fakeEngine) DialGuestPort(context.Context, string, uint16) (net.Conn, error) {

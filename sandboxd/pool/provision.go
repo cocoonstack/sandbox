@@ -84,7 +84,7 @@ func (m *Manager) startVM(ctx context.Context, key types.PoolKey, create vmProvi
 }
 
 func (m *Manager) readyVM(ctx context.Context, sb *types.Sandbox, deadline time.Time) (*types.Sandbox, error) {
-	sock, err := m.probeReady(ctx, sb.VMName, sb.VsockSocket, time.Until(deadline))
+	sock, err := m.probeReady(ctx, sb.Key.Template, sb.VMName, sb.VsockSocket, time.Until(deadline))
 	if err != nil {
 		m.destroy(ctx, sb.VMName)
 		return nil, err
@@ -134,7 +134,7 @@ func (m *Manager) cloneBatch(ctx context.Context, count int, key types.PoolKey, 
 }
 
 // probeReady waits until a VM's silkd answers, polling `vm inspect` when sock is empty.
-func (m *Manager) probeReady(ctx context.Context, name, sock string, timeout time.Duration) (string, error) {
+func (m *Manager) probeReady(ctx context.Context, template, name, sock string, timeout time.Duration) (string, error) {
 	deadline := time.Now().Add(timeout)
 	if sock == "" {
 		var err error
@@ -149,6 +149,11 @@ func (m *Manager) probeReady(ctx context.Context, name, sock string, timeout tim
 	}
 	if err := m.eng.Probe(ctx, sock, time.Until(deadline)); err != nil {
 		return "", err
+	}
+	if m.isWindows(template) {
+		if err := m.eng.Resume(ctx, sock); err != nil {
+			return "", fmt.Errorf("template %q is in windows_templates: %w", template, err)
+		}
 	}
 	return sock, nil
 }

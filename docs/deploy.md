@@ -611,6 +611,13 @@ node of a cell lists the same templates, and a node whose list differs shows in
 node whose list is empty gossip the same digest, so a rolling upgrade shows a
 mismatch only once a node lists a template.
 
+After every readiness probe of a listed template's VM, sandboxd sends silkd `resume` with the host's wall clock in milliseconds: after a clone, a restore, a wake from the archive or from hibernate, a cold boot, a live move-in and a fork child. Cocoon restores a Windows guest on the snapshot's clock, and viosock leaves the snapshot's vsock connections half-open for tens of seconds, so the guest sets its clock and interrupts every vsock connection older than the one carrying the call (the [`resume` verb](silkd.md#protocol)). A failed `resume` fails the probe as a guest that does not answer does: a wake retries the restore and then cold-boots, and a claim, a fork child or a golden build fails. A cold boot gets one too, so one rule covers every path.
+
+Two mismatches between the list and the image fail loudly:
+
+- An unlisted template whose image is a Windows guest fails its golden build: the build reads the guest's `os` from `info` once, after the first probe, and the golden is not installed. The error is `template "rt:24.04" is not in windows_templates but its guest answers os "windows"`. An unlisted template whose silkd answers another `os` or none passes.
+- A listed template whose guest is not a Windows silkd fails every readiness probe at the `resume` step, because only a Windows silkd answers it with `done`. The error is `template "win:11" is in windows_templates: resume: silkd unimplemented: ...`, and the golden build, claim or wake fails as for a guest that does not answer.
+
 What changes for a listed template:
 
 | | Windows template |
@@ -627,8 +634,11 @@ What changes for a listed template:
 
 The image the node relies on:
 
-- `silkd.exe` installed as an autostart service that runs as `LocalSystem`
+- `silkd.exe`, built from this repository's `silkd` for `x86_64-pc-windows-gnu` ([Windows build](silkd.md#windows-build)), installed as an autostart service that runs as `LocalSystem` at boot
 - the viosock driver, so `silkd.exe` reaches the host over vsock
+- for the [advanced network mode](advanced-network.md), the unmodified `wintun.dll` (amd64) beside `silkd.exe` ([Windows tun0](silkd.md#windows-tun0))
+- for [instance metadata](sandboxd-api.md#put-v1sandboxesidinstance-metadata), the address `169.254.169.254` assigned on a loopback adapter before `silkd.exe` starts: silkd binds it once, at start
+- the system proxy, the system resolver pointed at `127.0.0.153` ([DNS relay](egress.md#name-resolution-dns)) and silkd's own proxy variables: the image sets them, as it does on a Linux image
 
 ### High-density no-network pools
 

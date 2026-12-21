@@ -267,6 +267,12 @@ func (e *Engine) Probe(ctx context.Context, vsockSocket string, timeout time.Dur
 	return e.probe(ctx, vsockSocket, silkdPort, timeout)
 }
 
+func (e *Engine) GuestOS(ctx context.Context, vsockSocket string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, connectTimeout)
+	defer cancel()
+	return e.infoRoundTrip(ctx, vsockSocket, silkdPort)
+}
+
 // DialGuestPort opens a raw byte stream to 127.0.0.1:port inside the guest.
 func (e *Engine) DialGuestPort(ctx context.Context, vsockSocket string, port uint16) (net.Conn, error) {
 	conn, err := e.DialSilkd(ctx, vsockSocket)
@@ -337,7 +343,7 @@ func (e *Engine) probe(ctx context.Context, vsockSocket string, port int, timeou
 	defer cancel()
 	var lastErr error
 	for {
-		if lastErr = e.infoRoundTrip(ctx, vsockSocket, port); lastErr == nil {
+		if _, lastErr = e.infoRoundTrip(ctx, vsockSocket, port); lastErr == nil {
 			return nil
 		}
 		select {
@@ -468,31 +474,32 @@ func (e *Engine) runRecord(ctx context.Context, timeout, termGrace time.Duration
 	return rec, nil
 }
 
-func (e *Engine) infoRoundTrip(ctx context.Context, vsockSocket string, port int) error {
+func (e *Engine) infoRoundTrip(ctx context.Context, vsockSocket string, port int) (string, error) {
 	conn, err := e.dialVsock(ctx, vsockSocket, port)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer func() { _ = conn.Close() }()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 	probe, _ := wire.EncodeRequest(wire.Info{})
 	if _, err = conn.Write(append(probe, '\n')); err != nil {
-		return fmt.Errorf("write info: %w", err)
+		return "", fmt.Errorf("write info: %w", err)
 	}
 	// A buffered over-read is safe here: the conn is discarded after this one reply.
 	reply, err := bufio.NewReader(io.LimitReader(conn, infoMax)).ReadBytes('\n')
 	if err != nil {
-		return fmt.Errorf("read info reply: %w", err)
+		return "", fmt.Errorf("read info reply: %w", err)
 	}
 	resp, err := wire.DecodeResponse(reply)
 	if err != nil {
-		return fmt.Errorf("parse info reply: %w", err)
+		return "", fmt.Errorf("parse info reply: %w", err)
 	}
-	if _, ok := resp.(*wire.InfoResp); !ok {
-		return fmt.Errorf("info reply type %q", resp.RespType())
+	info, ok := resp.(*wire.InfoResp)
+	if !ok {
+		return "", fmt.Errorf("info reply type %q", resp.RespType())
 	}
-	return nil
+	return info.OS, nil
 }
 
 func (e *Engine) cocoonVersion(ctx context.Context) (string, error) {
