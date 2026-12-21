@@ -43,10 +43,6 @@ struct Live {
     socks: BTreeMap<u64, SOCKET>,
 }
 
-fn live() -> MutexGuard<'static, Live> {
-    LIVE.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 impl Live {
     fn track(&mut self, raw: SOCKET) -> u64 {
         let seq = self.next;
@@ -235,18 +231,6 @@ impl Drop for Sock {
     }
 }
 
-/// Interrupts every vsock socket created before the connection carrying the current request; that connection and later ones stay.
-pub(crate) fn interrupt_earlier() -> io::Result<()> {
-    let current = CONN
-        .try_with(|seq| *seq)
-        .map_err(|_| io::Error::other("no vsock connection in scope"))?;
-    let live = live();
-    for raw in live.older_than(current) {
-        interrupt_raw(raw);
-    }
-    Ok(())
-}
-
 pub async fn serve(port: u32, state: Arc<State>) -> io::Result<()> {
     let listener = Sock::listen(port)?;
     let (tx, mut rx) = mpsc::channel(BACKLOG as usize);
@@ -271,6 +255,18 @@ pub(crate) async fn dial_host(port: u32) -> io::Result<DuplexStream> {
     Ok(blocking_stream(sock, true))
 }
 
+/// Interrupts every vsock socket created before the connection carrying the current request; that connection and later ones stay.
+pub(crate) fn interrupt_earlier() -> io::Result<()> {
+    let current = CONN
+        .try_with(|seq| *seq)
+        .map_err(|_| io::Error::other("no vsock connection in scope"))?;
+    let live = live();
+    for raw in live.older_than(current) {
+        interrupt_raw(raw);
+    }
+    Ok(())
+}
+
 fn accept_loop(listener: &Sock, tx: &mpsc::Sender<Sock>) {
     loop {
         match listener.accept() {
@@ -287,6 +283,10 @@ fn accept_loop(listener: &Sock, tx: &mpsc::Sender<Sock>) {
             }
         }
     }
+}
+
+fn live() -> MutexGuard<'static, Live> {
+    LIVE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn interrupt_raw(raw: SOCKET) {
@@ -349,7 +349,6 @@ fn last_error() -> io::Error {
 }
 
 #[cfg(test)]
-#[cfg(windows)]
 mod tests {
     use super::*;
 
