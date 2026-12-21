@@ -494,6 +494,7 @@ dependencies = [
  "tokio",
  "tokio-vsock",
  "vsock",
+ "windows-sys",
 ]
 
 [[package]]

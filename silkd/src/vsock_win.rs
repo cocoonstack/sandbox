@@ -1,0 +1,215 @@
+//! Windows vsock listener over the virtio-win viosock Winsock provider; socket I/O runs on blocking threads, since tokio's selector refuses a viosock socket.
+
+use std::io;
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
+use tokio::runtime::Handle;
+use tokio::sync::mpsc;
+use windows_sys::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation};
+use windows_sys::Win32::Networking::WinSock::{
+    INVALID_SOCKET, SD_BOTH, SD_SEND, SOCK_STREAM, SOCKADDR, SOCKET, SOCKET_ERROR, WSADATA,
+    WSAGetLastError, WSAStartup, accept, bind, closesocket, listen, recv, send, shutdown, socket,
+};
+
+use crate::server::State;
+
+// viosock registers the same number as Linux AF_VSOCK, so one wire protocol serves both guests.
+const AF_VSOCK: i32 = 40;
+const VMADDR_CID_ANY: u32 = u32::MAX;
+const VMADDR_CID_HOST: u32 = 2;
+const WINSOCK_2_2: u16 = 0x0202;
+const BACKLOG: i32 = 32;
+const CHUNK: usize = 64 * 1024;
+
+/// `struct sockaddr_vm`: the driver reads these 16 bytes at these offsets.
+#[repr(C)]
+struct SockaddrVm {
+    family: u16,
+    reserved: u16,
+    port: u32,
+    cid: u32,
+    flags: u8,
+    zero: [u8; 3],
+}
+
+struct Sock(SOCKET);
+
+impl Sock {
+    fn listen(port: u32) -> io::Result<Self> {
+        // SAFETY: WSADATA is plain data and all-zero is a valid value.
+        let mut data: WSADATA = unsafe { std::mem::zeroed() };
+        // SAFETY: data is a live WSADATA the call fills.
+        let rc = unsafe { WSAStartup(WINSOCK_2_2, &mut data) };
+        if rc != 0 {
+            return Err(io::Error::from_raw_os_error(rc));
+        }
+        // SAFETY: socket takes no pointers.
+        let raw = unsafe { socket(AF_VSOCK, SOCK_STREAM, 0) };
+        if raw == INVALID_SOCKET {
+            return Err(last_error());
+        }
+        let sock = Self(raw);
+        sock.no_inherit();
+        let addr = SockaddrVm {
+            family: AF_VSOCK as u16,
+            reserved: 0,
+            port,
+            cid: VMADDR_CID_ANY,
+            flags: 0,
+            zero: [0; 3],
+        };
+        // SAFETY: addr is an initialized sockaddr_vm and the length passed is its size.
+        let rc = unsafe {
+            bind(
+                sock.0,
+                (&raw const addr).cast::<SOCKADDR>(),
+                size_of::<SockaddrVm>() as i32,
+            )
+        };
+        check(rc)?;
+        // SAFETY: listen takes no pointers.
+        check(unsafe { listen(sock.0, BACKLOG) })?;
+        Ok(sock)
+    }
+
+    fn accept(&self) -> io::Result<(Self, u32)> {
+        // SAFETY: SockaddrVm is plain data and all-zero is a valid value.
+        let mut addr: SockaddrVm = unsafe { std::mem::zeroed() };
+        let mut len = size_of::<SockaddrVm>() as i32;
+        // SAFETY: addr and len are live locals sized for a sockaddr_vm.
+        let raw = unsafe { accept(self.0, (&raw mut addr).cast::<SOCKADDR>(), &raw mut len) };
+        if raw == INVALID_SOCKET {
+            return Err(last_error());
+        }
+        let conn = Self(raw);
+        conn.no_inherit();
+        Ok((conn, addr.cid))
+    }
+
+    fn recv(&self, buf: &mut [u8]) -> io::Result<usize> {
+        let len = buf.len().min(i32::MAX as usize) as i32;
+        // SAFETY: buf is a live slice of at least len bytes.
+        let n = unsafe { recv(self.0, buf.as_mut_ptr(), len, 0) };
+        if n == SOCKET_ERROR {
+            return Err(last_error());
+        }
+        Ok(n as usize)
+    }
+
+    fn send_all(&self, mut buf: &[u8]) -> io::Result<()> {
+        while !buf.is_empty() {
+            let len = buf.len().min(i32::MAX as usize) as i32;
+            // SAFETY: buf is a live slice of at least len bytes.
+            let n = unsafe { send(self.0, buf.as_ptr(), len, 0) };
+            if n == SOCKET_ERROR {
+                return Err(last_error());
+            }
+            if n == 0 {
+                return Err(io::ErrorKind::WriteZero.into());
+            }
+            buf = &buf[n as usize..];
+        }
+        Ok(())
+    }
+
+    fn shutdown(&self, how: i32) {
+        // SAFETY: shutdown takes no pointers.
+        unsafe { shutdown(self.0, how) };
+    }
+
+    /// A child spawned for an exec must not keep the connection open.
+    fn no_inherit(&self) {
+        // SAFETY: the socket is an open handle owned by self.
+        unsafe { SetHandleInformation(self.0 as HANDLE, HANDLE_FLAG_INHERIT, 0) };
+    }
+}
+
+impl Drop for Sock {
+    fn drop(&mut self) {
+        // SAFETY: closesocket takes no pointers and self owns the socket.
+        unsafe { closesocket(self.0) };
+    }
+}
+
+pub async fn serve(port: u32, state: Arc<State>) -> io::Result<()> {
+    let listener = Sock::listen(port)?;
+    let (tx, mut rx) = mpsc::channel(BACKLOG as usize);
+    std::thread::Builder::new()
+        .name("vsock-accept".into())
+        .spawn(move || accept_loop(&listener, &tx))?;
+    while let Some(sock) = rx.recv().await {
+        let state = Arc::clone(&state);
+        tokio::spawn(async move { handle(&state, blocking_stream(sock)).await });
+    }
+    Err(io::Error::other("vsock accept thread ended"))
+}
+
+fn accept_loop(listener: &Sock, tx: &mpsc::Sender<Sock>) {
+    loop {
+        match listener.accept() {
+            Ok((conn, VMADDR_CID_HOST)) => {
+                if tx.blocking_send(conn).is_err() {
+                    return;
+                }
+            }
+            // only the host may drive silkd
+            Ok((_, cid)) => eprintln!("silkd: refused peer cid {cid}"),
+            Err(e) => {
+                eprintln!("silkd: accept: {e}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+}
+
+async fn handle(state: &State, conn: DuplexStream) {
+    let (read, write) = tokio::io::split(conn);
+    let reader = tokio::io::BufReader::with_capacity(CHUNK, read);
+    if let Err(e) = state.serve(reader, write).await {
+        eprintln!("silkd: connection: {e}");
+    }
+}
+
+/// Bridges the socket to the async handlers through one blocking reader and one blocking writer thread; both are detached and end with the connection.
+fn blocking_stream(sock: Sock) -> DuplexStream {
+    let (conn, bridge) = tokio::io::duplex(CHUNK);
+    let (mut from_peer, mut to_peer) = tokio::io::split(bridge);
+    let handle = Handle::current();
+    let sock = Arc::new(sock);
+    let (reader, writer) = (Arc::clone(&sock), sock);
+    let rt = handle.clone();
+    std::thread::spawn(move || {
+        let mut buf = vec![0u8; CHUNK];
+        while let Ok(n @ 1..) = reader.recv(&mut buf) {
+            if rt.block_on(to_peer.write_all(&buf[..n])).is_err() {
+                return;
+            }
+        }
+        let _ = rt.block_on(to_peer.shutdown());
+    });
+    std::thread::spawn(move || {
+        let mut buf = vec![0u8; CHUNK];
+        while let Ok(n @ 1..) = handle.block_on(from_peer.read(&mut buf)) {
+            if writer.send_all(&buf[..n]).is_err() {
+                break;
+            }
+        }
+        writer.shutdown(SD_SEND);
+        writer.shutdown(SD_BOTH);
+    });
+    conn
+}
+
+fn check(rc: i32) -> io::Result<()> {
+    if rc == SOCKET_ERROR {
+        return Err(last_error());
+    }
+    Ok(())
+}
+
+fn last_error() -> io::Error {
+    // SAFETY: WSAGetLastError takes no pointers.
+    io::Error::from_raw_os_error(unsafe { WSAGetLastError() })
+}

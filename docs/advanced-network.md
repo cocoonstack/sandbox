@@ -305,4 +305,4 @@ ip netns exec exit sysctl -w net.netfilter.nf_conntrack_max=1048576
 - IPv4 only.
 - One stream per guest; a guest kernel without io_uring, or `SILKD_TUN_IO=epoll`
   in silkd's environment, uses the epoll path.
-- Windows guests run no silkd and get no advanced network mode.
+- The Windows build of silkd carries no tun, so a Windows guest gets no advanced network mode.

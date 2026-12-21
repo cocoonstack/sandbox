@@ -9,7 +9,10 @@ use tokio::task::JoinHandle;
 
 use crate::proc::{Chunk, Table, write_chunk};
 use crate::proto::{self, ErrorKind, ExecReq, Request, Response};
-use crate::{exec, find, forward, fs, git, lsp, pty, session, tree, tun, watch};
+use crate::sysutil;
+use crate::{exec, forward, fs, tun};
+#[cfg(unix)]
+use crate::{find, git, lsp, pty, session, tree, watch};
 
 type Parsed = serde_json::Result<Request>;
 type Feeder<R> = JoinHandle<(R, Option<Parsed>)>;
@@ -17,7 +20,9 @@ type Feeder<R> = JoinHandle<(R, Option<Parsed>)>;
 /// Shared daemon state handed to every connection.
 pub struct State {
     pub table: Table,
+    #[cfg(unix)]
     pub sessions: session::Table,
+    #[cfg(unix)]
     pub lsp: lsp::Broker,
     pub started: Instant,
 }
@@ -26,7 +31,9 @@ impl State {
     pub fn new() -> Self {
         Self {
             table: Table::default(),
+            #[cfg(unix)]
             sessions: session::Table::default(),
+            #[cfg(unix)]
             lsp: lsp::Broker::default(),
             started: Instant::now(),
         }
@@ -88,6 +95,7 @@ impl State {
             Request::Logs { pid } => self.logs(writer, pid).await,
             Request::Attach { pid } => self.attach(&mut reader, writer, pid).await,
             Request::Exec(e) => return self.exec(e, reader, writer).await,
+            #[cfg(unix)]
             Request::SessionCreate { id, cwd, env } => {
                 match self.sessions.create(id, cwd.as_deref(), &env).await {
                     Ok(id) => proto::write_frame(writer, &Response::SessionCreated { id }).await,
@@ -97,6 +105,7 @@ impl State {
                     }
                 }
             }
+            #[cfg(unix)]
             Request::SessionList => {
                 proto::write_frame(
                     writer,
@@ -106,6 +115,7 @@ impl State {
                 )
                 .await
             }
+            #[cfg(unix)]
             Request::SessionRm { id } => {
                 if self.sessions.remove(&id) {
                     proto::write_frame(writer, &Response::Done).await
@@ -120,37 +130,47 @@ impl State {
             Request::FsMkdir { path, parents } => fs::mkdir(writer, &path, parents).await,
             Request::FsRm { path, recursive } => fs::rm(writer, &path, recursive).await,
             Request::FsRename { from, to } => fs::rename(writer, &from, &to).await,
+            #[cfg(unix)]
             Request::FsPush { dest } => tree::push(&mut reader, writer, &dest).await,
+            #[cfg(unix)]
             Request::FsPull { path } => tree::pull(writer, &path).await,
+            #[cfg(unix)]
             Request::FsFind {
                 path,
                 pattern,
                 glob,
             } => find::find(&mut reader, writer, path, pattern, glob.as_deref()).await,
+            #[cfg(unix)]
             Request::FsReplace {
                 files,
                 pattern,
                 replacement,
             } => find::replace(writer, files, pattern, replacement).await,
+            #[cfg(unix)]
             Request::FsWatch { path, recursive } => {
                 watch::watch(&mut reader, writer, path, recursive).await
             }
+            #[cfg(unix)]
             Request::PtyOpen(req) => {
                 let (rx, _, feeder) = spawn_feeder(reader);
                 let res = pty::open(&self.table, now_secs(), req, rx, writer).await;
                 return finish_feeder(feeder, res).await;
             }
+            #[cfg(unix)]
             Request::PtyResize { pid, cols, rows } => {
                 pty::resize(&self.table, writer, pid, cols, rows).await
             }
+            #[cfg(unix)]
             Request::LspStart { language, root } => {
                 self.lsp.start(writer, &language, root.as_deref()).await
             }
+            #[cfg(unix)]
             Request::LspRequest { server_id } => {
                 let (rx, _, feeder) = spawn_feeder(reader);
                 let res = self.lsp.request(rx, writer, &server_id).await;
                 return finish_feeder(feeder, res).await;
             }
+            #[cfg(unix)]
             Request::LspStop { server_id } => self.lsp.stop(writer, &server_id).await,
             Request::TunUp => tun_switch(writer, "tun up", tun::up).await,
             Request::TunDown => {
@@ -165,6 +185,7 @@ impl State {
                 let res = forward::run(port, rx, gone, writer).await;
                 return finish_feeder(feeder, res).await;
             }
+            #[cfg(unix)]
             Request::GitClone {
                 url,
                 path,
@@ -183,21 +204,51 @@ impl State {
                 )
                 .await
             }
+            #[cfg(unix)]
             Request::GitStatus { path } => git::status(writer, &path).await,
+            #[cfg(unix)]
             Request::GitAdd { path, files } => git::add(writer, &path, &files).await,
+            #[cfg(unix)]
             Request::GitCommit {
                 path,
                 message,
                 author,
             } => git::commit(writer, &path, &message, &author).await,
+            #[cfg(unix)]
             Request::GitPush { path, auth } => {
                 git::net_verb(&mut reader, writer, &path, auth.as_deref(), "push").await
             }
+            #[cfg(unix)]
             Request::GitPull { path, auth } => {
                 git::net_verb(&mut reader, writer, &path, auth.as_deref(), "pull").await
             }
+            #[cfg(unix)]
             Request::GitBranch { path, action, name } => {
                 git::branch(writer, &path, action, name.as_deref()).await
+            }
+            #[cfg(windows)]
+            Request::SessionCreate { .. }
+            | Request::SessionList
+            | Request::SessionRm { .. }
+            | Request::FsPush { .. }
+            | Request::FsPull { .. }
+            | Request::FsFind { .. }
+            | Request::FsReplace { .. }
+            | Request::FsWatch { .. }
+            | Request::PtyOpen(_)
+            | Request::PtyResize { .. }
+            | Request::LspStart { .. }
+            | Request::LspRequest { .. }
+            | Request::LspStop { .. }
+            | Request::GitClone { .. }
+            | Request::GitStatus { .. }
+            | Request::GitAdd { .. }
+            | Request::GitCommit { .. }
+            | Request::GitPush { .. }
+            | Request::GitPull { .. }
+            | Request::GitBranch { .. } => {
+                proto::error_frame(writer, ErrorKind::Unimplemented, "not supported on windows")
+                    .await
             }
             Request::Stdin { .. }
             | Request::StdinClose
@@ -232,6 +283,17 @@ impl State {
             .await?;
             return Ok((reader, None));
         }
+        #[cfg(windows)]
+        if e.session.is_some() {
+            proto::error_frame(
+                writer,
+                ErrorKind::Unimplemented,
+                "sessions are not supported on windows",
+            )
+            .await?;
+            return Ok((reader, None));
+        }
+        #[cfg(unix)]
         if let Some(sid) = e.session.as_deref() {
             match self.sessions.get(sid) {
                 Some(sess) => {
@@ -255,7 +317,10 @@ impl State {
                 version: Cow::Borrowed(env!("CARGO_PKG_VERSION")),
                 uptime_secs: self.started.elapsed().as_secs(),
                 procs: self.table.len(),
+                #[cfg(unix)]
                 sessions: self.sessions.len(),
+                #[cfg(windows)]
+                sessions: 0,
             },
         )
         .await
@@ -273,10 +338,19 @@ impl State {
         pid: u32,
         signal: Option<i32>,
     ) -> std::io::Result<()> {
+        #[cfg(windows)]
+        if signal.is_some_and(|s| s != sysutil::SIGKILL) {
+            return proto::error_frame(
+                w,
+                ErrorKind::Unimplemented,
+                "signals other than kill are not supported on windows",
+            )
+            .await;
+        }
         let Some(proc) = self.table.get_or_not_found(w, pid).await? else {
             return Ok(());
         };
-        proc.signal_group(signal.unwrap_or(libc::SIGKILL));
+        proc.signal_group(signal.unwrap_or(sysutil::SIGKILL));
         proto::write_frame(w, &Response::Done).await
     }
 

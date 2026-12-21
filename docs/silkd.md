@@ -78,7 +78,7 @@ A failed verb terminates with `error {kind, message}`:
 |---|---|
 | `bad_request` | malformed frame, empty argv, invalid pattern, an exec argv or cwd the guest cannot spawn (missing, not a directory, not executable), an exec or pty `user` the guest cannot resolve (`unknown user "<name>"`, or `look up user "<name>": <errno>` when the name service itself fails) |
 | `not_found` | unknown pid/session/path, a `port_forward` port nothing listens on, a language with no LSP manifest, a guest without the `tar` or language server binary a verb spawns |
-| `unimplemented` | reserved in the protocol; no verb answers it today |
+| `unimplemented` | a verb the guest's build does not carry; only the [Windows build](#windows-build) answers it |
 | `internal` | everything else (other spawn failures, git errors, I/O) |
 
 ## Network lanes
@@ -156,3 +156,14 @@ host's side is in [guest reboots](deploy.md#guest-reboots).
   contents untouched; `dest` itself and any missing parent are created before
   the stream starts and stay behind, empty, on failure. The residual crash
   window is the merge itself, microseconds
+
+## Windows build
+
+silkd also builds for `x86_64-pc-windows-gnu` (`cargo build --release --locked --target x86_64-pc-windows-gnu` in `silkd/`). The guest needs the virtio-win viosock driver; silkd listens on the same vsock port and speaks the same frames. No image or release ships this build, and sandboxd has no Windows pool.
+
+| | |
+|---|---|
+| serves | `info`, `exec` (argv, cwd, env, stdin, exit code, detach), `kill`, `ps`, `logs`, `attach`, `fs_read`, `fs_write`, `fs_list`, `fs_stat`, `fs_mkdir`, `fs_rm`, `fs_rename`, `port_forward` |
+| answers `unimplemented` | the session verbs and an `exec` that names a `session`, `pty_open`, `pty_resize`, `fs_push`, `fs_pull`, `fs_find`, `fs_replace`, `fs_watch`, the `lsp_*` and `git_*` verbs, `kill` with a signal other than 9 |
+| differs | an `exec` with a `user` answers `bad_request`; a child inherits silkd's own environment plus the request's `env`, and no claim environment file is read; `kill` ends the process and its descendants through a job object, with exit code 137, and a descendant started before silkd assigns the job is outside it; `fs_write` ignores `mode`; `fs_stat` reports `0444` for a read-only file and `0666` otherwise |
+| absent | the loopback relays, the boot notice, and `tun_up` (an `internal` error; `tun_down` answers `done` and does nothing) |

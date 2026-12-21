@@ -4,17 +4,29 @@ use std::borrow::Cow;
 use std::io::Read;
 #[cfg(target_os = "linux")]
 use std::net::Ipv4Addr;
+#[cfg(unix)]
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
+#[cfg(unix)]
 use std::os::unix::process::ExitStatusExt;
+#[cfg(unix)]
 use std::path::PathBuf;
 use std::process::ExitStatus;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 
+#[cfg(unix)]
 use nix::fcntl::{FcntlArg, OFlag, fcntl};
+#[cfg(unix)]
 use tokio::io::unix::AsyncFd;
 use tokio::process::Command;
+
+#[cfg(unix)]
+pub const SIGKILL: i32 = libc::SIGKILL;
+/// Windows has one kill; the wire names it 9.
+#[cfg(windows)]
+pub const SIGKILL: i32 = 9;
 
 /// Forwarded into every exec that has no direct route: the loopback proxy relay is its only way out.
 const FORWARDED: [&str; 6] = [
@@ -60,6 +72,7 @@ pub fn rand_token() -> std::io::Result<String> {
 }
 
 /// Sends `sig` to the group led by `pgid`, so a command's children share its fate; ESRCH is ignored.
+#[cfg(unix)]
 pub fn signal_group(pgid: u32, sig: i32) {
     // kill(2) reads pid 0 as silkd's own process group.
     if let Ok(pgid) = libc::pid_t::try_from(pgid)
@@ -80,7 +93,7 @@ pub fn pidfd_open(pid: u32) -> Option<OwnedFd> {
     Some(unsafe { <OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(raw) })
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(unix, not(target_os = "linux")))]
 pub fn pidfd_open(_pid: u32) -> Option<OwnedFd> {
     None
 }
@@ -95,6 +108,7 @@ pub fn signal_pidfd_group(pidfd: &OwnedFd, pgid: u32, sig: i32) {
     }
 }
 
+#[cfg(unix)]
 pub fn hang_up_session(sid: u32) {
     let Ok(procs) = std::fs::read_dir("/proc") else {
         return;
@@ -158,6 +172,7 @@ pub fn align_proxy_env(cmd: &mut Command) {
 }
 
 /// Sets the command's cwd and, with a user, de-escalates onto it with the user's groups before entering cwd; returns that user's uid.
+#[cfg(unix)]
 pub fn apply_cwd_user(
     cmd: &mut Command,
     cwd: Option<&str>,
@@ -176,6 +191,7 @@ pub fn apply_cwd_user(
     Ok(Some(uid))
 }
 
+#[cfg(unix)]
 pub fn apply_owner(cmd: &mut Command, path: &str) {
     let Ok(meta) = std::fs::metadata(path) else {
         return;
@@ -189,6 +205,7 @@ pub fn apply_owner(cmd: &mut Command, path: &str) {
     }
 }
 
+#[cfg(unix)]
 pub fn start_in(cmd: &mut Command, dir: &OwnedFd) -> std::io::Result<()> {
     let dir = dir.try_clone()?;
     // SAFETY: fchdir is async-signal-safe and the hook owns `dir`, so the fd is open at every spawn.
@@ -197,6 +214,7 @@ pub fn start_in(cmd: &mut Command, dir: &OwnedFd) -> std::io::Result<()> {
 }
 
 /// Opens a pty, returning the (master, slave) fds; both are close-on-exec from birth and the master is non-blocking.
+#[cfg(unix)]
 pub fn openpty(cols: u16, rows: u16) -> std::io::Result<(OwnedFd, OwnedFd)> {
     let master = nix::pty::posix_openpt(OFlag::O_RDWR | OFlag::O_NOCTTY | OFlag::O_CLOEXEC)?;
     nix::pty::grantpt(&master)?;
@@ -212,12 +230,14 @@ pub fn openpty(cols: u16, rows: u16) -> std::io::Result<(OwnedFd, OwnedFd)> {
     Ok((master, slave))
 }
 
+#[cfg(unix)]
 pub fn watch_fd<T: AsFd + AsRawFd>(fd: T) -> std::io::Result<AsyncFd<T>> {
     // SAFETY: AsFd's I/O-safety contract keeps the raw fd open while `fd`, and so the AsyncFd, lives.
     unsafe { AsyncFd::register(fd) }.map_err(|e| e.into_parts().1)
 }
 
 /// Resizes a pty via TIOCSWINSZ on its master fd.
+#[cfg(unix)]
 pub fn set_winsize(fd: RawFd, cols: u16, rows: u16) -> std::io::Result<()> {
     let ws = libc::winsize {
         ws_row: rows,
@@ -234,6 +254,7 @@ pub fn set_winsize(fd: RawFd, cols: u16, rows: u16) -> std::io::Result<()> {
 }
 
 /// Makes the child a session leader with fd 0 as its controlling terminal.
+#[cfg(unix)]
 pub fn adopt_controlling_tty(cmd: &mut Command) {
     // SAFETY: make_controlling_tty runs only async-signal-safe syscalls, the contract for a post-fork pre_exec hook.
     unsafe {
@@ -248,6 +269,7 @@ pub fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 /// Maps a wait() status to the shell convention (128 + signal when killed).
+#[cfg(unix)]
 pub fn exit_code(status: ExitStatus) -> i32 {
     if let Some(code) = status.code() {
         return code;
@@ -258,6 +280,66 @@ pub fn exit_code(status: ExitStatus) -> i32 {
 /// Unwraps a piped child stdio handle; absent means the spawn contract broke.
 pub fn take_pipe<T>(pipe: Option<T>, name: &str) -> std::io::Result<T> {
     pipe.ok_or_else(|| std::io::Error::other(format!("child {name} not piped")))
+}
+
+#[cfg(windows)]
+pub fn exit_code(status: ExitStatus) -> i32 {
+    status.code().unwrap_or(-1)
+}
+
+#[cfg(windows)]
+pub fn apply_cwd_user(
+    cmd: &mut Command,
+    cwd: Option<&str>,
+    user: Option<&str>,
+) -> Result<Option<u32>, String> {
+    if user.is_some() {
+        return Err("user is not supported on windows".to_string());
+    }
+    if let Some(cwd) = cwd {
+        cmd.current_dir(cwd);
+    }
+    Ok(None)
+}
+
+/// Opens a job object holding the process, the Windows stand-in for its process group.
+#[cfg(windows)]
+pub fn job_open(pid: u32) -> Option<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+
+    use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
+    };
+
+    // SAFETY: OpenProcess takes no pointers.
+    let proc = unsafe { OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid) };
+    if proc.is_null() {
+        return None;
+    }
+    // SAFETY: proc is the fresh handle OpenProcess just returned, owned by nothing else.
+    let proc = unsafe { OwnedHandle::from_raw_handle(proc) };
+    // SAFETY: a null attribute block and a null name are the documented defaults.
+    let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+    if job.is_null() {
+        return None;
+    }
+    // SAFETY: job is the fresh handle CreateJobObjectW just returned, owned by nothing else.
+    let job = unsafe { OwnedHandle::from_raw_handle(job) };
+    // SAFETY: both handles are open and owned here.
+    let assigned = unsafe { AssignProcessToJobObject(job.as_raw_handle(), proc.as_raw_handle()) };
+    (assigned != 0).then_some(job)
+}
+
+/// Ends every process in the job with exit code 137, the shell's 128 + SIGKILL.
+#[cfg(windows)]
+pub fn terminate_job(job: &std::os::windows::io::OwnedHandle) {
+    use std::os::windows::io::AsRawHandle;
+
+    use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+
+    // SAFETY: job is an open job handle that outlives the call.
+    unsafe { TerminateJobObject(job.as_raw_handle(), 137) };
 }
 
 /// Opens tun device `name` with a virtio-net header leading every packet.
@@ -382,6 +464,7 @@ pub fn route_add(
     check(unsafe { libc::ioctl(sock.as_raw_fd(), libc::SIOCADDRT as _, &mut rt) })
 }
 
+#[cfg(unix)]
 pub fn set_nonblocking(fd: BorrowedFd<'_>, on: bool) -> std::io::Result<()> {
     let flags = OFlag::from_bits_retain(fcntl(fd, FcntlArg::F_GETFL)?);
     let next = if on {
@@ -395,6 +478,7 @@ pub fn set_nonblocking(fd: BorrowedFd<'_>, on: bool) -> std::io::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 pub fn write_all_fd(fd: BorrowedFd<'_>, mut buf: &[u8]) -> std::io::Result<()> {
     while !buf.is_empty() {
         match nix::unistd::write(fd, buf) {
@@ -407,6 +491,7 @@ pub fn write_all_fd(fd: BorrowedFd<'_>, mut buf: &[u8]) -> std::io::Result<()> {
 }
 
 /// Fills `buf` from blocking `fd`, failing with TimedOut once `timeout` passes.
+#[cfg(unix)]
 pub fn read_exact_fd(
     fd: BorrowedFd<'_>,
     buf: &mut [u8],
@@ -444,6 +529,7 @@ pub fn read_exact_fd(
     Ok(())
 }
 
+#[cfg(unix)]
 fn make_controlling_tty() -> std::io::Result<()> {
     // SAFETY: setsid and ioctl take no pointers, so no memory precondition applies.
     unsafe {
@@ -477,7 +563,7 @@ fn pty_name(master: &nix::pty::PtyMaster) -> nix::Result<String> {
     nix::pty::ptsname_r(master)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(unix, not(target_os = "linux")))]
 fn pty_name(master: &nix::pty::PtyMaster) -> nix::Result<String> {
     static PTSNAME: Mutex<()> = Mutex::new(());
     let _serial = lock(&PTSNAME);
@@ -585,7 +671,7 @@ fn de_escalate(
     Ok(())
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(unix, not(target_os = "linux")))]
 fn de_escalate(
     cmd: &mut Command,
     _user: &str,
@@ -600,6 +686,7 @@ fn de_escalate(
     Ok(())
 }
 
+#[cfg(unix)]
 fn lookup_user(user: &str) -> Result<(u32, u32, PathBuf), String> {
     match nix::unistd::User::from_name(user) {
         Ok(Some(pw)) => Ok((pw.uid.as_raw(), pw.gid.as_raw(), pw.dir)),
@@ -679,6 +766,7 @@ fn check(rc: libc::c_int) -> std::io::Result<()> {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
 

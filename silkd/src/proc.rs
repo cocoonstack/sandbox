@@ -2,7 +2,10 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
+#[cfg(unix)]
 use std::os::fd::{AsRawFd, OwnedFd};
+#[cfg(windows)]
+use std::os::windows::io::OwnedHandle;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use tokio::io::AsyncWrite;
@@ -35,13 +38,17 @@ impl Table {
             argv,
             detached,
             started_at_epoch_secs: now,
+            #[cfg(unix)]
             pidfd: sysutil::pidfd_open(pid),
+            #[cfg(windows)]
+            job: sysutil::job_open(pid),
             tx: OnceLock::new(),
             ring: Mutex::new(Ring {
                 buf: VecDeque::new(),
                 tags: VecDeque::new(),
             }),
             state: Mutex::new(State::Running),
+            #[cfg(unix)]
             pty_master: Mutex::new(None),
         });
         sysutil::lock(&self.inner).insert(pid, Arc::clone(&proc));
@@ -93,10 +100,14 @@ pub struct Proc {
     pub argv: Vec<String>,
     pub detached: bool,
     pub started_at_epoch_secs: u64,
+    #[cfg(unix)]
     pidfd: Option<OwnedFd>,
+    #[cfg(windows)]
+    job: Option<OwnedHandle>,
     tx: OnceLock<broadcast::Sender<Chunk>>,
     ring: Mutex<Ring>,
     state: Mutex<State>,
+    #[cfg(unix)]
     pty_master: Mutex<Option<OwnedFd>>,
 }
 
@@ -132,11 +143,13 @@ impl Proc {
     }
 
     /// Records a pty master fd so `resize` can reach it.
+    #[cfg(unix)]
     pub fn set_pty_master(&self, fd: OwnedFd) {
         *sysutil::lock(&self.pty_master) = Some(fd);
     }
 
     /// Resizes the pty's window; errors if this proc is a plain exec.
+    #[cfg(unix)]
     pub fn resize(&self, cols: u16, rows: u16) -> std::io::Result<()> {
         match &*sysutil::lock(&self.pty_master) {
             Some(fd) => sysutil::set_winsize(fd.as_raw_fd(), cols, rows),
@@ -147,12 +160,22 @@ impl Proc {
         }
     }
 
+    #[cfg(unix)]
     pub fn signal_group(&self, sig: i32) {
         match &self.pidfd {
             #[cfg(target_os = "linux")]
             Some(fd) => sysutil::signal_pidfd_group(fd, self.pid, sig),
             _ if self.exit_code().is_none() => sysutil::signal_group(self.pid, sig),
             _ => {}
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn signal_group(&self, _sig: i32) {
+        if let Some(job) = &self.job
+            && self.exit_code().is_none()
+        {
+            sysutil::terminate_job(job);
         }
     }
 

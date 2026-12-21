@@ -4,7 +4,9 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 use std::sync::Arc;
 
 use silkd::server::State;
-use silkd::{imds, net_egress, session, vsock};
+#[cfg(unix)]
+use silkd::session;
+use silkd::{imds, net_egress, vsock};
 
 const DEFAULT_PORT: u32 = 2048;
 
@@ -16,6 +18,7 @@ async fn main() {
         .unwrap_or(DEFAULT_PORT);
 
     let state = Arc::new(State::new());
+    #[cfg(unix)]
     tokio::spawn(session::reap_loop(
         state.sessions.clone(),
         session::IDLE_TTL,
