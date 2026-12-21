@@ -1,7 +1,7 @@
 //! Windows vsock listener over the virtio-win viosock Winsock provider; socket I/O runs on blocking threads, since tokio's selector refuses a viosock socket.
 
 use std::io;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
@@ -10,7 +10,8 @@ use tokio::sync::mpsc;
 use windows_sys::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation};
 use windows_sys::Win32::Networking::WinSock::{
     INVALID_SOCKET, SD_BOTH, SD_SEND, SOCK_STREAM, SOCKADDR, SOCKET, SOCKET_ERROR, WSADATA,
-    WSAGetLastError, WSAStartup, accept, bind, closesocket, listen, recv, send, shutdown, socket,
+    WSAGetLastError, WSAStartup, accept, bind, closesocket, connect, listen, recv, send, shutdown,
+    socket,
 };
 
 use crate::server::State;
@@ -23,6 +24,8 @@ const WINSOCK_2_2: u16 = 0x0202;
 const BACKLOG: i32 = 32;
 const CHUNK: usize = 64 * 1024;
 
+static WINSOCK: OnceLock<i32> = OnceLock::new();
+
 /// `struct sockaddr_vm`: the driver reads these 16 bytes at these offsets.
 #[repr(C)]
 struct SockaddrVm {
@@ -34,16 +37,31 @@ struct SockaddrVm {
     zero: [u8; 3],
 }
 
+impl SockaddrVm {
+    fn new(cid: u32, port: u32) -> Self {
+        Self {
+            family: AF_VSOCK as u16,
+            reserved: 0,
+            port,
+            cid,
+            flags: 0,
+            zero: [0; 3],
+        }
+    }
+}
+
 struct Sock(SOCKET);
 
 impl Sock {
-    fn listen(port: u32) -> io::Result<Self> {
-        // SAFETY: WSADATA is plain data and all-zero is a valid value.
-        let mut data: WSADATA = unsafe { std::mem::zeroed() };
-        // SAFETY: data is a live WSADATA the call fills.
-        let rc = unsafe { WSAStartup(WINSOCK_2_2, &mut data) };
-        if rc != 0 {
-            return Err(io::Error::from_raw_os_error(rc));
+    fn open() -> io::Result<Self> {
+        let started = *WINSOCK.get_or_init(|| {
+            // SAFETY: WSADATA is plain data and all-zero is a valid value.
+            let mut data: WSADATA = unsafe { std::mem::zeroed() };
+            // SAFETY: data is a live WSADATA the call fills.
+            unsafe { WSAStartup(WINSOCK_2_2, &mut data) }
+        });
+        if started != 0 {
+            return Err(io::Error::from_raw_os_error(started));
         }
         // SAFETY: socket takes no pointers.
         let raw = unsafe { socket(AF_VSOCK, SOCK_STREAM, 0) };
@@ -52,14 +70,12 @@ impl Sock {
         }
         let sock = Self(raw);
         sock.no_inherit();
-        let addr = SockaddrVm {
-            family: AF_VSOCK as u16,
-            reserved: 0,
-            port,
-            cid: VMADDR_CID_ANY,
-            flags: 0,
-            zero: [0; 3],
-        };
+        Ok(sock)
+    }
+
+    fn listen(port: u32) -> io::Result<Self> {
+        let sock = Self::open()?;
+        let addr = SockaddrVm::new(VMADDR_CID_ANY, port);
         // SAFETY: addr is an initialized sockaddr_vm and the length passed is its size.
         let rc = unsafe {
             bind(
@@ -71,6 +87,21 @@ impl Sock {
         check(rc)?;
         // SAFETY: listen takes no pointers.
         check(unsafe { listen(sock.0, BACKLOG) })?;
+        Ok(sock)
+    }
+
+    fn connect(cid: u32, port: u32) -> io::Result<Self> {
+        let sock = Self::open()?;
+        let addr = SockaddrVm::new(cid, port);
+        // SAFETY: addr is an initialized sockaddr_vm and the length passed is its size.
+        let rc = unsafe {
+            connect(
+                sock.0,
+                (&raw const addr).cast::<SOCKADDR>(),
+                size_of::<SockaddrVm>() as i32,
+            )
+        };
+        check(rc)?;
         Ok(sock)
     }
 
@@ -141,9 +172,17 @@ pub async fn serve(port: u32, state: Arc<State>) -> io::Result<()> {
         .spawn(move || accept_loop(&listener, &tx))?;
     while let Some(sock) = rx.recv().await {
         let state = Arc::clone(&state);
-        tokio::spawn(async move { handle(&state, blocking_stream(sock)).await });
+        tokio::spawn(async move { handle(&state, blocking_stream(sock, false)).await });
     }
     Err(io::Error::other("vsock accept thread ended"))
+}
+
+/// Dials the host on `port` and bridges the connection like an accepted one.
+pub(crate) async fn dial_host(port: u32) -> io::Result<DuplexStream> {
+    let sock = tokio::task::spawn_blocking(move || Sock::connect(VMADDR_CID_HOST, port))
+        .await
+        .map_err(io::Error::other)??;
+    Ok(blocking_stream(sock, true))
 }
 
 fn accept_loop(listener: &Sock, tx: &mpsc::Sender<Sock>) {
@@ -172,8 +211,8 @@ async fn handle(state: &State, conn: DuplexStream) {
     }
 }
 
-/// Bridges the socket to the async handlers through one blocking reader and one blocking writer thread; both are detached and end with the connection.
-fn blocking_stream(sock: Sock) -> DuplexStream {
+/// Bridges the socket to the async handlers through one blocking reader and one blocking writer thread; both are detached and end with the connection. With `half_close` the peer may still send after this side has finished.
+fn blocking_stream(sock: Sock, half_close: bool) -> DuplexStream {
     let (conn, bridge) = tokio::io::duplex(CHUNK);
     let (mut from_peer, mut to_peer) = tokio::io::split(bridge);
     let handle = Handle::current();
@@ -197,7 +236,9 @@ fn blocking_stream(sock: Sock) -> DuplexStream {
             }
         }
         writer.shutdown(SD_SEND);
-        writer.shutdown(SD_BOTH);
+        if !half_close {
+            writer.shutdown(SD_BOTH);
+        }
     });
     conn
 }

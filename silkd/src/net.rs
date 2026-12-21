@@ -6,17 +6,23 @@ use std::sync::LazyLock;
 use std::sync::atomic::{AtomicI8, Ordering};
 
 /// File the host writes with its lane verdict, `relay` or `direct`; on the root filesystem so a guest reboot keeps it.
+#[cfg(unix)]
 const LANE_FILE: &str = "/etc/silkd-lane";
+#[cfg(windows)]
+const LANE_FILE: &str = r"C:\ProgramData\silkd\lane";
 
 /// The lane file's verdict once read: -1 not yet present, 0 direct, 1 relay.
 static LANE: AtomicI8 = AtomicI8::new(-1);
 /// Probed once: the NIC set is fixed for the guest's life.
+#[cfg(unix)]
 static DEVICE_BACKED: LazyLock<bool> = LazyLock::new(|| {
     let Ok(entries) = std::fs::read_dir("/sys/class/net") else {
         return true;
     };
     entries.flatten().any(|e| e.path().join("device").exists())
 });
+#[cfg(windows)]
+static DEVICE_BACKED: LazyLock<bool> = LazyLock::new(crate::sysutil::has_physical_nic);
 /// SILKD_NET decoded once: operator config, fixed at service start.
 static SILKD_NET: LazyLock<Option<bool>> =
     LazyLock::new(|| match std::env::var("SILKD_NET").as_deref() {

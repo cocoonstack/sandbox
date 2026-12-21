@@ -68,6 +68,8 @@ where
         cmd.envs(sysutil::base_env().iter().copied());
         cmd.envs(claim.iter().map(|(k, v)| (*k, &**v)));
     }
+    #[cfg(windows)]
+    sysutil::align_proxy_env(&mut cmd);
     cmd.envs(&req.env);
     if let Err(e) = sysutil::apply_cwd_user(&mut cmd, req.cwd.as_deref(), req.user.as_deref()) {
         return proto::error_frame(out, ErrorKind::BadRequest, e).await;
