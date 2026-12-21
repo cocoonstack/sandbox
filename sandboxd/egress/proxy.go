@@ -425,7 +425,8 @@ func (p *Proxy) relay(w http.ResponseWriter, r *http.Request, ev Event, rule Rul
 	ev.Injected, sc = p.inject(rule, out, ev.Host, mitm)
 	if sc != nil {
 		// The scrub needs the whole body uncompressed.
-		for _, h := range []string{"Accept-Encoding", "Range", "If-Range"} {
+		out.Header.Set("Accept-Encoding", "identity")
+		for _, h := range []string{"Range", "If-Range"} {
 			out.Header.Del(h)
 		}
 	}
@@ -454,6 +455,13 @@ func (p *Proxy) relay(w http.ResponseWriter, r *http.Request, ev Event, rule Rul
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if sc != nil {
+		if coding := strings.Join(resp.Header.Values("Content-Encoding"), ","); coding != "" && !strings.EqualFold(coding, "identity") {
+			t.closeIfUploading(w.Header())
+			http.Error(w, "egress: the origin sent a coded body on a request that carries a credential", http.StatusBadGateway)
+			return
+		}
+	}
 	maps.Copy(w.Header(), resp.Header)
 	stripHop(w.Header())
 	var src io.Reader = resp.Body

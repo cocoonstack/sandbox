@@ -524,10 +524,12 @@ changed: resend it, and the resend replaces the row.
   paging link, an echoed query. On a request that carried a `query`
   credential, its value, as sent, query- or path-escaped, or with `/` written
   `\/` as JSON may, reaches the guest as the placeholder in every
-  response header and in the response body. The proxy drops the guest's
-  `Accept-Encoding`, `Range` and `If-Range` on such a request, so it reads the
-  whole body uncompressed, and streams it holding back only a tail that may
-  begin a match, so event streams stay live. A value the origin transforms
+  response header and in the response body. On such a request the proxy asks
+  the origin for an uncoded body (`Accept-Encoding: identity`) and drops
+  `Range` and `If-Range`. A response that still carries a `Content-Encoding`
+  gets a 502, because a coded body cannot be scrubbed. The proxy streams the
+  body holding back only a tail that may begin a match, so event streams stay
+  live. A value the origin transforms
   otherwise is beyond the scrub, such as the JSON escape of a quote, backslash
   or tab inside a value, and so is a value the origin stored earlier
   and returns on a later request that carries no credential: the scrub covers
