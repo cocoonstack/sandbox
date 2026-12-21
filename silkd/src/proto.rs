@@ -171,6 +171,9 @@ pub enum Request {
     },
     TunUp,
     TunDown,
+    Resume {
+        unix_ms: u64,
+    },
     Data {
         #[serde(with = "b64")]
         data: Vec<u8>,
@@ -246,6 +249,8 @@ pub enum Response {
         uptime_secs: u64,
         procs: usize,
         sessions: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        os: Option<Cow<'static, str>>,
     },
     Procs {
         procs: Vec<ProcInfo>,
@@ -847,9 +852,31 @@ mod tests {
             seen += 1;
         }
         assert_eq!(
-            seen, 63,
+            seen, 65,
             "fixture corpus: adding a verb means adding its fixture"
         );
+    }
+
+    #[test]
+    fn info_os_is_optional_on_the_wire() {
+        let read = |name: &str| -> Option<String> {
+            let raw = std::fs::read(format!("{FIXTURES_DIR}/{name}")).expect("fixture");
+            match serde_json::from_slice::<Response>(&raw).expect("parse") {
+                Response::Info { os, .. } => os.map(Cow::into_owned),
+                other => panic!("wrong variant: {other:?}"),
+            }
+        };
+        assert_eq!(read("resp_info.json").as_deref(), Some("linux"));
+        assert_eq!(read("resp_info_legacy.json"), None);
+    }
+
+    #[test]
+    fn resume_carries_the_snapshot_clock_in_milliseconds() {
+        let raw = std::fs::read(format!("{FIXTURES_DIR}/req_resume.json")).expect("fixture");
+        match serde_json::from_slice::<Request>(&raw).expect("parse") {
+            Request::Resume { unix_ms } => assert_eq!(unix_ms, 1_735_689_600_000),
+            other => panic!("wrong variant: {other:?}"),
+        }
     }
 
     #[test]

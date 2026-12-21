@@ -58,8 +58,8 @@ func TestFixtureCorpusRoundTrips(t *testing.T) {
 		seen++
 	}
 
-	if seen != 63 {
-		t.Fatalf("fixture corpus: %d frames, want exactly 63", seen)
+	if seen != 65 {
+		t.Fatalf("fixture corpus: %d frames, want exactly 65", seen)
 	}
 }
 
@@ -155,6 +155,35 @@ func TestUnknownFieldsIgnored(t *testing.T) {
 	}
 	if got := req.(*Exec).Argv; len(got) != 1 || got[0] != "echo" {
 		t.Errorf("got argv %v", got)
+	}
+}
+
+func TestInfoOSIsOptional(t *testing.T) {
+	for _, tt := range []struct {
+		fixture string
+		want    string
+	}{
+		{"resp_info.json", "linux"},
+		{"resp_info_legacy.json", ""},
+	} {
+		raw, err := os.ReadFile(filepath.Join(fixtureDir, tt.fixture))
+		if err != nil {
+			t.Fatalf("%s: %v", tt.fixture, err)
+		}
+		resp, err := DecodeResponse(raw)
+		if err != nil {
+			t.Fatalf("%s: decode: %v", tt.fixture, err)
+		}
+		if got := resp.(*InfoResp).OS; got != tt.want {
+			t.Errorf("%s: OS = %q, want %q", tt.fixture, got, tt.want)
+		}
+	}
+	resp, err := DecodeResponse([]byte(`{"type":"info","version":"0.1.0","uptime_secs":1,"procs":0,"sessions":0,"os":"windows","future_field":1}`))
+	if err != nil {
+		t.Fatalf("decode with an unknown field: %v", err)
+	}
+	if got := resp.(*InfoResp).OS; got != "windows" {
+		t.Errorf("OS = %q, want windows", got)
 	}
 }
 

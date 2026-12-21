@@ -377,6 +377,171 @@ pub fn terminate_job(job: &std::os::windows::io::OwnedHandle) {
     unsafe { TerminateJobObject(job.as_raw_handle(), 137) };
 }
 
+/// Sets the system clock to `unix_ms` after enabling the privilege that allows it.
+#[cfg(windows)]
+pub fn set_system_time(unix_ms: u64) -> std::io::Result<()> {
+    use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows_sys::Win32::Security::SE_SYSTEMTIME_NAME;
+    use windows_sys::Win32::System::SystemInformation::SetSystemTime;
+    use windows_sys::Win32::System::Time::FileTimeToSystemTime;
+
+    let ticks = filetime_from_unix_ms(unix_ms).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "time out of range")
+    })?;
+    enable_privilege(SE_SYSTEMTIME_NAME)?;
+    let file_time = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    let mut time = SYSTEMTIME {
+        wYear: 0,
+        wMonth: 0,
+        wDayOfWeek: 0,
+        wDay: 0,
+        wHour: 0,
+        wMinute: 0,
+        wSecond: 0,
+        wMilliseconds: 0,
+    };
+    // SAFETY: file_time and time are live locals the call reads and fills.
+    if unsafe { FileTimeToSystemTime(&file_time, &mut time) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: time is an initialized SYSTEMTIME in UTC.
+    if unsafe { SetSystemTime(&time) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn enable_privilege(name: windows_sys::core::PCWSTR) -> std::io::Result<()> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+
+    use windows_sys::Win32::Foundation::{ERROR_NOT_ALL_ASSIGNED, LUID};
+    use windows_sys::Win32::Security::{
+        AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED,
+        TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    let mut raw = std::ptr::null_mut();
+    // SAFETY: the pseudo handle is always valid and raw is a live local the call fills.
+    if unsafe {
+        OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+            &mut raw,
+        )
+    } == 0
+    {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: raw is a new token handle that nothing else owns.
+    let token = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let mut luid = LUID {
+        LowPart: 0,
+        HighPart: 0,
+    };
+    // SAFETY: name is a NUL-terminated wide string and luid is a live local.
+    if unsafe { LookupPrivilegeValueW(std::ptr::null(), name, &mut luid) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let state = TOKEN_PRIVILEGES {
+        PrivilegeCount: 1,
+        Privileges: [LUID_AND_ATTRIBUTES {
+            Luid: luid,
+            Attributes: SE_PRIVILEGE_ENABLED,
+        }],
+    };
+    // SAFETY: token is an open token with adjust access and state is a live TOKEN_PRIVILEGES.
+    let adjusted = unsafe {
+        AdjustTokenPrivileges(
+            token.as_raw_handle(),
+            0,
+            &state,
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    let err = std::io::Error::last_os_error();
+    if adjusted == 0 || err.raw_os_error() == Some(ERROR_NOT_ALL_ASSIGNED as i32) {
+        return Err(std::io::Error::new(
+            err.kind(),
+            format!("enable privilege: {err}"),
+        ));
+    }
+    Ok(())
+}
+
+/// Creates this OS boot's marker key and returns a fresh boot id, or `None` when the key already exists. The key is volatile, so a reboot removes it and a silkd restart keeps it.
+#[cfg(windows)]
+pub fn claim_boot_id() -> std::io::Result<Option<String>> {
+    use windows_sys::Win32::System::Registry::{
+        HKEY, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY, REG_CREATED_NEW_KEY,
+        REG_OPTION_VOLATILE, RegCloseKey, RegCreateKeyExW,
+    };
+
+    let path: Vec<u16> = r"SOFTWARE\silkd\boot"
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+    let mut key: HKEY = std::ptr::null_mut();
+    let mut disposition = 0;
+    // SAFETY: path is NUL-terminated, the optional pointers are null and key and disposition are live locals.
+    let rc = unsafe {
+        RegCreateKeyExW(
+            HKEY_LOCAL_MACHINE,
+            path.as_ptr(),
+            0,
+            std::ptr::null(),
+            REG_OPTION_VOLATILE,
+            KEY_READ | KEY_WOW64_64KEY,
+            std::ptr::null(),
+            &mut key,
+            &mut disposition,
+        )
+    };
+    if rc != 0 {
+        return Err(std::io::Error::from_raw_os_error(rc as i32));
+    }
+    // SAFETY: key was opened by the call above and is closed once.
+    unsafe { RegCloseKey(key) };
+    if disposition != REG_CREATED_NEW_KEY {
+        return Ok(None);
+    }
+    let mut bytes = [0u8; 16];
+    if !fill_random(&mut bytes) {
+        return Err(std::io::Error::other("no entropy source for a boot id"));
+    }
+    Ok(Some(uuid_v4(bytes)))
+}
+
+/// Formats 16 random bytes as a version 4 UUID.
+#[cfg(any(windows, test))]
+fn uuid_v4(mut b: [u8; 16]) -> String {
+    b[6] = b[6] & 0x0f | 0x40;
+    b[8] = b[8] & 0x3f | 0x80;
+    let h = u128::from_be_bytes(b);
+    format!(
+        "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
+        h >> 96,
+        (h >> 80) & 0xffff,
+        (h >> 64) & 0xffff,
+        (h >> 48) & 0xffff,
+        h & 0xffff_ffff_ffff
+    )
+}
+
+/// The FILETIME tick count (100 ns since 1601) of `unix_ms`, or `None` when it overflows.
+#[cfg(any(windows, test))]
+fn filetime_from_unix_ms(unix_ms: u64) -> Option<u64> {
+    unix_ms
+        .checked_mul(10_000)?
+        .checked_add(116_444_736_000_000_000)
+}
+
 /// Opens tun device `name` with a virtio-net header leading every packet.
 #[cfg(target_os = "linux")]
 pub fn tun_open(name: &str) -> std::io::Result<OwnedFd> {
@@ -585,6 +750,25 @@ fn fill_random(b: &mut [u8]) -> bool {
         // SAFETY: getrandom writes at most b.len() bytes into b's live buffer.
         let n = unsafe { libc::getrandom(b.as_mut_ptr().cast(), b.len(), libc::GRND_NONBLOCK) };
         if n == b.len() as isize {
+            return true;
+        }
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Security::Cryptography::{
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
+        };
+
+        // SAFETY: BCryptGenRandom writes b.len() bytes into b's live buffer and the null algorithm selects the system RNG.
+        let status = unsafe {
+            BCryptGenRandom(
+                std::ptr::null_mut(),
+                b.as_mut_ptr(),
+                b.len() as u32,
+                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+            )
+        };
+        if status == 0 {
             return true;
         }
     }
@@ -911,5 +1095,48 @@ mod tests {
         let (uid, _, home) = lookup_user("root").expect("root must exist");
         assert_eq!(uid, 0);
         assert!(!home.as_os_str().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod portable_tests {
+    use super::{filetime_from_unix_ms, uuid_v4};
+
+    #[test]
+    fn uuid_v4_sets_the_version_and_variant_bits() {
+        assert_eq!(uuid_v4([0xff; 16]), "ffffffff-ffff-4fff-bfff-ffffffffffff");
+        assert_eq!(uuid_v4([0; 16]), "00000000-0000-4000-8000-000000000000");
+        let id = uuid_v4(*b"0123456789abcdef");
+        assert_eq!(id.len(), 36);
+        assert_eq!(id.matches('-').count(), 4);
+        assert_eq!(&id[14..15], "4");
+    }
+
+    #[test]
+    fn filetime_counts_from_1601_in_100_ns_ticks() {
+        assert_eq!(filetime_from_unix_ms(0), Some(116_444_736_000_000_000));
+        assert_eq!(
+            filetime_from_unix_ms(1_735_689_600_000),
+            Some(133_801_632_000_000_000)
+        );
+        assert_eq!(filetime_from_unix_ms(u64::MAX), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_request_env_key_replaces_a_claim_key_of_another_case() {
+        let mut cmd = std::process::Command::new("cmd");
+        cmd.envs(
+            super::parse_env_file("Path=\"claim\"\n")
+                .iter()
+                .map(|(k, v)| (*k, &**v)),
+        );
+        cmd.envs([("PATH", "request")]);
+        let paths: Vec<_> = cmd
+            .get_envs()
+            .filter(|(k, _)| k.eq_ignore_ascii_case("path"))
+            .collect();
+        assert_eq!(paths.len(), 1);
+        assert_eq!(paths[0].1, Some(std::ffi::OsStr::new("request")));
     }
 }

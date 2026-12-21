@@ -13,7 +13,7 @@ filesystem on vsock port 2051.
 
 Most users never speak the protocol directly — the [Go SDK](sdk.md) and
 [Python SDK](sdk-python.md) cover every verb except `info` and
-`tun_up`/`tun_down`, which sandboxd sends. This page is the wire
+`tun_up`/`tun_down`/`resume`, which sandboxd sends. This page is the wire
 reference for other clients and for debugging.
 
 ## Protocol
@@ -67,8 +67,9 @@ cannot parse fails CI.
 | git | `git_clone {url, path, branch?, depth?, auth?}` / `git_status {path}` / `git_add {path, files}` / `git_commit {path, message, author}` / `git_push {path, auth?}` / `git_pull {path, auth?}` / `git_branch {path, action, name?}` | `git_status_result` (porcelain v2), `git_commit_result{hash}`, `git_branches{current, branches}` for `git_branch {action: "list"}`; every other verb terminates with `done`. A status past about 1 MiB of entries carries `truncated: true` with the head of the list, so one frame never exceeds the cap. `auth` is injected as an in-memory header, never written to guest disk |
 | port | `port_forward {port}` | relays guest TCP 127.0.0.1:port over this connection: `ready` once connected, then `data` both ways. Each direction ends on its own: `data_end` half-closes the guest socket, `done` reports the guest closing its write side, and the RPC ends once both have. A client that drops the connection, with or without a `data_end`, ends the relay: silkd closes the guest socket once the `data` that client already sent is written to it. Works on both lanes — the no-network lane's only way in |
 | lsp | `lsp_start {language, root?}` / `lsp_request {server_id}` / `lsp_stop {server_id}` | a broker for the language server a flavor image ships: `lsp_start` spawns the argv named in `/etc/silkd/lsp.d/<language>` (absent on the base image → `not_found` naming the manifest path a flavor provides) and answers `lsp_started{server_id}`; `lsp_request` attaches the JSON-RPC byte stream (`ready`, then `data` both ways — silkd pipes bytes, it never parses LSP; `data_end` half-closes the server's stdin) and the stream ending reaps the server (v1 single-shot); `lsp_stop` kills it early, and a server nothing attaches within 5 minutes is reaped |
+| resume | `resume {unix_ms}` | `done`. The host sends it after a restore. The [Windows build](#windows-build) sets the system clock to `unix_ms` (milliseconds since the Unix epoch) and then interrupts every vsock connection that existed before the one carrying the frame; any other guest answers `unimplemented` |
 | tun | `tun_up` / `tun_down` | the [advanced network mode](advanced-network.md) switch: `tun_up` creates `tun0` and starts its packet stream on vsock 2051, `tun_down` removes `tun0` and its routes; both answer `done`, `tun_up` an `error` when `tun0` cannot be created. Advisory: the host enforces |
-| misc | `info` | `info{version, uptime_secs, procs, sessions}` — sandboxd uses it for readiness; there is no public SDK method. Distinct from the control plane's `GET /v1/info`, which reports node pools and claims |
+| misc | `info` | `info{version, uptime_secs, procs, sessions, os}` — `os` is the guest's `std::env::consts::OS` (`linux`, `windows`) and is absent from a silkd that predates it; sandboxd uses it for readiness; there is no public SDK method. Distinct from the control plane's `GET /v1/info`, which reports node pools and claims |
 
 ## Error kinds
 
@@ -139,7 +140,7 @@ for one byte back, 2 s at most in all. A refused dial, a timeout or a short
 read is logged to stderr, and silkd serves anyway. The marker is on tmpfs, so
 a silkd restart in the same boot sends nothing and a reboot sends again; a
 clone restores its golden's memory, marker included, and sends nothing. The
-host's side is in [guest reboots](deploy.md#guest-reboots).
+host's side is in [guest reboots](deploy.md#guest-reboots). The Windows build sends the same notice with a random UUID, once per OS boot: it creates the volatile registry key `HKLM\SOFTWARE\silkd\boot` and sends only when the call created it, so a silkd restart in the same boot sends nothing and a reboot sends again.
 
 ## Limits
 
@@ -165,8 +166,9 @@ silkd also builds for `x86_64-pc-windows-gnu` (`cargo build --release --locked -
 |---|---|
 | serves | `info`, `exec` (argv, cwd, env, stdin, exit code, detach), `kill`, `ps`, `logs`, `attach`, `fs_read`, `fs_write`, `fs_list`, `fs_stat`, `fs_mkdir`, `fs_rm`, `fs_rename`, `port_forward`, `tun_up` and `tun_down` ([Wintun](#windows-tun0)), and the four relay listeners: `127.0.0.1:3128` (host vsock 2049), `127.0.0.1:1080` (2050), and `127.0.0.153:53` over TCP (2052) and UDP (2053) |
 | answers `unimplemented` | the session verbs and an `exec` that names a `session`, `pty_open`, `pty_resize`, `fs_push`, `fs_pull`, `fs_find`, `fs_replace`, `fs_watch`, the `lsp_*` and `git_*` verbs, `kill` with a signal other than 9 |
-| differs | an `exec` with a `user` answers `bad_request`; a child inherits silkd's own environment plus the request's `env`, and no claim environment file is read; `kill` ends the process and its descendants through a job object, with exit code 137; `fs_write` ignores `mode`; `fs_stat` reports `0444` for a read-only file and `0666` otherwise; there is no adapter probe: the lane verdict file `/etc/silkd-lane` (on the current drive) alone decides, a `direct` verdict routes directly, a `relay` verdict or no verdict does not, and `SILKD_NET` overrides it (`none` always, `egress` when no verdict exists); an `exec` keeps the proxy variables of silkd's own environment where nothing routes directly, and drops them where the lane routes directly unless the request's `env` sets them |
-| absent | the boot notice |
+| differs | an `exec` with a `user` answers `bad_request`; a child inherits silkd's own environment, then the [claim env](#claim-env) file `\run\silkd.env` on the current drive, then the request's `env` (names compare case-insensitively, so a request `PATH` replaces a claim `Path`); `kill` ends the process and its descendants through a job object, with exit code 137; `fs_write` ignores `mode`; `fs_stat` reports `0444` for a read-only file and `0666` otherwise; there is no adapter probe: the lane verdict file `/etc/silkd-lane` (on the current drive) alone decides, a `direct` verdict routes directly, a `relay` verdict or no verdict does not, and `SILKD_NET` overrides it (`none` always, `egress` when no verdict exists); an `exec` keeps the proxy variables of silkd's own environment where nothing routes directly, and drops them where the lane routes directly unless the request's `env` sets them |
+| adds | `resume`; the [boot notice](#boot-notice), marked by a volatile registry key `HKLM\SOFTWARE\silkd\boot`, created once per OS boot, instead of a marker file and the kernel boot id |
+| guest paths | every Linux path silkd reads or writes resolves on the current drive: `/run/silkd.env`, `/etc/silkd-lane`, `/run/silkd/instance-metadata.json`. silkd creates `\run` and `\etc` at start and logs, then continues, when it cannot. The instance-metadata responder binds `169.254.169.254:80` once at start; when that address is not assigned yet it stays off until silkd restarts |
 
 ### Windows tun0
 

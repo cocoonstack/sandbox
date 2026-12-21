@@ -74,6 +74,7 @@ where
     {
         cmd.creation_flags(CREATE_SUSPENDED);
         sysutil::align_proxy_env(&mut cmd);
+        sysutil::apply_claim_env(&mut cmd);
     }
     cmd.envs(&req.env);
     if let Err(e) = sysutil::apply_cwd_user(&mut cmd, req.cwd.as_deref(), req.user.as_deref()) {

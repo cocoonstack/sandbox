@@ -1,7 +1,8 @@
 //! Windows vsock listener over the virtio-win viosock Winsock provider; socket I/O runs on blocking threads, since tokio's selector refuses a viosock socket.
 
+use std::collections::BTreeMap;
 use std::io;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
@@ -26,6 +27,42 @@ const BACKLOG: i32 = 32;
 const CHUNK: usize = 64 * 1024;
 
 static WINSOCK: OnceLock<i32> = OnceLock::new();
+/// Every accepted or dialed socket that is still open, so `resume` can cut the ones a restore left half-open.
+static LIVE: Mutex<Live> = Mutex::new(Live {
+    next: 1,
+    socks: BTreeMap::new(),
+});
+
+tokio::task_local! {
+    static CONN: u64;
+}
+
+/// Raw handles by creation order; it never owns a socket, and `Sock::drop` removes its entry before it closes the handle.
+struct Live {
+    next: u64,
+    socks: BTreeMap<u64, SOCKET>,
+}
+
+fn live() -> MutexGuard<'static, Live> {
+    LIVE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Live {
+    fn track(&mut self, raw: SOCKET) -> u64 {
+        let seq = self.next;
+        self.next += 1;
+        self.socks.insert(seq, raw);
+        seq
+    }
+
+    fn untrack(&mut self, seq: u64) {
+        self.socks.remove(&seq);
+    }
+
+    fn older_than(&self, seq: u64) -> impl Iterator<Item = SOCKET> {
+        self.socks.range(..seq).map(|(_, &raw)| raw)
+    }
+}
 
 /// `struct sockaddr_vm`: the driver reads these 16 bytes at these offsets.
 #[repr(C)]
@@ -51,7 +88,8 @@ impl SockaddrVm {
     }
 }
 
-pub(crate) struct Sock(SOCKET);
+/// A blocking viosock socket; the second field is its `LIVE` sequence number, 0 for a listener.
+pub(crate) struct Sock(SOCKET, u64);
 
 impl Sock {
     fn open() -> io::Result<Self> {
@@ -69,7 +107,7 @@ impl Sock {
         if raw == INVALID_SOCKET {
             return Err(last_error());
         }
-        let sock = Self(raw);
+        let sock = Self(raw, 0);
         sock.no_inherit();
         Ok(sock)
     }
@@ -93,7 +131,7 @@ impl Sock {
 
     /// Connects to `port` on `cid`, blocking the calling thread.
     pub(crate) fn connect(cid: u32, port: u32) -> io::Result<Self> {
-        let sock = Self::open()?;
+        let sock = Self::open()?.tracked();
         let addr = SockaddrVm::new(cid, port);
         // SAFETY: addr is an initialized sockaddr_vm and the length passed is its size.
         let rc = unsafe {
@@ -116,7 +154,7 @@ impl Sock {
         if raw == INVALID_SOCKET {
             return Err(last_error());
         }
-        let conn = Self(raw);
+        let conn = Self(raw, 0).tracked();
         conn.no_inherit();
         Ok((conn, addr.cid))
     }
@@ -172,9 +210,12 @@ impl Sock {
 
     /// Wakes a call blocked on this socket in another thread: shuts both directions, then cancels pending I/O.
     pub(crate) fn interrupt(&self) {
-        self.shutdown(SD_BOTH);
-        // SAFETY: the socket is an open handle owned by self and a null overlapped cancels every pending call.
-        unsafe { CancelIoEx(self.0 as HANDLE, std::ptr::null()) };
+        interrupt_raw(self.0);
+    }
+
+    fn tracked(mut self) -> Self {
+        self.1 = live().track(self.0);
+        self
     }
 
     /// A child spawned for an exec must not keep the connection open.
@@ -186,9 +227,24 @@ impl Sock {
 
 impl Drop for Sock {
     fn drop(&mut self) {
+        if self.1 != 0 {
+            live().untrack(self.1);
+        }
         // SAFETY: closesocket takes no pointers and self owns the socket.
         unsafe { closesocket(self.0) };
     }
+}
+
+/// Interrupts every vsock socket created before the connection carrying the current request; that connection and later ones stay.
+pub(crate) fn interrupt_earlier() -> io::Result<()> {
+    let current = CONN
+        .try_with(|seq| *seq)
+        .map_err(|_| io::Error::other("no vsock connection in scope"))?;
+    let live = live();
+    for raw in live.older_than(current) {
+        interrupt_raw(raw);
+    }
+    Ok(())
 }
 
 pub async fn serve(port: u32, state: Arc<State>) -> io::Result<()> {
@@ -199,7 +255,10 @@ pub async fn serve(port: u32, state: Arc<State>) -> io::Result<()> {
         .spawn(move || accept_loop(&listener, &tx))?;
     while let Some(sock) = rx.recv().await {
         let state = Arc::clone(&state);
-        tokio::spawn(async move { handle(&state, blocking_stream(sock, false)).await });
+        let seq = sock.1;
+        tokio::spawn(CONN.scope(seq, async move {
+            handle(&state, blocking_stream(sock, false)).await
+        }));
     }
     Err(io::Error::other("vsock accept thread ended"))
 }
@@ -228,6 +287,13 @@ fn accept_loop(listener: &Sock, tx: &mpsc::Sender<Sock>) {
             }
         }
     }
+}
+
+fn interrupt_raw(raw: SOCKET) {
+    // SAFETY: shutdown takes no pointers.
+    unsafe { shutdown(raw, SD_BOTH) };
+    // SAFETY: raw is an open socket handle and a null overlapped cancels every pending call.
+    unsafe { CancelIoEx(raw as HANDLE, std::ptr::null()) };
 }
 
 async fn handle(state: &State, conn: DuplexStream) {
@@ -280,4 +346,37 @@ fn check(rc: i32) -> io::Result<()> {
 fn last_error() -> io::Error {
     // SAFETY: WSAGetLastError takes no pointers.
     io::Error::from_raw_os_error(unsafe { WSAGetLastError() })
+}
+
+#[cfg(test)]
+#[cfg(windows)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn older_than_lists_only_earlier_entries_and_drop_removes_them() {
+        let mut live = Live {
+            next: 1,
+            socks: BTreeMap::new(),
+        };
+        let (a, b, c) = (live.track(10), live.track(20), live.track(30));
+        assert_eq!(live.older_than(c).collect::<Vec<_>>(), [10, 20]);
+        assert_eq!(live.older_than(a).count(), 0);
+        live.untrack(b);
+        assert_eq!(live.older_than(c).collect::<Vec<_>>(), [10]);
+        assert_eq!(live.socks.len(), 2);
+    }
+
+    #[test]
+    fn a_listener_is_not_tracked() {
+        let before = live().socks.len();
+        let listener = Sock::open().expect("open");
+        assert_eq!(listener.1, 0);
+        assert_eq!(live().socks.len(), before);
+    }
+
+    #[test]
+    fn interrupt_earlier_needs_a_connection_in_scope() {
+        assert!(interrupt_earlier().is_err());
+    }
 }

@@ -180,6 +180,7 @@ impl State {
                 })
                 .await
             }
+            Request::Resume { unix_ms } => resume(writer, unix_ms).await,
             Request::PortForward { port } => {
                 let (rx, gone, feeder) = spawn_feeder(reader);
                 let res = forward::run(port, rx, gone, writer).await;
@@ -321,6 +322,7 @@ impl State {
                 sessions: self.sessions.len(),
                 #[cfg(windows)]
                 sessions: 0,
+                os: Some(Cow::Borrowed(std::env::consts::OS)),
             },
         )
         .await
@@ -469,6 +471,29 @@ async fn tun_switch<W: AsyncWrite + Unpin>(
         Ok(()) => proto::write_frame(w, &Response::Done).await,
         Err(e) => proto::error_frame(w, ErrorKind::Internal, format!("{what}: {e}")).await,
     }
+}
+
+#[cfg(windows)]
+async fn resume<W: AsyncWrite + Unpin>(w: &mut W, unix_ms: u64) -> std::io::Result<()> {
+    let clock = sysutil::set_system_time(unix_ms);
+    let sockets = crate::vsock_win::interrupt_earlier();
+    let failed = match (clock, sockets) {
+        (Ok(()), Ok(())) => return proto::write_frame(w, &Response::Done).await,
+        (Err(e), Ok(())) => format!("resume: set time: {e}"),
+        (Ok(()), Err(e)) => format!("resume: interrupt sockets: {e}"),
+        (Err(c), Err(s)) => format!("resume: set time: {c}; interrupt sockets: {s}"),
+    };
+    proto::error_frame(w, ErrorKind::Internal, failed).await
+}
+
+#[cfg(not(windows))]
+async fn resume<W: AsyncWrite + Unpin>(w: &mut W, _unix_ms: u64) -> std::io::Result<()> {
+    proto::error_frame(
+        w,
+        ErrorKind::Unimplemented,
+        "resume is not supported on this platform",
+    )
+    .await
 }
 
 fn now_secs() -> u64 {

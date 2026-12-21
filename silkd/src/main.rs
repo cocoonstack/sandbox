@@ -9,6 +9,8 @@ use silkd::session;
 use silkd::{imds, net_egress, vsock};
 
 const DEFAULT_PORT: u32 = 2048;
+#[cfg(windows)]
+const GUEST_DIRS: [&str; 2] = ["/run", "/etc"];
 
 #[tokio::main]
 async fn main() {
@@ -17,6 +19,8 @@ async fn main() {
         .and_then(|s| s.parse().ok())
         .unwrap_or(DEFAULT_PORT);
 
+    #[cfg(windows)]
+    make_guest_dirs();
     let state = Arc::new(State::new());
     #[cfg(unix)]
     tokio::spawn(session::reap_loop(
@@ -43,11 +47,20 @@ async fn main() {
             eprintln!("silkd imds: {e}");
         }
     });
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     silkd::boot::notify_host().await;
     if let Err(e) = vsock::serve(port, state).await {
         eprintln!("silkd: fatal: {e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(windows)]
+fn make_guest_dirs() {
+    for dir in GUEST_DIRS {
+        if let Err(e) = std::fs::create_dir_all(dir) {
+            eprintln!("silkd: create {dir}: {e}");
+        }
     }
 }
 
