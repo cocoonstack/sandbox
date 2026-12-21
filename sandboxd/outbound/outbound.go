@@ -379,7 +379,7 @@ func (h *Host) armProxy(ctx context.Context, sb *types.Sandbox, bindBoot unixBin
 	if !ok || sb.VsockSocket == "" {
 		h.dropReservation(h.doors, sb.ID)
 		d.close()
-		if sb.TunAddr.IsValid() && sb.VsockSocket != "" {
+		if (v.Tun(sb.PolicyKey()) || sb.TunAddr.IsValid()) && sb.VsockSocket != "" {
 			h.tunDown(sb.ID, sb.VsockSocket)
 		}
 		return nil

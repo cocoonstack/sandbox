@@ -48,8 +48,8 @@ func TestExecSurfacesErrorFrame(t *testing.T) {
 
 	_, err := sb.Exec(t.Context(), "no-such-binary")
 	silkdErr, ok := errors.AsType[*wire.ErrorResp](err)
-	if !ok || silkdErr.Kind != wire.KindNotFound {
-		t.Errorf("got %v, want silkd not_found error", err)
+	if !ok || silkdErr.Kind != wire.KindBadRequest {
+		t.Errorf("got %v, want silkd bad_request error", err)
 	}
 }
 

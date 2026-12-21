@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -17,6 +18,7 @@ import (
 	"github.com/cocoonstack/sandbox/sandboxd/egress"
 	"github.com/cocoonstack/sandbox/sandboxd/engine"
 	"github.com/cocoonstack/sandbox/sandboxd/outbound/outboundtest"
+	"github.com/cocoonstack/sandbox/sandboxd/tunnet"
 	"github.com/cocoonstack/sandbox/sandboxd/types"
 )
 
@@ -382,6 +384,40 @@ func TestAnArmNeverAppliesAnOlderCapThanASetterRead(t *testing.T) {
 	}
 }
 
+func TestAClaimWithoutAPolicyIsToldToDropTun(t *testing.T) {
+	tests := []struct {
+		name string
+		tun  bool
+		addr netip.Addr
+		want int
+	}{
+		{"tun pool, no address", true, netip.Addr{}, 1},
+		{"tun pool, with address", true, netip.MustParseAddr("10.9.0.2"), 1},
+		{"pool without tun, with address", false, netip.MustParseAddr("10.9.0.2"), 1},
+		{"pool without tun, no address", false, netip.Addr{}, 0},
+	}
+	for _, tt := range tests {
+		for _, path := range []string{"arm", "rearm"} {
+			t.Run(tt.name+"/"+path, func(t *testing.T) {
+				eng := &fakeEngine{}
+				cfg := &config.Config{Pools: []config.PoolSpec{{PoolKey: testKey, Tun: tt.tun}}}
+				h := newHost(t, eng, cfg, func(o *Options) { o.Router = &tunnet.Router{} })
+				sb := outboundtest.VsockSandbox(t, "sb_notun", testKey)
+				sb.NoEgress, sb.TunAddr = true, tt.addr
+				if path == "arm" {
+					mustArmProxy(t, h, sb)
+				} else {
+					h.doors[sb.ID] = &doors{}
+					h.RearmTun(t.Context(), sb)
+				}
+				if got := eng.waitTunDowns(tt.want); !slices.Equal(got, slices.Repeat([]string{sb.VsockSocket}, tt.want)) {
+					t.Errorf("%s sent tun_down to %v, want %d to %s", path, got, tt.want, sb.VsockSocket)
+				}
+			})
+		}
+	}
+}
+
 func mustArmProxy(t *testing.T, h *Host, sb *types.Sandbox) {
 	t.Helper()
 	if err := h.ArmProxy(t.Context(), sb); err != nil {
@@ -435,6 +471,7 @@ type fakeEngine struct {
 	mu       sync.Mutex
 	taps     map[string]string
 	inspects int
+	downs    []string
 }
 
 func (f *fakeEngine) Inspect(_ context.Context, name string) (types.VMRecord, bool, error) {
@@ -460,8 +497,28 @@ func (f *fakeEngine) TunUp(context.Context, string) error {
 	return nil
 }
 
-func (f *fakeEngine) TunDown(context.Context, string) error {
+func (f *fakeEngine) TunDown(_ context.Context, sock string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.downs = append(f.downs, sock)
 	return nil
+}
+
+func (f *fakeEngine) waitTunDowns(want int) []string {
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		f.mu.Lock()
+		n := len(f.downs)
+		f.mu.Unlock()
+		if n >= want {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.downs)
 }
 
 func (f *fakeEngine) lookups() int {

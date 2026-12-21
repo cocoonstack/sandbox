@@ -54,7 +54,7 @@ func (h *Host) RearmTun(ctx context.Context, sb *types.Sandbox) {
 	v := h.o.View()
 	policy, ok := v.Resolve(sb)
 	if !ok {
-		if sb.TunAddr.IsValid() {
+		if v.Tun(sb.PolicyKey()) || sb.TunAddr.IsValid() {
 			h.tunDown(sb.ID, sb.VsockSocket)
 		}
 		return

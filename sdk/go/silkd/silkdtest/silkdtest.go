@@ -132,7 +132,7 @@ func serveExec(conn net.Conn, r *bufio.Reader, req *wire.Exec) {
 	case "sleep":
 		_, _ = io.Copy(io.Discard, r)
 	default:
-		errFrame(conn, wire.KindNotFound, "silkdtest: no such command "+req.Argv[0])
+		errFrame(conn, wire.KindBadRequest, "silkdtest: no such command "+req.Argv[0])
 	}
 }
 

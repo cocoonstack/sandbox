@@ -477,11 +477,11 @@ class Sandbox:
             if lookup_exc.status >= 500:
                 raise
             return False
-        if moved.owner == self.owner:
-            return False
+        rebound = moved.owner != self.owner
         self.owner = moved.owner
-        self._pool.drain()
-        return True
+        if rebound:
+            self._pool.drain()
+        return moved.owner != tag[1]
 
     @_follows_move
     def _owner_request(

@@ -153,7 +153,7 @@ func retryCapture(ctx context.Context, try func() (final bool, err error)) error
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return errors.Join(ctx.Err(), err)
 		case <-time.After(captureResumeRetry):
 		}
 	}

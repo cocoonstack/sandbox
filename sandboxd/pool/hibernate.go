@@ -61,27 +61,8 @@ func (m *Manager) agentSocket(ctx context.Context, id string, cred Cred, readerO
 
 // Caller holds sb.Transition.
 func (m *Manager) hibernateLocked(ctx context.Context, sb *types.Sandbox) error {
-	if sb.ArchiveCk != "" {
-		return nil
-	}
-	if _, err := m.fenceWatch(sb); err != nil {
+	if proceed, err := m.hibernateGate(sb); !proceed {
 		return err
-	}
-	if sb.Failed != "" {
-		return ErrFailed
-	}
-	m.mu.Lock()
-	moving, volumeBlocked := m.midMoveLocked(sb), m.hasVolumeHolds(sb)
-	m.mu.Unlock()
-	if moving {
-		return ErrEvacuating
-	}
-	if volumeBlocked {
-		return ErrVolumeCapture
-	}
-	if sb.Key.Net == types.NetEgress {
-		// Restore resumes the guest inside the call, before sandboxd could re-lock its tap
-		return ErrNoEgressHibernate
 	}
 	if err := m.settleCapture(ctx, sb); err != nil {
 		return err
@@ -151,6 +132,32 @@ func (m *Manager) hibernateLocked(ctx context.Context, sb *types.Sandbox) error 
 	}
 	m.dropStale(ctx, sb)
 	return nil
+}
+
+func (m *Manager) hibernateGate(sb *types.Sandbox) (bool, error) {
+	if sb.ArchiveCk != "" {
+		return false, nil
+	}
+	if _, err := m.fenceWatch(sb); err != nil {
+		return false, err
+	}
+	if sb.Failed != "" {
+		return false, ErrFailed
+	}
+	m.mu.Lock()
+	moving, volumeBlocked := m.midMoveLocked(sb), m.hasVolumeHolds(sb)
+	m.mu.Unlock()
+	if moving {
+		return false, ErrEvacuating
+	}
+	if volumeBlocked {
+		return false, ErrVolumeCapture
+	}
+	if sb.Key.Net == types.NetEgress {
+		// Restore resumes the guest inside the call, before sandboxd could re-lock its tap
+		return false, ErrNoEgressHibernate
+	}
+	return true, nil
 }
 
 func (m *Manager) wakeResolved(ctx context.Context, sb *types.Sandbox) (string, error) {
@@ -301,12 +308,23 @@ func (m *Manager) idleOnce(ctx context.Context) {
 }
 
 func (m *Manager) idleHibernate(ctx context.Context, sb *types.Sandbox, sweepStart time.Time) error {
-	sb.Transition.Lock()
+	if !sb.Transition.TryLock() {
+		return errWokeMeanwhile
+	}
 	defer sb.Transition.Unlock()
+	if proceed, err := m.hibernateGate(sb); !proceed {
+		return err
+	}
+	settleCtx, cancel := context.WithTimeout(ctx, idleSettleTimeout)
+	err := m.settleCapture(settleCtx, sb)
+	cancel()
+	if err != nil {
+		return err
+	}
 	m.mu.Lock()
-	woke := sb.Busy() || sb.LastSeen().After(sweepStart) || sb.HibernateSnap != ""
+	skip := sb.Busy() || sb.LastSeen().After(sweepStart) || sb.HibernateSnap != "" || sb.PendingSnap != "" || sb.SaveSnap != ""
 	m.mu.Unlock()
-	if woke {
+	if skip {
 		return errWokeMeanwhile
 	}
 	return m.hibernateLocked(ctx, sb)
@@ -411,5 +429,5 @@ func (m *Manager) recordWake(ctx context.Context, sb *types.Sandbox) {
 
 func skipIdle(sb *types.Sandbox) bool {
 	return sb.Key.Net == types.NetEgress || hasVolumes(sb) ||
-		sb.HibernateSnap != "" || sb.ArchiveCk != "" || sb.PendingSnap != "" || sb.SaveSnap != "" || sb.Failed != "" || sb.Busy()
+		sb.HibernateSnap != "" || sb.ArchiveCk != "" || sb.Failed != "" || sb.Busy()
 }
