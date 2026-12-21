@@ -126,6 +126,16 @@ func TestHibernateVolumeCaptureMapsConflict(t *testing.T) {
 	}
 }
 
+func TestWindowsRefusalMapsConflictNamingTheTemplate(t *testing.T) {
+	refusal := fmt.Errorf("%w: template %q: volumes", pool.ErrWindowsUnsupported, "win:11")
+	mgr := &fakeManager{hibernate: func(string, string) error { return refusal }}
+	ts := newTestServer(t, "", mgr, nil)
+	code, body := bodyOf(t, http.MethodPost, ts.URL+"/v1/sandboxes/sb_1/hibernate", "tok", "")
+	if code != http.StatusConflict || !strings.Contains(string(body), `template \"win:11\": volumes`) {
+		t.Errorf("reply %d %s, want 409 naming the template and field", code, body)
+	}
+}
+
 func TestRenewGrantsAndReportsTheDeadline(t *testing.T) {
 	want := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
 	var gotTTL time.Duration

@@ -51,6 +51,9 @@ func (m *Manager) Promote(ctx context.Context, id string, cred Cred, template, t
 	if !sb.Key.Capturable() {
 		return types.PoolKey{}, "", ErrNoEgressFork
 	}
+	if err := m.refuseWindows(sb.Key.Template, "promote"); err != nil {
+		return types.PoolKey{}, "", err
+	}
 	if !m.tunState(sb).On {
 		return types.PoolKey{}, "", ErrTunOffPromote
 	}

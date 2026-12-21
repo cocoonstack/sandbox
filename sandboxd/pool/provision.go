@@ -47,14 +47,18 @@ func (m *Manager) noteClaimClone(ctx context.Context, g goldenResolution, err er
 }
 
 func (m *Manager) provisionCold(ctx context.Context, key types.PoolKey) (*types.Sandbox, error) {
+	if err := m.windowsSizeErr(key); err != nil {
+		return nil, err
+	}
+	windows := m.isWindows(key.Template)
 	sb, err := m.provisionVM(ctx, key, coldProbeTimeout, func(name string) (types.VMRecord, error) {
-		return m.eng.RunCold(ctx, name, key, m.view.Load().poolStorage[key])
+		return m.eng.RunCold(ctx, name, key, m.view.Load().poolStorage[key], windows)
 	})
 	if err != nil {
 		return nil, err
 	}
 	// A pre-golden cold claim must trust the root, or intercepted hosts fail TLS for its life
-	if err := m.out.PrepareGuest(ctx, m.view.Load().out, key, sb.VsockSocket); err != nil {
+	if err := m.out.PrepareGuest(ctx, m.view.Load().out, key, sb.VsockSocket, windows); err != nil {
 		m.destroy(ctx, sb.VMName)
 		return nil, err
 	}

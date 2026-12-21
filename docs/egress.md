@@ -734,7 +734,8 @@ install is off the claim path). It is
 **not** re-installed on re-claim: a clone, checkpoint restore, archive wake, or
 reconcile adopts the guest with whatever root it was born with. Each golden's
 `.stamp` file records what it baked (the root fingerprint, the lane verdict,
-the image id, a sized pool's disk size, `no_balloon` when set, and the warmup
+the image id, a sized pool's disk size, `no_balloon` when set, `windows` for a
+[Windows template](deploy.md#windows-templates), and the warmup
 argv), and a golden is
 adopted only when its stamp exists and
 matches, so a changed root rebuilds goldens. Nothing rebuilds an existing checkpoint,

@@ -185,7 +185,7 @@ func (m *Manager) capacityReasonLocked(now time.Time) string {
 
 // A restore maps the golden memory lazily, so the warmup's pages fault in here instead of under the first claim
 func (m *Manager) warmClone(ctx context.Context, sb *types.Sandbox) error {
-	if err := m.runWarmup(ctx, m.view.Load().poolWarmups[sb.Key], sb.VsockSocket); err != nil {
+	if err := m.runWarmup(ctx, m.view.Load(), sb.Key, sb.VsockSocket); err != nil {
 		m.destroy(ctx, sb.VMName)
 		return fmt.Errorf("clone warmup: %w", err)
 	}

@@ -26,7 +26,7 @@ import (
 type Engine interface {
 	Inspect(ctx context.Context, name string) (types.VMRecord, bool, error)
 	MarkLane(ctx context.Context, vsockSocket string, lane types.NetRoute) error
-	InstallCACert(ctx context.Context, vsockSocket string, certPEM []byte) error
+	InstallCACert(ctx context.Context, vsockSocket string, certPEM []byte, windows bool) error
 	TunUp(ctx context.Context, vsockSocket string) error
 	TunDown(ctx context.Context, vsockSocket string) error
 }
@@ -324,13 +324,13 @@ func (h *Host) Sweep(keep map[string]bool) error {
 	return h.o.Sweep(keep)
 }
 
-// PrepareGuest tells a new guest its lane and, when v intercepts key, installs the egress root.
-func (h *Host) PrepareGuest(ctx context.Context, v *View, key types.PoolKey, sock string) error {
+// PrepareGuest tells a new guest its lane and, when v intercepts key, installs the egress root in the form the guest's OS takes.
+func (h *Host) PrepareGuest(ctx context.Context, v *View, key types.PoolKey, sock string, windows bool) error {
 	if err := h.markLane(ctx, key, sock); err != nil {
 		return err
 	}
 	if v.Intercepts(key) {
-		if err := h.o.Engine.InstallCACert(ctx, sock, h.o.CA.CertPEM()); err != nil {
+		if err := h.o.Engine.InstallCACert(ctx, sock, h.o.CA.CertPEM(), windows); err != nil {
 			return fmt.Errorf("install egress ca: %w", err)
 		}
 	}

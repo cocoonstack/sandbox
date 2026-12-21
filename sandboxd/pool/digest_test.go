@@ -135,6 +135,38 @@ func TestClusterDigestCoversTheEgressLayerInAnyOrder(t *testing.T) {
 	}
 }
 
+func TestClusterDigestCoversWindowsTemplatesAndIgnoresAnEmptyList(t *testing.T) {
+	key := base64.StdEncoding.EncodeToString(make([]byte, 32))
+	for name, base := range map[string]func() *config.Config{
+		"keyless": func() *config.Config { return &config.Config{APIToken: "tok"} },
+		"keyed": func() *config.Config {
+			return &config.Config{APIToken: "tok", Mesh: &config.MeshConfig{ClusterKey: key}}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			digest := func(windows []string) string {
+				c := base()
+				c.WindowsTemplates = windows
+				return clusterDigest(c, "fp", nil)
+			}
+			d := digest(nil)
+			if digest([]string{}) != d {
+				t.Error("an empty windows_templates list differs from an old node's digest")
+			}
+			listed := digest([]string{"win:11", "win:12"})
+			if listed == d {
+				t.Error("a windows_templates list left the digest unchanged")
+			}
+			if digest([]string{"win:12", "win:11"}) != listed {
+				t.Error("the list order changed the digest")
+			}
+			if digest([]string{"win:11"}) == listed {
+				t.Error("a shorter list left the digest unchanged")
+			}
+		})
+	}
+}
+
 func tenantRecords(specs []tenants.TenantSpec) []tenants.TenantRecord {
 	out := make([]tenants.TenantRecord, len(specs))
 	for i, spec := range specs {

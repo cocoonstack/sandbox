@@ -13,7 +13,8 @@ the cocoon CLI and needs a template image with silkd baked in.
   `vX.Y.Z` is assumed current); changing volumes on a running claim needs v0.7.2,
   a pool's `reader` needs v0.7.3, `POST /v1/sandboxes/{id}/balloon` needs
   the `cocoon vm balloon` of v0.7.9, and `POST /v1/sandboxes/{id}/resize` needs
-  the `cocoon vm resize` of v0.8.1
+  the `cocoon vm resize` of v0.8.1, and a [Windows template](#windows-templates)
+  needs the `cocoon vm run --windows` of v0.8.3
 - A silkd-baked template image, e.g. `ghcr.io/cocoonstack/sandbox/rt:24.04`
   (pull via cocoon, or `cocoon image import` a tar). The image carries the boot
   artifact (`/boot/vmlinuz-sandbox`, `/boot/initrd.img-sandbox`), so the host
@@ -110,6 +111,7 @@ the intersection of the two.
 | `advertise_addr` | = `listen` | internal HTTP host:port for peer traffic and preview forwarding; also used by clients when `client_advertise` is unset. Must be routable when `listen` is a wildcard; a node with `mesh` set refuses to load while it names an unspecified host |
 | `client_advertise` | unset | client-facing HTTP(S) origin for this node, e.g. `https://node-a.sandbox.example.com`; published in owner, redirect, and peer responses. No path, query, fragment, or userinfo |
 | `bridges` / `networks` | unset | egress-lane attachment: a list of host bridge devices, or a list of CNI conflist names. Mutually exclusive; with neither set the node serves only the no-network lane. A Linux bridge holds at most 1024 ports (kernel `BR_MAX_PORTS`), so an N-entry list raises the node's egress ceiling to N×1024 — VMs spread over the list by a stable hash of the VM name, so size it with headroom (the spread is statistical, not exact). `bridges` keeps the raw TAP-on-bridge attachment (taps in the root netns, no per-VM network namespace or CNI plugin execution); `networks` runs the CNI chain per VM. [Guarded egress](egress.md) on the egress lane (an egress-lane pool policy or any `egress_classes` entry) needs `bridges` and rejects a CNI network at load; none-lane pool policies ride the proxy on either |
+| `windows_templates` | unset | templates whose cocoon image boots a Windows guest: `["win:11"]`. Restart only, and part of the [cluster digest](cluster.md#cluster-invariant-config). See [Windows templates](#windows-templates) |
 | `volumes` | unset | node-local catalog of operator-managed dataset images: `[ {"name":"imagenet","path":"/srv/datasets/imagenet.img","directio":"off","tenants":["acme"]}, {"name":"scratch-db","path":"/srv/datasets/scratch.img","writable":true} ]`. Names match `^[a-z][a-z0-9_-]{0,19}$` and cannot start with `cocoon-`; paths are absolute; `directio` is `on`, `off`, or `auto` and defaults to `off` for both read-only and writable entries. `tenants` is an optional [access list](sandboxd-api.md#volume-access-lists); a listed name the tenant set does not hold grants nothing and logs a warning at boot (the [tenant API](sandboxd-api.md#tenants-v1tenants) may add it later). `writable` (default `false`) lets a claim request `mode: "rw"` on that entry — see [Dataset volumes](#dataset-volumes). The catalog is intentionally not part of the cluster digest |
 | `volume_roots` | unset | absolute directories that bound [runtime registration](sandboxd-api.md#put-v1volumesname): the registered path, once cleaned, must equal a root or sit under one, or the PUT returns 400. The check is lexical: `..` is resolved but symlinks are not followed, so a symlink under a root can point outside it. Static `volumes` entries are not checked. A saved registration outside the roots prevents startup. Unregister it before narrowing the roots, or widen the roots to include it. Keep `data_dir` outside every root. Unset or an empty list accepts any absolute path |
 | `secrets` | unset | credentials the egress proxy injects by name: `[{"name": "gh", "header": "Authorization", "value_env": "GH_TOKEN"}]`. A pool or egress-class rule references the name (on a claim where both apply, only the pool rule's secret is injected); the value comes from the claim's `guest: false` env, then the node's environment, never this file. Without `value_env` the secret's name is the env to read, and only claims supply it. See [egress](egress.md#claim-env-and-secrets). Prefer a claim's own `guest: false` entry over `value_env`: a node value is shared by every claim of the cell, long-lived, and stored in the node's environment file |
@@ -582,6 +584,52 @@ Secret values come from the environment named by `value_env` (here
 cluster, some of these must match on every node of a cell: see
 [cluster-invariant config](cluster.md#cluster-invariant-config).
 
+### Windows templates
+
+`windows_templates` names the templates whose cocoon image boots a Windows
+guest. The OS belongs to the image, so one list covers every path that boots
+the template: pools, `PUT /v1/pools`, unpooled cold claims, checkpoints, forks
+and archives.
+
+```json
+{"windows_templates": ["win:11"],
+ "pools": [{"template": "win:11", "net": "none", "size": "large", "warm": 2}]}
+```
+
+Host prerequisites:
+
+- the Cloud Hypervisor lane of cocoon, and a cloudimg (UEFI) image: cocoon refuses `--windows` on Firecracker and on an OCI direct-boot image
+- EDK2 UEFI firmware for Cloud Hypervisor
+- cocoon v0.8.3 or newer
+- an amd64 host
+
+For a listed template sandboxd passes `--windows` to `cocoon vm run`. Clones,
+restores and starts take it from the VM's own cocoon config. The list is read
+at start: a reload that changes it is refused and a restart applies it. Every
+node of a cell lists the same templates, and a node whose list differs shows in
+`sandboxd_config_digest_mismatch`. A node on a release without the key and a
+node whose list is empty gossip the same digest, so a rolling upgrade shows a
+mismatch only once a node lists a template.
+
+What changes for a listed template:
+
+| | Windows template |
+|---|---|
+| golden stamp | gains a `windows` field; listing or unlisting a template rebuilds its golden, and the goldens of unlisted templates keep their stamp |
+| `warmup` and host-run commands | run with the guest's own `PATH` |
+| golden settle | skipped; there is no `systemctl` to wait on |
+| lanes `none`, `egress` on `bridges`, `egress` on `networks`, and `tun` | accepted |
+| HTTPS interception | accepted; sandboxd writes the root to `\run\sandbox-egress.crt` and runs `certutil.exe -addstore -f Root` on it |
+| size under 4 GiB of memory (`small`, `medium`) | refused: a config load or reload error naming the pool, 409 on `PUT /v1/pools`, on a cold claim and on a resize |
+| pool `reader`, pool `capture_trim` | refused: a config load or reload error naming the pool |
+| claim `volumes`, a live volume PUT or PATCH that adds one | refused: 409 |
+| promote | refused: 409 |
+
+The image the node relies on:
+
+- `silkd.exe` installed as an autostart service that runs as `LocalSystem`
+- the viosock driver, so `silkd.exe` reaches the host over vsock
+
 ### High-density no-network pools
 
 Both lanes use Cloud Hypervisor; `net: "none"` launches it with no NIC. For
@@ -678,7 +726,7 @@ a node with many or large pools takes the sum of their memory writes to come up.
 `GET /v1/info` shows `"golden": true` and `warm` at target when the node is
 ready to serve warm claims.
 A golden left on disk is adopted on start when its stamp matches the pool's
-image, lane, interception, `storage`, `no_balloon` and `warmup`. The stamp does
+image, lane, interception, `storage`, `no_balloon`, `windows` and `warmup`. The stamp does
 not record the cocoon or Cloud Hypervisor version, so a golden from before an
 upgrade of either is adopted. If its clones then fail, claims that clone from it
 fail too, until 8 clones running, a claim's or a refill's, have failed (a

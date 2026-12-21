@@ -1466,6 +1466,9 @@ type fakeEngine struct {
 	cloneFroms       []string
 	colds            []string
 	coldStorage      []string
+	coldWindows      []bool
+	warmupWindows    []bool
+	caWindows        []bool
 	starts           []string
 	resizes          []string
 	resizeErr        error
@@ -1632,11 +1635,12 @@ func (f *fakeEngine) CloneSnap(_ context.Context, snap, name string, _ types.Poo
 	return f.clone(snap, name)
 }
 
-func (f *fakeEngine) RunCold(_ context.Context, name string, key types.PoolKey, storage string) (types.VMRecord, error) {
+func (f *fakeEngine) RunCold(_ context.Context, name string, key types.PoolKey, storage string, windows bool) (types.VMRecord, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.colds = append(f.colds, name)
 	f.coldStorage = append(f.coldStorage, storage)
+	f.coldWindows = append(f.coldWindows, windows)
 	f.volumeOps = append(f.volumeOps, "provision")
 	if f.runColdErr != nil {
 		return types.VMRecord{}, f.runColdErr
@@ -1984,10 +1988,11 @@ func (f *fakeEngine) DialGuestPort(context.Context, string, uint16) (net.Conn, e
 	return nil, errors.New("fakeEngine has no guest port")
 }
 
-func (f *fakeEngine) InstallCACert(_ context.Context, vsockSocket string, _ []byte) error {
+func (f *fakeEngine) InstallCACert(_ context.Context, vsockSocket string, _ []byte, windows bool) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.caInstalls = append(f.caInstalls, vsockSocket)
+	f.caWindows = append(f.caWindows, windows)
 	return f.installCAErr
 }
 
@@ -2024,10 +2029,11 @@ func (f *fakeEngine) SettleGuest(context.Context, string) error {
 	return f.settleErr
 }
 
-func (f *fakeEngine) Warmup(_ context.Context, sock string, argv []string) error {
+func (f *fakeEngine) Warmup(_ context.Context, sock string, argv []string, windows bool) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.warmups = append(f.warmups, argv)
+	f.warmupWindows = append(f.warmupWindows, windows)
 	f.warmupSocks = append(f.warmupSocks, sock)
 	f.warmupAfterSnap = f.warmupAfterSnap || len(f.snapSaves) > 0
 	if f.warmupHook != nil {

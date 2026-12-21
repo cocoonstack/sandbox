@@ -9,10 +9,11 @@ import (
 const guestSettleTimeout = 30 * time.Second
 
 // Warmup runs argv in the guest so the golden snapshot carries what it touches.
-func (e *Engine) Warmup(ctx context.Context, vsockSocket string, argv []string) error {
+func (e *Engine) Warmup(ctx context.Context, vsockSocket string, argv []string, windows bool) error {
 	ctx, cancel := context.WithTimeout(ctx, cmdTimeout)
 	defer cancel()
-	return e.silkdExec(ctx, vsockSocket, argv...)
+	_, err := e.silkdRun(ctx, vsockSocket, hostExec(windows, argv))
+	return err
 }
 
 // SettleGuest waits until the guest's init has finished starting units; a degraded guest has finished too.

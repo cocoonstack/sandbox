@@ -132,6 +132,12 @@ func TestLoadRejectsInvalid(t *testing.T) {
 		{"egress without attachment", `{"pools":[{"template":"rt:24.04","net":"egress","size":"small"}]}`, "egress lane needs"},
 		{"egress idle hibernate", `{"bridges":["br0"],"pools":[{"template":"rt:24.04","net":"egress","size":"small","idle_hibernate_seconds":1}]}`, "not supported for egress"},
 		{"negative warm", `{"pools":[{"template":"rt:24.04","net":"none","size":"small","warm":-2}]}`, "negative"},
+		{"windows pool under the memory floor", `{"windows_templates":["win:11"],"pools":[{"template":"win:11","net":"none","size":"medium"}]}`, `pool "win:11": size "medium" has less than the 4 GiB`},
+		{"windows pool defaulted to the smallest size", `{"windows_templates":["win:11"],"pools":[{"template":"win:11"}]}`, `size "small"`},
+		{"windows pool with a reader", `{"windows_templates":["win:11"],"pools":[{"template":"win:11","net":"none","size":"large","reader":true}]}`, `pool "win:11": reader`},
+		{"windows pool with capture_trim", `{"windows_templates":["win:11"],"pools":[{"template":"win:11","net":"none","size":"large","capture_trim":true}]}`, `pool "win:11": capture_trim`},
+		{"empty windows template", `{"windows_templates":[""],"pools":[]}`, "windows_templates"},
+		{"duplicate windows template", `{"windows_templates":["win:11","win:11"],"pools":[]}`, `duplicate template "win:11"`},
 		{"secret without header", `{"secrets":[{"name":"gh"}],"pools":[]}`, "not a valid header name"},
 		{"secret bad header", `{"secrets":[{"name":"gh","header":"Bad Header:","value_env":"GH_TOKEN"}],"pools":[]}`, "not a valid header name"},
 		{"secret with inline value", `{"secrets":[{"name":"gh","header":"Authorization","value":"tok"}],"pools":[]}`, "value is not supported"},
@@ -527,6 +533,18 @@ func TestLoadRejectsInterceptWithoutCA(t *testing.T) {
 		if _, err := Load(writeConfig(t, `{"pools":[{"template":"rt:24.04","net":"none","size":"small","egress":{"allow":[{"host":"x","intercept":`+mode+`}]}}]}`)); err == nil {
 			t.Errorf("Load accepted an intercept %s pool without egress_ca; want rejection", mode)
 		}
+	}
+}
+
+func TestLoadAcceptsWindowsTemplates(t *testing.T) {
+	cfg := mustLoad(t, writeConfig(t, `{"bridges":["br0"],"windows_templates":["win:11","win:unused"],
+	"egress_ca":{"root_cert":"/x/root.crt","intermediate_cert":"/x/n.crt","intermediate_key":"/x/n.key"},
+	"pools":[
+		{"template":"win:11","net":"none","size":"medium-4g","egress":{"allow":[{"host":"api.github.com","intercept":true}]}},
+		{"template":"win:11","net":"egress","size":"large"},
+		{"template":"rt:24.04","net":"none","size":"small"}]}`))
+	if !slices.Equal(cfg.WindowsTemplates, []string{"win:11", "win:unused"}) {
+		t.Errorf("WindowsTemplates = %v", cfg.WindowsTemplates)
 	}
 }
 

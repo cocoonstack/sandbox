@@ -14,7 +14,7 @@ import (
 	"github.com/cocoonstack/sandbox/sandboxd/utils"
 )
 
-// clusterDigest fingerprints the must-match config, its egress layer and the live tenant records; without cluster_key it omits token hashes.
+// clusterDigest fingerprints the must-match config, its egress layer, its Windows templates and the live tenant records; without cluster_key it omits token hashes.
 func clusterDigest(c *config.Config, caFingerprint string, records []tenants.TenantRecord) string {
 	records = slices.SortedFunc(slices.Values(records), func(a, b tenants.TenantRecord) int { return strings.Compare(a.Name, b.Name) })
 	eg := egressFingerprintOf(c)
@@ -24,6 +24,7 @@ func clusterDigest(c *config.Config, caFingerprint string, records []tenants.Ten
 			if c.OperatorToken != "" {
 				fields = append(fields, c.OperatorToken)
 			}
+			fields = withWindows(fields, c)
 			raw, _ := utils.DigestJSON(fields)
 			mac := hmac.New(sha256.New, key)
 			mac.Write(raw)
@@ -33,7 +34,7 @@ func clusterDigest(c *config.Config, caFingerprint string, records []tenants.Ten
 	for i := range records {
 		records[i].TokenSHA256 = ""
 	}
-	return utils.DigestHex([]any{caFingerprint, records, c.CheckpointTTLHours, eg})
+	return utils.DigestHex(withWindows([]any{caFingerprint, records, c.CheckpointTTLHours, eg}, c))
 }
 
 type egressFingerprint struct {
@@ -61,4 +62,11 @@ func egressFingerprintOf(c *config.Config) egressFingerprint {
 		}
 	}
 	return fp
+}
+
+func withWindows(fields []any, c *config.Config) []any {
+	if len(c.WindowsTemplates) == 0 {
+		return fields
+	}
+	return append(fields, slices.Sorted(slices.Values(c.WindowsTemplates)))
 }

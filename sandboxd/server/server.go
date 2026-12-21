@@ -82,6 +82,7 @@ var poolErrHTTP = []struct {
 	{pool.ErrNoInstanceMetadata, http.StatusConflict, ""},
 	{pool.ErrBalloonOff, http.StatusConflict, ""},
 	{pool.ErrNoBalloon, http.StatusConflict, ""},
+	{pool.ErrWindowsUnsupported, http.StatusConflict, ""},
 	{pool.ErrBalloonTarget, http.StatusBadRequest, ""},
 	{pool.ErrQuota, http.StatusTooManyRequests, ""},
 	{pool.ErrHealBusy, http.StatusServiceUnavailable, ""},

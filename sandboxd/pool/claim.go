@@ -412,6 +412,11 @@ func (m *Manager) admitOptions(ctx context.Context, key types.PoolKey, o ClaimOp
 	if err := m.validate(key); err != nil {
 		return nil, nil, nil, err
 	}
+	if len(o.Volumes) > 0 {
+		if err := m.refuseWindows(key.Template, "volumes"); err != nil {
+			return nil, nil, nil, err
+		}
+	}
 	if m.fencedReplicating(key) {
 		return nil, nil, nil, errFencedReplicating
 	}

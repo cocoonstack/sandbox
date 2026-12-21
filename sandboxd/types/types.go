@@ -49,6 +49,8 @@ const (
 
 	TemplateRootScope = "*"
 
+	windowsMemoryFloor = 4 << 30
+
 	maxMetadataPairs      = 16
 	maxMetadataKeyBytes   = 128
 	maxMetadataValueBytes = 512
@@ -142,6 +144,11 @@ type SizeSpec struct {
 func (s Size) Spec() (SizeSpec, bool) {
 	spec, ok := sizeSpecs[s]
 	return spec, ok
+}
+
+func (s Size) FitsWindows() bool {
+	spec, _ := s.Spec()
+	return spec.MemoryBytes >= windowsMemoryFloor
 }
 
 // Metadata is the caller's key-value labels on a claim.

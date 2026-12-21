@@ -141,9 +141,9 @@ func (e *Engine) CloneSnap(ctx context.Context, snap, name string, key types.Poo
 	return e.runRecord(ctx, dumpTimeout, dumpTermGrace, e.cloneArgs(name, key, snap)...)
 }
 
-// RunCold boots a VM from the template image with a storage-sized disk (empty = cocoon's default), returning its lifecycle record.
-func (e *Engine) RunCold(ctx context.Context, name string, key types.PoolKey, storage string) (types.VMRecord, error) {
-	return e.runRecord(ctx, cmdTimeout, cmdTermGrace, e.runColdArgs(name, key, storage)...)
+// RunCold boots a VM from the template image with a storage-sized disk (empty = cocoon's default), returning its lifecycle record; windows boots a Windows guest.
+func (e *Engine) RunCold(ctx context.Context, name string, key types.PoolKey, storage string, windows bool) (types.VMRecord, error) {
+	return e.runRecord(ctx, cmdTimeout, cmdTermGrace, e.runColdArgs(name, key, storage, windows)...)
 }
 
 // Remove force-deletes a VM; a refused delete gets a force stop and one more delete.
@@ -374,7 +374,7 @@ func (e *Engine) restoreArgs() []string {
 	return []string{"--restore-mode", string(e.restoreMode)}
 }
 
-func (e *Engine) runColdArgs(name string, key types.PoolKey, storage string) []string {
+func (e *Engine) runColdArgs(name string, key types.PoolKey, storage string, windows bool) []string {
 	spec, _ := key.Size.Spec()
 	args := []string{"vm", "run", argName, name, argOutput, formatJSON, "--cpu", strconv.Itoa(spec.CPU), "--memory", spec.Memory, e.directIOArg()}
 	if storage != "" {
@@ -382,6 +382,9 @@ func (e *Engine) runColdArgs(name string, key types.PoolKey, storage string) []s
 	}
 	if e.noBalloon {
 		args = append(args, "--no-balloon")
+	}
+	if windows {
+		args = append(args, "--windows")
 	}
 	args = append(args, e.netArgs(name, key, true)...)
 	return append(args, key.Template)
