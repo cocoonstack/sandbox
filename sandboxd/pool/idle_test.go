@@ -249,21 +249,24 @@ func TestIdleSweepBoundsTheSettleOfAStuckIntent(t *testing.T) {
 
 func TestIdleSweepRechecksActivityAfterTheSettleResumedTheGuest(t *testing.T) {
 	for _, tt := range []struct {
-		name     string
-		activity func(sb *types.Sandbox)
+		name       string
+		replicated bool
+		activity   func(m *Manager, sb *types.Sandbox)
 	}{
-		{"hold", func(sb *types.Sandbox) { sb.Hold() }},
-		{"stamp", func(sb *types.Sandbox) { sb.Touch() }},
+		{"hold", false, func(_ *Manager, sb *types.Sandbox) { sb.Hold() }},
+		{"stamp", false, func(_ *Manager, sb *types.Sandbox) { sb.Touch() }},
+		{"fence", true, func(m *Manager, _ *types.Sandbox) { m.tripFence() }},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			eng := newFakeEngine()
 			m := newTestManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 1, IdleHibernateSeconds: 1})
 			sb := mustClaim(t, m, testKey)
 			m.mu.Lock()
+			sb.Replicated = tt.replicated
 			sb.PendingSnap = interruptedHib
 			m.mu.Unlock()
 			backdate(m, sb, time.Hour)
-			eng.edit(func() { eng.startHook = func() { tt.activity(sb) } })
+			eng.edit(func() { eng.startHook = func() { tt.activity(m, sb) } })
 
 			sweepIdle(t, m)
 			m.mu.Lock()

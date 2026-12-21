@@ -67,36 +67,6 @@ func (m *Manager) hibernateLocked(ctx context.Context, sb *types.Sandbox) error 
 	if err := m.settleCapture(ctx, sb); err != nil {
 		return err
 	}
-	return m.hibernateSettled(ctx, sb)
-}
-
-func (m *Manager) hibernateGate(sb *types.Sandbox) (bool, error) {
-	if sb.ArchiveCk != "" {
-		return false, nil
-	}
-	if _, err := m.fenceWatch(sb); err != nil {
-		return false, err
-	}
-	if sb.Failed != "" {
-		return false, ErrFailed
-	}
-	m.mu.Lock()
-	moving, volumeBlocked := m.midMoveLocked(sb), m.hasVolumeHolds(sb)
-	m.mu.Unlock()
-	if moving {
-		return false, ErrEvacuating
-	}
-	if volumeBlocked {
-		return false, ErrVolumeCapture
-	}
-	if sb.Key.Net == types.NetEgress {
-		// Restore resumes the guest inside the call, before sandboxd could re-lock its tap
-		return false, ErrNoEgressHibernate
-	}
-	return true, nil
-}
-
-func (m *Manager) hibernateSettled(ctx context.Context, sb *types.Sandbox) error {
 	if sb.HibernateSnap != "" {
 		m.out.Disarm(sb.ID, true)
 		if err := m.syncClaims(ctx, sb); err != nil {
@@ -162,6 +132,32 @@ func (m *Manager) hibernateSettled(ctx context.Context, sb *types.Sandbox) error
 	}
 	m.dropStale(ctx, sb)
 	return nil
+}
+
+func (m *Manager) hibernateGate(sb *types.Sandbox) (bool, error) {
+	if sb.ArchiveCk != "" {
+		return false, nil
+	}
+	if _, err := m.fenceWatch(sb); err != nil {
+		return false, err
+	}
+	if sb.Failed != "" {
+		return false, ErrFailed
+	}
+	m.mu.Lock()
+	moving, volumeBlocked := m.midMoveLocked(sb), m.hasVolumeHolds(sb)
+	m.mu.Unlock()
+	if moving {
+		return false, ErrEvacuating
+	}
+	if volumeBlocked {
+		return false, ErrVolumeCapture
+	}
+	if sb.Key.Net == types.NetEgress {
+		// Restore resumes the guest inside the call, before sandboxd could re-lock its tap
+		return false, ErrNoEgressHibernate
+	}
+	return true, nil
 }
 
 func (m *Manager) wakeResolved(ctx context.Context, sb *types.Sandbox) (string, error) {
@@ -331,7 +327,7 @@ func (m *Manager) idleHibernate(ctx context.Context, sb *types.Sandbox, sweepSta
 	if woke {
 		return errWokeMeanwhile
 	}
-	return m.hibernateSettled(ctx, sb)
+	return m.hibernateLocked(ctx, sb)
 }
 
 func (m *Manager) commitTransition(ctx context.Context, sb *types.Sandbox, snap, sock string) (live bool, err error) {
