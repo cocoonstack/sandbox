@@ -42,14 +42,16 @@ pub fn routes_directly() -> bool {
     !relay
 }
 
-/// Reports whether execs route directly: the lane verdict alone decides, since sandboxd writes one on every egress-lane guest and none elsewhere.
+/// Reports whether execs route directly: the lane verdict alone decides, since sandboxd writes one on every egress-lane guest and none elsewhere; the system proxy follows the same answer.
 #[cfg(windows)]
 pub fn routes_directly() -> bool {
     let verdict = match LANE.load(Ordering::Relaxed) {
         -1 => lane_verdict(LANE_FILE).inspect(|&r| LANE.store(i8::from(r), Ordering::Relaxed)),
         v => Some(v == 1),
     };
-    decide(*SILKD_NET, verdict)
+    let direct = decide(*SILKD_NET, verdict);
+    crate::sysutil::sync_system_proxy(direct);
+    direct
 }
 
 /// Reports whether the guest can reach a network; only a `device`-backed interface counts, since the kernel auto-creates virtual tunnels.
@@ -115,5 +117,25 @@ mod tests {
     fn operator_none_beats_any_verdict() {
         assert!(!decide(Some(false), Some(false)));
         assert!(!decide(Some(false), Some(true)));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_system_proxy_is_wanted_exactly_where_execs_do_not_route_directly() {
+        for (operator, verdict, wanted) in [
+            (None, Some(true), true),
+            (None, Some(false), false),
+            (None, None, true),
+            (Some(true), None, false),
+            (Some(false), Some(false), true),
+            (Some(false), Some(true), true),
+            (Some(false), None, true),
+        ] {
+            assert_eq!(
+                !decide(operator, verdict),
+                wanted,
+                "{operator:?} {verdict:?}"
+            );
+        }
     }
 }

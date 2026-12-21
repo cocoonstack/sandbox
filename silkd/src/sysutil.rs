@@ -13,6 +13,8 @@ use std::os::unix::process::ExitStatusExt;
 #[cfg(unix)]
 use std::path::PathBuf;
 use std::process::ExitStatus;
+#[cfg(windows)]
+use std::sync::atomic::AtomicI8;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 
@@ -41,15 +43,43 @@ const FORWARDED: [&str; 6] = [
 /// The claim's environment the host writes, in systemd EnvironmentFile syntax.
 const CLAIM_ENV_PATH: &str = "/run/silkd.env";
 
+#[cfg(windows)]
+const PROXY_UNWRITTEN: i8 = -1;
+#[cfg(windows)]
+const PROXY_CLEARED: i8 = 0;
+#[cfg(windows)]
+const PROXY_SET: i8 = 1;
+
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// The FORWARDED values in silkd's own environment, read once: the unit environment is fixed.
 static PROXY_VARS: LazyLock<Vec<(&'static str, String)>> =
     LazyLock::new(|| snapshot_proxy(|key| std::env::var(key).ok()));
+#[cfg(windows)]
+static SYSTEM_PROXY: LazyLock<Option<SystemProxy>> = LazyLock::new(|| system_proxy(&PROXY_VARS));
+#[cfg(windows)]
+static PROXY_APPLIED: AtomicI8 = AtomicI8::new(PROXY_UNWRITTEN);
+#[cfg(windows)]
+static PROXY_APPLY: Mutex<()> = Mutex::new(());
 static DIRECT: LazyLock<Vec<(&'static str, &'static str)>> =
     LazyLock::new(|| compose_env(true, &PROXY_VARS));
 static RELAYED: LazyLock<Vec<(&'static str, &'static str)>> =
     LazyLock::new(|| compose_env(false, &PROXY_VARS));
+
+#[cfg(any(windows, test))]
+#[derive(Debug, PartialEq)]
+struct SystemProxy {
+    server: String,
+    bypass: String,
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug)]
+enum WinHttpProxy {
+    Direct,
+    Named { server: String, bypass: String },
+    Other,
+}
 
 /// A suffix unique within this process, enough to name a temp file; not cryptographic.
 pub fn tmp_suffix() -> String {
@@ -169,6 +199,28 @@ pub fn parse_env_file(text: &str) -> Vec<(&str, Cow<'_, str>)> {
 /// Applies base_env's lane rule to an env-inheriting child: a routed NIC drops the proxy variables.
 pub fn align_proxy_env(cmd: &mut Command) {
     align_proxy_env_for(cmd, crate::net::routes_directly());
+}
+
+#[cfg(windows)]
+pub fn sync_system_proxy(direct: bool) {
+    let want = wanted_system_proxy(direct, SYSTEM_PROXY.as_ref());
+    let state = if want.is_some() {
+        PROXY_SET
+    } else {
+        PROXY_CLEARED
+    };
+    if PROXY_APPLIED.load(Ordering::Acquire) == state {
+        return;
+    }
+    let _apply = lock(&PROXY_APPLY);
+    if PROXY_APPLIED.load(Ordering::Acquire) == state {
+        return;
+    }
+    let winhttp_current = read_winhttp_proxy().is_ok_and(|current| winhttp_matches(&current, want));
+    match apply_system_proxy(want, winhttp_current) {
+        Ok(()) => PROXY_APPLIED.store(state, Ordering::Release),
+        Err(e) => eprintln!("silkd: system proxy: {e}"),
+    }
 }
 
 /// Sets the command's cwd and, with a user, de-escalates onto it with the user's groups before entering cwd; returns that user's uid.
@@ -518,6 +570,138 @@ pub fn claim_boot_id() -> std::io::Result<Option<String>> {
     Ok(Some(uuid_v4(bytes)))
 }
 
+#[cfg(windows)]
+fn apply_system_proxy(proxy: Option<&SystemProxy>, winhttp_current: bool) -> std::io::Result<()> {
+    use windows_sys::Win32::System::Registry::{REG_DWORD, REG_SZ};
+
+    if !winhttp_current {
+        set_winhttp_proxy(proxy)?;
+    }
+    match proxy {
+        Some(p) => {
+            registry_set_system("ProxyServer", REG_SZ, &wide_bytes(&p.server))?;
+            registry_set_system("ProxyOverride", REG_SZ, &wide_bytes(&p.bypass))?;
+            registry_set_system("ProxyEnable", REG_DWORD, &1u32.to_le_bytes())
+        }
+        None => registry_set_system("ProxyEnable", REG_DWORD, &0u32.to_le_bytes()),
+    }
+}
+
+#[cfg(windows)]
+fn read_winhttp_proxy() -> std::io::Result<WinHttpProxy> {
+    use windows_sys::Win32::Networking::WinHttp::{
+        WINHTTP_ACCESS_TYPE_NAMED_PROXY, WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_PROXY_INFO,
+        WinHttpGetDefaultProxyConfiguration,
+    };
+
+    let mut info = WINHTTP_PROXY_INFO {
+        dwAccessType: 0,
+        lpszProxy: std::ptr::null_mut(),
+        lpszProxyBypass: std::ptr::null_mut(),
+    };
+    // SAFETY: info is a live WINHTTP_PROXY_INFO the call fills.
+    if unsafe { WinHttpGetDefaultProxyConfiguration(&mut info) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let server = take_wide(info.lpszProxy);
+    let bypass = take_wide(info.lpszProxyBypass);
+    Ok(match info.dwAccessType {
+        WINHTTP_ACCESS_TYPE_NO_PROXY => WinHttpProxy::Direct,
+        WINHTTP_ACCESS_TYPE_NAMED_PROXY => WinHttpProxy::Named { server, bypass },
+        _ => WinHttpProxy::Other,
+    })
+}
+
+#[cfg(windows)]
+fn take_wide(ptr: *mut u16) -> String {
+    use windows_sys::Win32::Foundation::GlobalFree;
+
+    if ptr.is_null() {
+        return String::new();
+    }
+    // SAFETY: ptr is a NUL-terminated wide string WinHttpGetDefaultProxyConfiguration allocated with GlobalAlloc; it is read once, then freed once with GlobalFree.
+    unsafe {
+        let mut len = 0;
+        while *ptr.add(len) != 0 {
+            len += 1;
+        }
+        let text = String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len));
+        GlobalFree(ptr.cast());
+        text
+    }
+}
+
+#[cfg(windows)]
+fn set_winhttp_proxy(proxy: Option<&SystemProxy>) -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
+
+    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+    // netsh, because WinHttpSetDefaultProxyConfiguration is deprecated since Windows 8.1.
+    let mut netsh = std::process::Command::new("netsh");
+    match proxy {
+        Some(p) => {
+            netsh
+                .args(["winhttp", "set", "proxy"])
+                .arg(format!("proxy-server={}", p.server));
+            if !p.bypass.is_empty() {
+                netsh.arg(format!("bypass-list={}", p.bypass));
+            }
+        }
+        None => {
+            netsh.args(["winhttp", "reset", "proxy"]);
+        }
+    }
+    let status = netsh
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()?;
+    if !status.success() {
+        return Err(std::io::Error::other(format!("netsh winhttp: {status}")));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn registry_set_system(
+    name: &str,
+    kind: windows_sys::Win32::System::Registry::REG_VALUE_TYPE,
+    data: &[u8],
+) -> std::io::Result<()> {
+    use windows_sys::Win32::System::Registry::{HKEY_USERS, RegSetKeyValueW};
+
+    let key = wide(r".DEFAULT\Software\Microsoft\Windows\CurrentVersion\Internet Settings");
+    let name = wide(name);
+    // SAFETY: key and name are NUL-terminated wide strings and data is a live slice of the length passed.
+    let rc = unsafe {
+        RegSetKeyValueW(
+            HKEY_USERS,
+            key.as_ptr(),
+            name.as_ptr(),
+            kind,
+            data.as_ptr().cast(),
+            data.len() as u32,
+        )
+    };
+    if rc != 0 {
+        return Err(std::io::Error::from_raw_os_error(rc as i32));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+
+#[cfg(windows)]
+fn wide_bytes(s: &str) -> Vec<u8> {
+    wide(s).into_iter().flat_map(u16::to_le_bytes).collect()
+}
+
 /// Formats 16 random bytes as a version 4 UUID.
 #[cfg(any(windows, test))]
 fn uuid_v4(mut b: [u8; 16]) -> String {
@@ -826,6 +1010,47 @@ fn snapshot_proxy(get: impl Fn(&str) -> Option<String>) -> Vec<(&'static str, St
         .collect()
 }
 
+#[cfg(any(windows, test))]
+fn system_proxy(vars: &[(&'static str, String)]) -> Option<SystemProxy> {
+    let var = |lower: &str, upper: &str| {
+        let find = |name: &str| vars.iter().find(|(k, _)| *k == name);
+        find(lower).or_else(|| find(upper)).map(|(_, v)| v.as_str())
+    };
+    let server = var("http_proxy", "HTTP_PROXY")?;
+    let server = server.strip_prefix("http://").unwrap_or(server);
+    let server = server.strip_suffix('/').unwrap_or(server);
+    if server.is_empty() || server.contains("://") {
+        return None;
+    }
+    let bypass = var("no_proxy", "NO_PROXY")
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .collect::<Vec<_>>()
+        .join(";");
+    Some(SystemProxy {
+        server: server.to_owned(),
+        bypass,
+    })
+}
+
+#[cfg(any(windows, test))]
+fn winhttp_matches(current: &WinHttpProxy, want: Option<&SystemProxy>) -> bool {
+    match (current, want) {
+        (WinHttpProxy::Direct, None) => true,
+        (WinHttpProxy::Named { server, bypass }, Some(p)) => {
+            *server == p.server && *bypass == p.bypass
+        }
+        _ => false,
+    }
+}
+
+#[cfg(any(windows, test))]
+fn wanted_system_proxy(direct: bool, proxy: Option<&SystemProxy>) -> Option<&SystemProxy> {
+    proxy.filter(|_| !direct)
+}
+
 fn unquote(value: &str) -> Cow<'_, str> {
     let Some(inner) = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')) else {
         return Cow::Borrowed(value);
@@ -1100,7 +1325,128 @@ mod tests {
 
 #[cfg(test)]
 mod portable_tests {
-    use super::{filetime_from_unix_ms, uuid_v4};
+    use super::{
+        SystemProxy, WinHttpProxy, filetime_from_unix_ms, system_proxy, uuid_v4,
+        wanted_system_proxy, winhttp_matches,
+    };
+
+    #[test]
+    fn an_equal_named_proxy_and_bypass_needs_no_write() {
+        let want = proxy("127.0.0.1:3128", "localhost;127.0.0.1");
+        assert!(winhttp_matches(
+            &named("127.0.0.1:3128", "localhost;127.0.0.1"),
+            Some(&want)
+        ));
+        let no_bypass = proxy("127.0.0.1:3128", "");
+        assert!(winhttp_matches(
+            &named("127.0.0.1:3128", ""),
+            Some(&no_bypass)
+        ));
+    }
+
+    #[test]
+    fn a_different_server_or_bypass_needs_a_write() {
+        let want = proxy("127.0.0.1:3128", "localhost");
+        assert!(!winhttp_matches(
+            &named("10.0.0.1:3128", "localhost"),
+            Some(&want)
+        ));
+        assert!(!winhttp_matches(
+            &named("127.0.0.1:3128", "other"),
+            Some(&want)
+        ));
+        assert!(!winhttp_matches(&named("127.0.0.1:3128", ""), Some(&want)));
+    }
+
+    #[test]
+    fn no_proxy_matches_a_cleared_want_only() {
+        let want = proxy("127.0.0.1:3128", "");
+        assert!(winhttp_matches(&WinHttpProxy::Direct, None));
+        assert!(!winhttp_matches(&WinHttpProxy::Direct, Some(&want)));
+        assert!(!winhttp_matches(&named("127.0.0.1:3128", ""), None));
+        assert!(!winhttp_matches(&WinHttpProxy::Other, None));
+        assert!(!winhttp_matches(&WinHttpProxy::Other, Some(&want)));
+    }
+
+    #[test]
+    fn the_server_is_the_http_proxy_without_its_scheme_and_trailing_slash() {
+        assert_eq!(
+            system_proxy(&vars(&[("http_proxy", "http://127.0.0.1:3128")])),
+            Some(proxy("127.0.0.1:3128", ""))
+        );
+        assert_eq!(
+            system_proxy(&vars(&[("http_proxy", "http://127.0.0.1:3128/")])),
+            Some(proxy("127.0.0.1:3128", ""))
+        );
+        assert_eq!(
+            system_proxy(&vars(&[("http_proxy", "127.0.0.1:3128")])),
+            Some(proxy("127.0.0.1:3128", ""))
+        );
+    }
+
+    #[test]
+    fn a_server_with_another_scheme_gives_no_system_proxy() {
+        assert_eq!(
+            system_proxy(&vars(&[("http_proxy", "socks5://127.0.0.1:1080")])),
+            None
+        );
+        assert_eq!(system_proxy(&vars(&[("http_proxy", "http://")])), None);
+    }
+
+    #[test]
+    fn the_bypass_joins_no_proxy_entries_with_semicolons() {
+        let got = system_proxy(&vars(&[
+            ("http_proxy", "http://127.0.0.1:3128"),
+            ("no_proxy", "localhost,127.0.0.1,::1,169.254.169.254"),
+        ]));
+        assert_eq!(
+            got,
+            Some(proxy(
+                "127.0.0.1:3128",
+                "localhost;127.0.0.1;::1;169.254.169.254"
+            ))
+        );
+    }
+
+    #[test]
+    fn the_bypass_drops_spaces_and_empty_entries() {
+        let got = system_proxy(&vars(&[
+            ("http_proxy", "http://127.0.0.1:3128"),
+            ("no_proxy", " localhost , ,127.0.0.1,,"),
+        ]));
+        assert_eq!(got, Some(proxy("127.0.0.1:3128", "localhost;127.0.0.1")));
+    }
+
+    #[test]
+    fn uppercase_names_serve_when_the_lowercase_ones_are_absent() {
+        let got = system_proxy(&vars(&[
+            ("HTTP_PROXY", "http://127.0.0.1:3128"),
+            ("NO_PROXY", "localhost"),
+        ]));
+        assert_eq!(got, Some(proxy("127.0.0.1:3128", "localhost")));
+        let both = system_proxy(&vars(&[
+            ("http_proxy", "http://10.0.0.1:1"),
+            ("HTTP_PROXY", "http://127.0.0.1:3128"),
+        ]));
+        assert_eq!(both, Some(proxy("10.0.0.1:1", "")));
+    }
+
+    #[test]
+    fn a_direct_route_wants_no_system_proxy_even_with_variables() {
+        let set = system_proxy(&vars(&[("http_proxy", "http://127.0.0.1:3128")]));
+        assert_eq!(wanted_system_proxy(true, set.as_ref()), None);
+        assert_eq!(
+            wanted_system_proxy(false, set.as_ref()),
+            Some(&proxy("127.0.0.1:3128", ""))
+        );
+    }
+
+    #[test]
+    fn a_relayed_route_without_http_proxy_wants_no_system_proxy() {
+        let none = system_proxy(&vars(&[("no_proxy", "localhost")]));
+        assert_eq!(none, None);
+        assert_eq!(wanted_system_proxy(false, none.as_ref()), None);
+    }
 
     #[test]
     fn uuid_v4_sets_the_version_and_variant_bits() {
@@ -1138,5 +1484,23 @@ mod portable_tests {
             .collect();
         assert_eq!(paths.len(), 1);
         assert_eq!(paths[0].1, Some(std::ffi::OsStr::new("request")));
+    }
+
+    fn named(server: &str, bypass: &str) -> WinHttpProxy {
+        WinHttpProxy::Named {
+            server: server.to_owned(),
+            bypass: bypass.to_owned(),
+        }
+    }
+
+    fn vars(pairs: &[(&'static str, &str)]) -> Vec<(&'static str, String)> {
+        pairs.iter().map(|&(k, v)| (k, v.to_owned())).collect()
+    }
+
+    fn proxy(server: &str, bypass: &str) -> SystemProxy {
+        SystemProxy {
+            server: server.to_owned(),
+            bypass: bypass.to_owned(),
+        }
     }
 }
