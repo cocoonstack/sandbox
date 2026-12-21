@@ -322,9 +322,9 @@ func (m *Manager) idleHibernate(ctx context.Context, sb *types.Sandbox, sweepSta
 		return err
 	}
 	m.mu.Lock()
-	woke := sb.Busy() || sb.LastSeen().After(sweepStart) || sb.HibernateSnap != ""
+	skip := sb.Busy() || sb.LastSeen().After(sweepStart) || sb.HibernateSnap != "" || sb.PendingSnap != "" || sb.SaveSnap != ""
 	m.mu.Unlock()
-	if woke {
+	if skip {
 		return errWokeMeanwhile
 	}
 	return m.hibernateLocked(ctx, sb)

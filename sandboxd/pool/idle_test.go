@@ -317,3 +317,28 @@ func TestIdleSweepLeavesAFencedReplicatedClaimsIntent(t *testing.T) {
 		t.Errorf("unfenced: usage events %q hold no hibernate", events)
 	}
 }
+
+func TestIdleSweepStopsAfterOneSettleWhenAReleaseLeavesTheIntent(t *testing.T) {
+	eng := newFakeEngine()
+	m := newTestManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 1, IdleHibernateSeconds: 1})
+	sb := mustClaim(t, m, testKey)
+	m.mu.Lock()
+	sb.SaveSnap = interruptedSave
+	m.mu.Unlock()
+	backdate(m, sb, time.Hour)
+	eng.edit(func() {
+		eng.captureHook = sync.OnceFunc(func() {
+			if err := m.Release(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
+				t.Errorf("release during the settle: %v", err)
+			}
+		})
+	})
+
+	sweepIdle(t, m)
+	eng.mu.Lock()
+	waits := len(eng.captureWaits)
+	eng.mu.Unlock()
+	if waits != 1 || eng.hibernateCount() != 0 {
+		t.Errorf("settles %d hibernates %d, want one bounded settle and no hibernate", waits, eng.hibernateCount())
+	}
+}
