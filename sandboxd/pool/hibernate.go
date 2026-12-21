@@ -61,31 +61,42 @@ func (m *Manager) agentSocket(ctx context.Context, id string, cred Cred, readerO
 
 // Caller holds sb.Transition.
 func (m *Manager) hibernateLocked(ctx context.Context, sb *types.Sandbox) error {
-	if sb.ArchiveCk != "" {
-		return nil
-	}
-	if _, err := m.fenceWatch(sb); err != nil {
+	if proceed, err := m.hibernateGate(sb); !proceed {
 		return err
 	}
+	if err := m.settleCapture(ctx, sb); err != nil {
+		return err
+	}
+	return m.hibernateSettled(ctx, sb)
+}
+
+func (m *Manager) hibernateGate(sb *types.Sandbox) (bool, error) {
+	if sb.ArchiveCk != "" {
+		return false, nil
+	}
+	if _, err := m.fenceWatch(sb); err != nil {
+		return false, err
+	}
 	if sb.Failed != "" {
-		return ErrFailed
+		return false, ErrFailed
 	}
 	m.mu.Lock()
 	moving, volumeBlocked := m.midMoveLocked(sb), m.hasVolumeHolds(sb)
 	m.mu.Unlock()
 	if moving {
-		return ErrEvacuating
+		return false, ErrEvacuating
 	}
 	if volumeBlocked {
-		return ErrVolumeCapture
+		return false, ErrVolumeCapture
 	}
 	if sb.Key.Net == types.NetEgress {
 		// Restore resumes the guest inside the call, before sandboxd could re-lock its tap
-		return ErrNoEgressHibernate
+		return false, ErrNoEgressHibernate
 	}
-	if err := m.settleCapture(ctx, sb); err != nil {
-		return err
-	}
+	return true, nil
+}
+
+func (m *Manager) hibernateSettled(ctx context.Context, sb *types.Sandbox) error {
 	if sb.HibernateSnap != "" {
 		m.out.Disarm(sb.ID, true)
 		if err := m.syncClaims(ctx, sb); err != nil {
@@ -305,6 +316,9 @@ func (m *Manager) idleHibernate(ctx context.Context, sb *types.Sandbox, sweepSta
 		return errWokeMeanwhile
 	}
 	defer sb.Transition.Unlock()
+	if proceed, err := m.hibernateGate(sb); !proceed {
+		return err
+	}
 	settleCtx, cancel := context.WithTimeout(ctx, idleSettleTimeout)
 	err := m.settleCapture(settleCtx, sb)
 	cancel()
@@ -317,7 +331,7 @@ func (m *Manager) idleHibernate(ctx context.Context, sb *types.Sandbox, sweepSta
 	if woke {
 		return errWokeMeanwhile
 	}
-	return m.hibernateLocked(ctx, sb)
+	return m.hibernateSettled(ctx, sb)
 }
 
 func (m *Manager) commitTransition(ctx context.Context, sb *types.Sandbox, snap, sock string) (live bool, err error) {

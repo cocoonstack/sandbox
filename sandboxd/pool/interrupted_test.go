@@ -491,6 +491,33 @@ func TestACaptureSettlesTheIntentAFailedHibernateLeft(t *testing.T) {
 	}
 }
 
+func TestRetryCaptureKeepsTheLastErrorBesideTheContextError(t *testing.T) {
+	cause := errors.New("cocoon unreachable")
+	for _, tt := range []struct {
+		name   string
+		cancel func(context.Context) (context.Context, context.CancelFunc)
+		want   error
+	}{
+		{"canceled", func(ctx context.Context) (context.Context, context.CancelFunc) {
+			ctx, cancel := context.WithCancel(ctx)
+			cancel()
+			return ctx, cancel
+		}, context.Canceled},
+		{"deadline", func(ctx context.Context) (context.Context, context.CancelFunc) {
+			return context.WithDeadline(ctx, time.Now().Add(-time.Second))
+		}, context.DeadlineExceeded},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := tt.cancel(t.Context())
+			defer cancel()
+			err := retryCapture(ctx, func() (bool, error) { return false, cause })
+			if !errors.Is(err, tt.want) || !errors.Is(err, cause) {
+				t.Errorf("retryCapture = %v, want both %v and %v", err, tt.want, cause)
+			}
+		})
+	}
+}
+
 func waitStarted(t *testing.T, eng *fakeEngine, n int) {
 	t.Helper()
 	waitFor(t, func() bool {

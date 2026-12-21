@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -275,5 +276,41 @@ func TestIdleSweepRechecksActivityAfterTheSettleResumedTheGuest(t *testing.T) {
 				sb.UnholdIdle()
 			}
 		})
+	}
+}
+
+func TestIdleSweepLeavesAFencedReplicatedClaimsIntent(t *testing.T) {
+	eng := newFakeEngine()
+	eng.edit(func() { eng.snapshots = append(eng.snapshots, interruptedHib) })
+	m := newTestManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 1, IdleHibernateSeconds: 1})
+	sb := mustClaim(t, m, testKey)
+	m.mu.Lock()
+	sb.Replicated = true
+	sb.PendingSnap = interruptedHib
+	m.mu.Unlock()
+	backdate(m, sb, time.Hour)
+	m.tripFence()
+
+	sweepIdle(t, m)
+	m.mu.Lock()
+	intent, snap := sb.PendingSnap, sb.HibernateSnap
+	m.mu.Unlock()
+	if intent != interruptedHib || snap != "" || len(eng.stops) != 0 || len(eng.starts) != 0 || eng.hibernateCount() != 0 {
+		t.Errorf("fenced: intent %q hibernate snap %q stops %q starts %q hibernates %d, want the intent untouched and no engine call",
+			intent, snap, eng.stops, eng.starts, eng.hibernateCount())
+	}
+	if events := usageEventsOf(t, m, sb.ID); strings.Contains(events, "hibernate") {
+		t.Errorf("fenced: usage events %q hold a hibernate", events)
+	}
+
+	m.liftFence()
+	sweepIdle(t, m)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if sb.PendingSnap != "" || sb.HibernateSnap != interruptedHib {
+		t.Errorf("unfenced: intent %q hibernate snap %q, want the intent cleared and %q adopted", sb.PendingSnap, sb.HibernateSnap, interruptedHib)
+	}
+	if events := usageEventsOf(t, m, sb.ID); !strings.Contains(events, "hibernate") {
+		t.Errorf("unfenced: usage events %q hold no hibernate", events)
 	}
 }
