@@ -13,7 +13,7 @@ def fixture_files(prefix):
 
 
 def test_corpus_counts_are_pinned():
-    assert (len(fixture_files("req_")), len(fixture_files("resp_"))) == (41, 22)
+    assert (len(fixture_files("req_")), len(fixture_files("resp_"))) == (42, 23)
 
 
 @pytest.mark.parametrize("path", fixture_files("req_"), ids=lambda p: p.stem)
