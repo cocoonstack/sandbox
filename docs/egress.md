@@ -250,6 +250,12 @@ domain policy first; the allow-list widens the IP gate only.
   `networks` egress lane locks nothing: every claim of a `net: "egress"` key
   there, a tenant's included, gets a direct NIC that no policy, class or
   `"egress": false` narrows. The CNI network's own rules are its only guard.
+- **DHCP on a CNI lane that serves a pool.** A clone comes up on a new interface
+  with a new MAC and takes its address from DHCP on that network: the Linux
+  images ask with the MAC as the client id, and a Windows guest asks by
+  default. It does not hold the address cocoon allotted to it. Only a
+  cold-booted Linux guest holds that address, from its `ip=` line; a
+  cold-booted Windows guest also asks DHCP.
 - **No custom NAT64/DNS64 prefix routed to the host.** The SSRF guard folds the
   standard NAT64 forms (RFC 6052 well-known `64:ff9b::/96`, RFC 8215 local-use
   `64:ff9b:1::/48`), but an operator-specific network-specific prefix (RFC 6052

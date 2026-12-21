@@ -63,7 +63,10 @@ exposing any part of a deployment beyond a single trusted host.
   config, so a token that must not reach the workload belongs in a claim
   credential `inject` instead ([egress](egress.md)).
 - **Sandbox identity.** Every clone is reseeded (entropy, machine-id), so
-  branches and forks never share an identity with their source.
+  branches and forks never share an identity with their source. A
+  [Windows template](deploy.md#windows-templates) is the exception: its clones
+  draw different random numbers but share the image's computer name, machine
+  SID and `MachineGuid`.
 
 ## Deployment assumptions
 

@@ -634,11 +634,20 @@ What changes for a listed template:
 
 The image the node relies on:
 
-- `silkd.exe`, built from this repository's `silkd` for `x86_64-pc-windows-gnu` ([Windows build](silkd.md#windows-build)), installed as an autostart service that runs as `LocalSystem` at boot
+- `silkd.exe`, built from this repository's `silkd` for `x86_64-pc-windows-gnu` ([Windows build](silkd.md#windows-build)), started at boot by a scheduled task that runs as the system account with no execution time limit. silkd is a console program, not a Windows service
+- silkd's own `http_proxy`, `https_proxy` and `no_proxy`, set in that task's command: the same three the Linux image's unit sets
 - the viosock driver, so `silkd.exe` reaches the host over vsock
 - for the [advanced network mode](advanced-network.md), the unmodified `wintun.dll` (amd64) beside `silkd.exe` ([Windows tun0](silkd.md#windows-tun0))
-- for [instance metadata](sandboxd-api.md#put-v1sandboxesidinstance-metadata), the address `169.254.169.254` assigned on a loopback adapter before `silkd.exe` starts: silkd binds it once, at start
-- the system proxy, the system resolver pointed at `127.0.0.153` ([DNS relay](egress.md#name-resolution-dns)) and silkd's own proxy variables: the image sets them, as it does on a Linux image
+- for [instance metadata](sandboxd-api.md#put-v1sandboxesidinstance-metadata), the address `169.254.169.254` on the built-in loopback interface before `silkd.exe` starts, because silkd binds it once, at start: `netsh interface ipv4 add address "Loopback Pseudo-Interface 1" 169.254.169.254 255.255.255.255`
+- a hardware clock read as UTC (`RealTimeIsUniversal` set to 1 under `HKLM\SYSTEM\CurrentControlSet\Control\TimeZoneInformation`) and the UTC time zone. A stock image reads the hardware clock as local time, so its clock is off by the zone's offset from boot until the first `resume`
+- no system proxy. silkd writes the WinHTTP default proxy and the WinINET proxy of the system account from its own variables, and clears both on a lane that routes directly ([Windows build](silkd.md#windows-build)). An image that sets either one itself breaks a CNI lane, where the relay is closed
+- DHCP on its NICs, which is the Windows default. A clone comes up on a new adapter with a new MAC and takes a new lease, as a Linux clone does ([egress lane](egress.md#deployment-constraints))
+- the resolver is the image's choice, as on a Linux image ([DNS relay](egress.md#name-resolution-dns)). On the none lane and the bridge lane a name resolution policy rule sends every name to the relay: `Add-DnsClientNrptRule -Namespace '.' -NameServers 127.0.0.153`. An image for a CNI lane carries no such rule and keeps the DNS its network gives it
+- no enabled task that cycles a NIC when the guest has no default gateway: a claim on the bridge lane loses its lease by design. The official cocoon Windows images carry one; disable it with `schtasks /change /tn CocoonNicAutoHeal /disable`
+
+Every clone of a Windows template shares the image's computer name, machine SID and `MachineGuid`: cocoon reseeds a Linux clone and does not reseed a Windows one, and a new machine SID needs a sysprep pass that a snapshot clone does not run. Clones still draw different random numbers.
+
+Windows checks a certificate chain against revocation data it fetches itself, from `ctldl.windowsupdate.com` and the issuer's CRL hosts on port 80, and that fetch ignores the proxy variables. Behind the relay silkd's system proxy sends it to the door, which refuses it at once, and the check goes on without it. On a lane that routes directly it leaves by the NIC: a network that gives those hosts no answer delays the first HTTPS call of a new chain by minutes.
 
 ### High-density no-network pools
 

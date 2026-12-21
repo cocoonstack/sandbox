@@ -686,7 +686,9 @@ copied; set one with `PUT /v1/sandboxes/{id}/env`.
 Clones the sandbox into `count` fresh claims (1 up to the node's
 `max_fork_count`, default 16). Memory, disk, and guest
 state (sessions, processes, tmpfs) duplicate at the fork point; cocoon's
-clone reseed gives every child a distinct machine identity. Children get
+clone reseed gives every child a distinct machine identity, except under a
+[Windows template](#windows-templates), whose children share the image's
+([security](security.md)). Children get
 their own lease — `ttl_seconds` (0 = server default), never the parent's
 remainder. A running parent is snapshotted in a brief pause window; a
 hibernated parent forks from its existing memory image without waking.

@@ -389,7 +389,8 @@ children, err := sb.Fork(ctx, 2, 10*time.Minute)   // []*Sandbox, own leases
 
 `Fork` clones the sandbox into fresh, fully independent claims: memory,
 disk, and guest state (sessions, processes, tmpfs) duplicate at the fork
-point, and each child gets a distinct machine identity. The ttl bounds every
+point, and each child gets a distinct machine identity (the children of a
+Windows template share the image's). The ttl bounds every
 child's lifetime (zero = server default) — children never inherit the
 parent's remaining lease. A running parent pauses briefly for the snapshot;
 a hibernated parent forks from its memory image without waking.
