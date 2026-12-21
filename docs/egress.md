@@ -520,19 +520,21 @@ changed: resend it, and the resend replaces the row.
   credential naming that header for a host the rule covers is a 400. Among
   credentials for the same header, the first by entry name whose placeholder
   (if any) the request carries wins. A missing entry injects nothing.
-- **Echo.** Origins reflect the request URL: a redirect's `Location`, a
-  paging link, an echoed query. On a request that carried a `query`
-  credential, its value, as sent, query- or path-escaped, or with `/` written
-  `\/` as JSON may, reaches the guest as the placeholder in every
-  response header and in the response body. The proxy drops the guest's
-  `Accept-Encoding`, `Range` and `If-Range` on such a request, so it reads the
-  whole body uncompressed, and streams it holding back only a tail that may
-  begin a match, so event streams stay live. A value the origin transforms
-  otherwise is beyond the scrub, such as the JSON escape of a quote, backslash
-  or tab inside a value, and so is a value the origin stored earlier
+- **Echo.** Origins reflect the request URL: a redirect's `Location`, a paging
+  link, an echoed query. On a request that carried a `query` credential, its
+  value, as sent, query- or path-escaped, or with `/` written `\/` as JSON may,
+  reaches the guest as the placeholder in every response header and in the
+  response body. On such a request the proxy asks the origin for an uncoded
+  body (`Accept-Encoding: identity`) and drops `Range` and `If-Range`. A
+  response with a `Content-Encoding` other than `identity` gets a 502, because
+  a coded body cannot be scrubbed. The proxy streams the body holding back only
+  a tail that may begin a match, so event streams stay live. A value the origin
+  transforms otherwise is beyond the scrub, such as the JSON escape of a quote,
+  backslash or tab inside a value, and so is a value the origin stored earlier
   and returns on a later request that carries no credential: the scrub covers
-  only the response to the request that sent the value. `header` credentials, which origins do not reflect, are
-  not scrubbed and add no work to the response.
+  only the response to the request that sent the value. `header` credentials,
+  which origins do not reflect, are not scrubbed and add no work to the
+  response.
 - **Shape.** `hosts` holds 1 to 8 lowercase names or `*.suffix` patterns
   (no bare `*`, no port); exactly one of `header` and `query`; `header` is any
   header name except `Host`, `Content-Length` and the hop-by-hop ones; `query`

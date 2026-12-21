@@ -421,10 +421,47 @@ func TestInterceptSubstitutesAQueryCredentialAndScrubsItsEcho(t *testing.T) {
 		if loc := r.header.Get("Location"); strings.Contains(loc, "real") || strings.Contains(reflected, "real") {
 			t.Errorf("query %q: the guest received Location %q and body %q, one holding the value", tt.query, loc, reflected)
 		}
+		if enc := r.header.Get("X-Encoding-Seen"); tt.injected != "" && enc != "identity" {
+			t.Errorf("query %q: upstream saw Accept-Encoding %q, want identity", tt.query, enc)
+		}
 		_ = recvEvent(t, events)
 		if ev := recvEvent(t, events); ev.Injected != tt.injected {
 			t.Errorf("query %q: audit Injected %q, want %q", tt.query, ev.Injected, tt.injected)
 		}
+	}
+}
+
+func TestInterceptRefusesACodedBodyOnAScrubbedRequest(t *testing.T) {
+	secrets := credSecrets{creds: map[string][]Credential{"example.com": {{Name: "SERP", Query: "api_key", Value: "real key/+", Placeholder: "@SERP@"}}}}
+	p, guestRoots, upstream := interceptProxySecrets(t, Policy{Allow: []Rule{{Host: "example.com", Intercept: InterceptAlways}}}, secrets, nil)
+	front := serveTrusting(t, p, upstream)
+
+	for _, tt := range []struct {
+		coding string
+		status int
+	}{
+		{"gzip", http.StatusBadGateway},
+		{"identity", http.StatusOK},
+	} {
+		t.Run(tt.coding, func(t *testing.T) {
+			tc := connectTLS(t, front.Listener.Addr().String(), "example.com:443", "example.com", guestRoots)
+			defer func() { _ = tc.Close() }()
+			r := send(t, tc, newRequest(t, http.MethodGet, "/echo?api_key=%40SERP%40&coded="+tt.coding, ""))
+			if r.status != tt.status {
+				t.Errorf("status = %d, want %d", r.status, tt.status)
+			}
+			if strings.Contains(r.body, "real") || strings.Contains(r.body, "\x1f\x8b") {
+				t.Errorf("the guest received body %q, want neither the value nor gzip bytes", r.body)
+			}
+			if tt.status == http.StatusOK {
+				return
+			}
+			for _, h := range []string{"Content-Encoding", "Location"} {
+				if v := r.header.Get(h); v != "" {
+					t.Errorf("the guest received the origin's %s %q, want nothing forwarded", h, v)
+				}
+			}
+		})
 	}
 }
 
@@ -910,6 +947,7 @@ func interceptProxySecrets(t *testing.T, policy Policy, secrets Secrets, events 
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Auth-Seen", r.Header.Get("Authorization"))
 		w.Header().Set("X-Host-Seen", r.Host)
+		w.Header().Set("X-Encoding-Seen", r.Header.Get("Accept-Encoding"))
 		if r.URL.Path == "/range" {
 			http.ServeContent(w, r, "", time.Time{}, strings.NewReader(r.URL.Query().Get("api_key")))
 			return
@@ -920,7 +958,10 @@ func interceptProxySecrets(t *testing.T, policy Policy, secrets Secrets, events 
 		}
 		body, _ := io.ReadAll(r.Body)
 		var out io.Writer = w
-		if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		switch coded := r.URL.Query().Get("coded"); {
+		case coded == "identity":
+			w.Header().Set("Content-Encoding", "identity")
+		case coded == "gzip" || strings.Contains(r.Header.Get("Accept-Encoding"), "gzip"):
 			w.Header().Set("Content-Encoding", "gzip")
 			gz := gzip.NewWriter(w)
 			defer func() { _ = gz.Close() }()
