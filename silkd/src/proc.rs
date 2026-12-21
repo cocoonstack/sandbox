@@ -32,7 +32,14 @@ pub struct Table {
 }
 
 impl Table {
-    pub fn register(&self, pid: u32, argv: Vec<String>, detached: bool, now: u64) -> Arc<Proc> {
+    pub fn register(
+        &self,
+        pid: u32,
+        argv: Vec<String>,
+        detached: bool,
+        now: u64,
+        #[cfg(windows)] job: OwnedHandle,
+    ) -> Arc<Proc> {
         let proc = Arc::new(Proc {
             pid,
             argv,
@@ -41,7 +48,7 @@ impl Table {
             #[cfg(unix)]
             pidfd: sysutil::pidfd_open(pid),
             #[cfg(windows)]
-            job: sysutil::job_open(pid),
+            job,
             tx: OnceLock::new(),
             ring: Mutex::new(Ring {
                 buf: VecDeque::new(),
@@ -103,7 +110,7 @@ pub struct Proc {
     #[cfg(unix)]
     pidfd: Option<OwnedFd>,
     #[cfg(windows)]
-    job: Option<OwnedHandle>,
+    job: OwnedHandle,
     tx: OnceLock<broadcast::Sender<Chunk>>,
     ring: Mutex<Ring>,
     state: Mutex<State>,
@@ -172,10 +179,8 @@ impl Proc {
 
     #[cfg(windows)]
     pub fn signal_group(&self, _sig: i32) {
-        if let Some(job) = &self.job
-            && self.exit_code().is_none()
-        {
-            sysutil::terminate_job(job);
+        if self.exit_code().is_none() {
+            sysutil::terminate_job(&self.job);
         }
     }
 
@@ -293,6 +298,7 @@ pub async fn write_chunk<W: AsyncWrite + Unpin>(
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn fan_out_is_built_by_the_first_attacher() {
         let table = Table::default();
@@ -315,6 +321,7 @@ mod tests {
         assert!(matches!(second.try_recv(), Ok(Chunk::Exit(3))));
     }
 
+    #[cfg(unix)]
     #[test]
     fn attach_after_exit_replays_the_tail_with_the_code() {
         let table = Table::default();
@@ -330,6 +337,7 @@ mod tests {
         assert!(matches!(logs.as_slice(), [Chunk::Stdout(d)] if &**d == b"tail"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn attach_before_exit_receives_the_tail_then_the_exit() {
         let table = Table::default();

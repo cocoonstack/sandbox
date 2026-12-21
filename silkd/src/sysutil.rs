@@ -302,33 +302,68 @@ pub fn apply_cwd_user(
     Ok(None)
 }
 
-/// Opens a job object holding the process, the Windows stand-in for its process group.
+/// Puts the suspended process into a new job object, then resumes it; the caller kills the process on error.
 #[cfg(windows)]
-pub fn job_open(pid: u32) -> Option<std::os::windows::io::OwnedHandle> {
+pub fn job_start(
+    child: &tokio::process::Child,
+) -> std::io::Result<std::os::windows::io::OwnedHandle> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 
-    use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
-    use windows_sys::Win32::System::Threading::{
-        OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
     };
+    use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
+    use windows_sys::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
 
-    // SAFETY: OpenProcess takes no pointers.
-    let proc = unsafe { OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid) };
-    if proc.is_null() {
-        return None;
-    }
-    // SAFETY: proc is the fresh handle OpenProcess just returned, owned by nothing else.
-    let proc = unsafe { OwnedHandle::from_raw_handle(proc) };
+    let (Some(process), Some(pid)) = (child.raw_handle(), child.id()) else {
+        return Err(std::io::Error::other("no process handle"));
+    };
     // SAFETY: a null attribute block and a null name are the documented defaults.
     let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
     if job.is_null() {
-        return None;
+        return Err(std::io::Error::last_os_error());
     }
     // SAFETY: job is the fresh handle CreateJobObjectW just returned, owned by nothing else.
     let job = unsafe { OwnedHandle::from_raw_handle(job) };
-    // SAFETY: both handles are open and owned here.
-    let assigned = unsafe { AssignProcessToJobObject(job.as_raw_handle(), proc.as_raw_handle()) };
-    (assigned != 0).then_some(job)
+    // SAFETY: job is open and owned here, and process is the open handle child owns for its lifetime.
+    if unsafe { AssignProcessToJobObject(job.as_raw_handle(), process) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: CreateToolhelp32Snapshot takes no pointers.
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+    if snap.is_null() || snap == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: snap is the fresh handle CreateToolhelp32Snapshot just returned, owned by nothing else.
+    let snap = unsafe { OwnedHandle::from_raw_handle(snap) };
+    // SAFETY: THREADENTRY32 is plain data and all-zero is a valid value.
+    let mut entry: THREADENTRY32 = unsafe { std::mem::zeroed() };
+    entry.dwSize = size_of::<THREADENTRY32>() as u32;
+    let mut resumed = false;
+    // SAFETY: snap is an open snapshot and entry is a live THREADENTRY32 with dwSize set.
+    let mut more = unsafe { Thread32First(snap.as_raw_handle(), &mut entry) } != 0;
+    while more {
+        if entry.th32OwnerProcessID == pid {
+            // SAFETY: OpenThread takes no pointers.
+            let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) };
+            if thread.is_null() {
+                return Err(std::io::Error::last_os_error());
+            }
+            // SAFETY: thread is the fresh handle OpenThread just returned, owned by nothing else.
+            let thread = unsafe { OwnedHandle::from_raw_handle(thread) };
+            // SAFETY: thread is an open handle with the suspend-resume right.
+            if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
+                return Err(std::io::Error::last_os_error());
+            }
+            resumed = true;
+        }
+        // SAFETY: snap is an open snapshot and entry is a live THREADENTRY32 with dwSize set.
+        more = unsafe { Thread32Next(snap.as_raw_handle(), &mut entry) } != 0;
+    }
+    if !resumed {
+        return Err(std::io::Error::other("no thread to resume"));
+    }
+    Ok(job)
 }
 
 /// Reports whether any adapter is neither loopback nor a tunnel; true when the adapter list cannot be read.

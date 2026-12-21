@@ -16,6 +16,8 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::process::{ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
+#[cfg(windows)]
+use windows_sys::Win32::System::Threading::CREATE_SUSPENDED;
 
 use crate::proc::{Chunk, Proc, Table, write_chunk};
 use crate::proto::{self, ErrorKind, ExecReq, Request, Response};
@@ -69,7 +71,10 @@ where
         cmd.envs(claim.iter().map(|(k, v)| (*k, &**v)));
     }
     #[cfg(windows)]
-    sysutil::align_proxy_env(&mut cmd);
+    {
+        cmd.creation_flags(CREATE_SUSPENDED);
+        sysutil::align_proxy_env(&mut cmd);
+    }
     cmd.envs(&req.env);
     if let Err(e) = sysutil::apply_cwd_user(&mut cmd, req.cwd.as_deref(), req.user.as_deref()) {
         return proto::error_frame(out, ErrorKind::BadRequest, e).await;
@@ -83,7 +88,18 @@ where
     };
 
     let pid = child.id().unwrap_or(0);
+    #[cfg(windows)]
+    let job = match sysutil::job_start(&child) {
+        Ok(job) => job,
+        Err(e) => {
+            let _ = child.kill().await;
+            return proto::error_frame(out, ErrorKind::Internal, format!("spawn: {e}")).await;
+        }
+    };
+    #[cfg(unix)]
     let proc = table.register(pid, req.argv, req.detach, now_secs);
+    #[cfg(windows)]
+    let proc = table.register(pid, req.argv, req.detach, now_secs, job);
     if let Err(e) = proto::write_frame(out, &Response::Started { pid }).await {
         // the client never learned this pid, so nothing else will ever reap the child.
         table.remove_if(pid, &proc);

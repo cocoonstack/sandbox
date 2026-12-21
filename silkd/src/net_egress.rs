@@ -77,6 +77,8 @@ pub async fn serve_datagrams(listen: SocketAddrV4, host_vsock_port: u32) -> io::
     loop {
         let (n, from) = match sock.recv_from(&mut buf[2..]).await {
             Ok(got) => got,
+            #[cfg(windows)]
+            Err(e) if e.kind() == io::ErrorKind::ConnectionReset => continue,
             Err(e) => {
                 eprintln!("silkd egress: recv: {e}");
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
