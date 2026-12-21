@@ -6,10 +6,7 @@ use std::sync::LazyLock;
 use std::sync::atomic::{AtomicI8, Ordering};
 
 /// File the host writes with its lane verdict, `relay` or `direct`; on the root filesystem so a guest reboot keeps it.
-#[cfg(unix)]
 const LANE_FILE: &str = "/etc/silkd-lane";
-#[cfg(windows)]
-const LANE_FILE: &str = r"C:\ProgramData\silkd\lane";
 
 /// The lane file's verdict once read: -1 not yet present, 0 direct, 1 relay.
 static LANE: AtomicI8 = AtomicI8::new(-1);
@@ -21,8 +18,6 @@ static DEVICE_BACKED: LazyLock<bool> = LazyLock::new(|| {
     };
     entries.flatten().any(|e| e.path().join("device").exists())
 });
-#[cfg(windows)]
-static DEVICE_BACKED: LazyLock<bool> = LazyLock::new(crate::sysutil::has_physical_nic);
 /// SILKD_NET decoded once: operator config, fixed at service start.
 static SILKD_NET: LazyLock<Option<bool>> =
     LazyLock::new(|| match std::env::var("SILKD_NET").as_deref() {
@@ -32,6 +27,7 @@ static SILKD_NET: LazyLock<Option<bool>> =
     });
 
 /// Reports whether execs route directly: a NIC the host did not mark as relayed.
+#[cfg(unix)]
 pub fn routes_directly() -> bool {
     if !has_egress() {
         return false;
@@ -46,9 +42,30 @@ pub fn routes_directly() -> bool {
     !relay
 }
 
+/// Reports whether execs route directly: the lane verdict alone decides, since sandboxd writes one on every egress-lane guest and none elsewhere.
+#[cfg(windows)]
+pub fn routes_directly() -> bool {
+    let verdict = match LANE.load(Ordering::Relaxed) {
+        -1 => lane_verdict(LANE_FILE).inspect(|&r| LANE.store(i8::from(r), Ordering::Relaxed)),
+        v => Some(v == 1),
+    };
+    decide(*SILKD_NET, verdict)
+}
+
 /// Reports whether the guest can reach a network; only a `device`-backed interface counts, since the kernel auto-creates virtual tunnels.
+#[cfg(unix)]
 fn has_egress() -> bool {
     SILKD_NET.unwrap_or_else(|| *DEVICE_BACKED)
+}
+
+/// Operator `none` wins, then a present verdict; with neither, only operator `egress` routes directly.
+#[cfg(windows)]
+fn decide(operator: Option<bool>, verdict: Option<bool>) -> bool {
+    match (operator, verdict) {
+        (Some(false), _) => false,
+        (_, Some(relay)) => !relay,
+        (operator, None) => operator == Some(true),
+    }
 }
 
 /// Reads the lane file: `Some(true)` for relay, `Some(false)` for direct, `None` while the host has not written it.
@@ -60,6 +77,8 @@ fn lane_verdict(path: &str) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    use super::decide;
     use super::lane_verdict;
 
     #[test]
@@ -72,5 +91,29 @@ mod tests {
         assert_eq!(lane_verdict(text), Some(false));
         std::fs::write(&path, "relay\n").unwrap();
         assert_eq!(lane_verdict(text), Some(true));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_present_verdict_decides() {
+        assert!(decide(None, Some(false)));
+        assert!(!decide(None, Some(true)));
+        assert!(decide(Some(true), Some(false)));
+        assert!(!decide(Some(true), Some(true)));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn no_verdict_routes_directly_only_on_operator_egress() {
+        assert!(!decide(None, None));
+        assert!(decide(Some(true), None));
+        assert!(!decide(Some(false), None));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn operator_none_beats_any_verdict() {
+        assert!(!decide(Some(false), Some(false)));
+        assert!(!decide(Some(false), Some(true)));
     }
 }

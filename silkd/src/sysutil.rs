@@ -366,58 +366,6 @@ pub fn job_start(
     Ok(job)
 }
 
-/// Reports whether any adapter is neither loopback nor a tunnel; true when the adapter list cannot be read.
-#[cfg(windows)]
-pub fn has_physical_nic() -> bool {
-    use windows_sys::Win32::Foundation::ERROR_BUFFER_OVERFLOW;
-    use windows_sys::Win32::NetworkManagement::IpHelper::{
-        GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST,
-        GAA_FLAG_SKIP_UNICAST, GetAdaptersAddresses, IF_TYPE_SOFTWARE_LOOPBACK, IF_TYPE_TUNNEL,
-        IP_ADAPTER_ADDRESSES_LH,
-    };
-    use windows_sys::Win32::Networking::WinSock::AF_UNSPEC;
-
-    let flags = GAA_FLAG_SKIP_UNICAST
-        | GAA_FLAG_SKIP_ANYCAST
-        | GAA_FLAG_SKIP_MULTICAST
-        | GAA_FLAG_SKIP_DNS_SERVER;
-    let mut size = 16 * 1024u32;
-    for _ in 0..3 {
-        let mut buf = vec![0u64; (size as usize).div_ceil(8)];
-        let head = buf.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
-        // SAFETY: head points at a zeroed buffer of at least `size` bytes, 8-aligned, and size is a live local.
-        let rc = unsafe {
-            GetAdaptersAddresses(AF_UNSPEC as u32, flags, std::ptr::null(), head, &mut size)
-        };
-        match rc {
-            0 => {
-                let mut next = head.cast_const();
-                while !next.is_null() {
-                    // SAFETY: the call filled a valid list in buf, which outlives this walk.
-                    let adapter = unsafe { &*next };
-                    if adapter.IfType != IF_TYPE_SOFTWARE_LOOPBACK
-                        && adapter.IfType != IF_TYPE_TUNNEL
-                    {
-                        return true;
-                    }
-                    next = adapter.Next;
-                }
-                return false;
-            }
-            ERROR_BUFFER_OVERFLOW => {}
-            rc => {
-                eprintln!(
-                    "silkd egress: adapter probe: {}",
-                    std::io::Error::from_raw_os_error(rc as i32)
-                );
-                return true;
-            }
-        }
-    }
-    eprintln!("silkd egress: adapter probe: adapter list kept growing");
-    true
-}
-
 /// Ends every process in the job with exit code 137, the shell's 128 + SIGKILL.
 #[cfg(windows)]
 pub fn terminate_job(job: &std::os::windows::io::OwnedHandle) {

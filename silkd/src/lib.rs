@@ -26,6 +26,8 @@ pub mod tree;
 pub mod tun;
 #[cfg(target_os = "linux")]
 mod tun_uring;
+#[cfg(windows)]
+mod tun_win;
 pub mod vsock;
 #[cfg(windows)]
 mod vsock_win;

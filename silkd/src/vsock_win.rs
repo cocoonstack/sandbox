@@ -9,17 +9,18 @@ use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 use windows_sys::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation};
 use windows_sys::Win32::Networking::WinSock::{
-    INVALID_SOCKET, SD_BOTH, SD_SEND, SOCK_STREAM, SOCKADDR, SOCKET, SOCKET_ERROR, WSADATA,
-    WSAGetLastError, WSAStartup, accept, bind, closesocket, connect, listen, recv, send, shutdown,
-    socket,
+    INVALID_SOCKET, SD_BOTH, SD_SEND, SO_RCVTIMEO, SOCK_STREAM, SOCKADDR, SOCKET, SOCKET_ERROR,
+    SOL_SOCKET, WSADATA, WSAGetLastError, WSAStartup, accept, bind, closesocket, connect, listen,
+    recv, send, setsockopt, shutdown, socket,
 };
+use windows_sys::Win32::System::IO::CancelIoEx;
 
 use crate::server::State;
 
 // viosock registers the same number as Linux AF_VSOCK, so one wire protocol serves both guests.
 const AF_VSOCK: i32 = 40;
 const VMADDR_CID_ANY: u32 = u32::MAX;
-const VMADDR_CID_HOST: u32 = 2;
+pub(crate) const VMADDR_CID_HOST: u32 = 2;
 const WINSOCK_2_2: u16 = 0x0202;
 const BACKLOG: i32 = 32;
 const CHUNK: usize = 64 * 1024;
@@ -50,7 +51,7 @@ impl SockaddrVm {
     }
 }
 
-struct Sock(SOCKET);
+pub(crate) struct Sock(SOCKET);
 
 impl Sock {
     fn open() -> io::Result<Self> {
@@ -90,7 +91,8 @@ impl Sock {
         Ok(sock)
     }
 
-    fn connect(cid: u32, port: u32) -> io::Result<Self> {
+    /// Connects to `port` on `cid`, blocking the calling thread.
+    pub(crate) fn connect(cid: u32, port: u32) -> io::Result<Self> {
         let sock = Self::open()?;
         let addr = SockaddrVm::new(cid, port);
         // SAFETY: addr is an initialized sockaddr_vm and the length passed is its size.
@@ -119,7 +121,8 @@ impl Sock {
         Ok((conn, addr.cid))
     }
 
-    fn recv(&self, buf: &mut [u8]) -> io::Result<usize> {
+    /// Reads up to `buf.len()` bytes; 0 means the peer finished.
+    pub(crate) fn recv(&self, buf: &mut [u8]) -> io::Result<usize> {
         let len = buf.len().min(i32::MAX as usize) as i32;
         // SAFETY: buf is a live slice of at least len bytes.
         let n = unsafe { recv(self.0, buf.as_mut_ptr(), len, 0) };
@@ -129,7 +132,8 @@ impl Sock {
         Ok(n as usize)
     }
 
-    fn send_all(&self, mut buf: &[u8]) -> io::Result<()> {
+    /// Writes all of `buf`.
+    pub(crate) fn send_all(&self, mut buf: &[u8]) -> io::Result<()> {
         while !buf.is_empty() {
             let len = buf.len().min(i32::MAX as usize) as i32;
             // SAFETY: buf is a live slice of at least len bytes.
@@ -148,6 +152,29 @@ impl Sock {
     fn shutdown(&self, how: i32) {
         // SAFETY: shutdown takes no pointers.
         unsafe { shutdown(self.0, how) };
+    }
+
+    /// Bounds each `recv`; `None` waits forever.
+    pub(crate) fn set_recv_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        let ms = timeout.map_or(0, |d| d.as_millis().clamp(1, u32::MAX.into()) as u32);
+        // SAFETY: ms is a live DWORD and the length passed is its size.
+        let rc = unsafe {
+            setsockopt(
+                self.0,
+                SOL_SOCKET,
+                SO_RCVTIMEO,
+                (&raw const ms).cast::<u8>(),
+                size_of::<u32>() as i32,
+            )
+        };
+        check(rc)
+    }
+
+    /// Wakes a call blocked on this socket in another thread: shuts both directions, then cancels pending I/O.
+    pub(crate) fn interrupt(&self) {
+        self.shutdown(SD_BOTH);
+        // SAFETY: the socket is an open handle owned by self and a null overlapped cancels every pending call.
+        unsafe { CancelIoEx(self.0 as HANDLE, std::ptr::null()) };
     }
 
     /// A child spawned for an exec must not keep the connection open.
