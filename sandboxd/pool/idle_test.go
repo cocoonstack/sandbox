@@ -1,6 +1,7 @@
 package pool
 
 import (
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -176,5 +177,39 @@ func TestEgressRequestInFlightBlocksIdleSweep(t *testing.T) {
 	sweepIdle(t, m)
 	if hibernated(m) != 1 {
 		t.Fatal("idle claim was not hibernated")
+	}
+}
+
+func TestIdleSweepSkipsAClaimWhoseTransitionIsHeld(t *testing.T) {
+	eng := newFakeEngine()
+	m := newTestManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 1, IdleHibernateSeconds: 1})
+	sb := mustClaim(t, m, testKey)
+	sb.Transition.Lock()
+	t.Cleanup(sb.Transition.Unlock)
+	m.mu.Lock()
+	sb.PendingSnap = interruptedHib
+	m.mu.Unlock()
+	backdate(m, sb, time.Hour)
+
+	sweepIdle(t, m)
+	if n := eng.hibernateCount(); n != 0 {
+		t.Errorf("the sweep hibernated a claim whose transition lock is held, %d engine hibernates", n)
+	}
+}
+
+func TestIdleSweepSettlesTheCaptureAFailedSettleLeft(t *testing.T) {
+	eng := newFakeEngine()
+	eng.stopErr = errors.New("ops lock busy")
+	m, sb := reconcileInterrupted(t, eng, interruptedHib, "", []string{interruptedHib})
+	waitSettled(t, sb)
+	eng.edit(func() { eng.stopErr = nil })
+	editView(m, func(v *configView) { v.idleDefault = time.Second })
+	backdate(m, sb, time.Hour)
+
+	sweepIdle(t, m)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if sb.PendingSnap != "" || sb.HibernateSnap != interruptedHib {
+		t.Errorf("intent %q hibernate snap %q, want the intent cleared and %q adopted", sb.PendingSnap, sb.HibernateSnap, interruptedHib)
 	}
 }

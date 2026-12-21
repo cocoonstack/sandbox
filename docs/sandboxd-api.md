@@ -1330,7 +1330,8 @@ its flows and stops its ARP answers, then sends the guest `tun_down`, except
 while a checkpoint, fork or replica capture holds the claim, when the guest
 keeps a `tun0` that carries nothing; enabling, or changing the profile, re-arms the packet door and sends `tun_up`.
 Enabling a claim of a `tun` pool that holds no overlay address, because the
-address store failed at its claim or a resize moved it into the pool, allocates one. A fork child takes its
+address store failed at its claim or a resize moved it into the pool,
+allocates one; a `no_egress` claim is never given one. A fork child takes its
 parent's switch and label, with its own address.
 
 204 on success; 400 an unknown field or a `profile` that does not match the

@@ -219,6 +219,36 @@ def test_find_retries_at_the_new_owner(spawn_node, dead_addr, relay, retired, st
     assert agent.upgrades == 1
 
 
+def test_a_call_that_lost_the_rebind_race_to_another_call_still_retries(spawn_node, dead_addr, relay):
+    agent, _ = relay()
+    handles = []
+
+    def locate(body, path):
+        handles[0].owner = agent.addr
+        return 200, {"owner_addr": agent.addr}
+
+    directory = spawn_node({("GET", "/v1/sandboxes/sb_1/owner"): locate})
+    sb = Client(directory, keep_alive=0).attach(dead_addr, "sb_1", "tok")
+    handles.append(sb)
+    assert sb.stat("/")["kind"] == "dir"
+    assert sb.owner == agent.addr
+
+
+def test_a_lookup_that_names_the_failed_owner_does_not_retry(spawn_node, dead_addr):
+    lookups = []
+
+    def locate(body, path):
+        lookups.append(path)
+        return 200, {"owner_addr": dead_addr}
+
+    directory = spawn_node({("GET", "/v1/sandboxes/sb_1/owner"): locate})
+    sb = Client(directory, keep_alive=0).attach(dead_addr, "sb_1", "tok")
+    with pytest.raises(SandboxError):
+        sb.stat("/")
+    assert len(lookups) == 1
+    assert sb.owner == dead_addr
+
+
 def test_run_keeps_one_deadline_across_a_move(monkeypatch, spawn_node, dead_addr, relay):
     agent, _ = relay()
     directory = spawn_node({("GET", "/v1/sandboxes/sb_1/owner"): lambda body, path: (200, {"owner_addr": agent.addr})})
