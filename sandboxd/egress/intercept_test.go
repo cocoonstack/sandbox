@@ -436,19 +436,32 @@ func TestInterceptRefusesACodedBodyOnAScrubbedRequest(t *testing.T) {
 	p, guestRoots, upstream := interceptProxySecrets(t, Policy{Allow: []Rule{{Host: "example.com", Intercept: InterceptAlways}}}, secrets, nil)
 	front := serveTrusting(t, p, upstream)
 
-	tc := connectTLS(t, front.Listener.Addr().String(), "example.com:443", "example.com", guestRoots)
-	defer func() { _ = tc.Close() }()
-	r := send(t, tc, newRequest(t, http.MethodGet, "/echo?api_key=%40SERP%40&coded=1", ""))
-	if r.status != http.StatusBadGateway {
-		t.Errorf("status = %d, want 502", r.status)
-	}
-	for _, h := range []string{"Content-Encoding", "Location"} {
-		if v := r.header.Get(h); v != "" {
-			t.Errorf("the guest received the origin's %s %q, want nothing forwarded", h, v)
-		}
-	}
-	if strings.Contains(r.body, "real") || strings.Contains(r.body, "\x1f\x8b") {
-		t.Errorf("the guest received body %q, want neither the value nor gzip bytes", r.body)
+	for _, tt := range []struct {
+		coding string
+		status int
+	}{
+		{"gzip", http.StatusBadGateway},
+		{"identity", http.StatusOK},
+	} {
+		t.Run(tt.coding, func(t *testing.T) {
+			tc := connectTLS(t, front.Listener.Addr().String(), "example.com:443", "example.com", guestRoots)
+			defer func() { _ = tc.Close() }()
+			r := send(t, tc, newRequest(t, http.MethodGet, "/echo?api_key=%40SERP%40&coded="+tt.coding, ""))
+			if r.status != tt.status {
+				t.Errorf("status = %d, want %d", r.status, tt.status)
+			}
+			if strings.Contains(r.body, "real") || strings.Contains(r.body, "\x1f\x8b") {
+				t.Errorf("the guest received body %q, want neither the value nor gzip bytes", r.body)
+			}
+			if tt.status == http.StatusOK {
+				return
+			}
+			for _, h := range []string{"Content-Encoding", "Location"} {
+				if v := r.header.Get(h); v != "" {
+					t.Errorf("the guest received the origin's %s %q, want nothing forwarded", h, v)
+				}
+			}
+		})
 	}
 }
 
@@ -945,7 +958,10 @@ func interceptProxySecrets(t *testing.T, policy Policy, secrets Secrets, events 
 		}
 		body, _ := io.ReadAll(r.Body)
 		var out io.Writer = w
-		if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") || r.URL.Query().Has("coded") {
+		switch coded := r.URL.Query().Get("coded"); {
+		case coded == "identity":
+			w.Header().Set("Content-Encoding", "identity")
+		case coded == "gzip" || strings.Contains(r.Header.Get("Accept-Encoding"), "gzip"):
 			w.Header().Set("Content-Encoding", "gzip")
 			gz := gzip.NewWriter(w)
 			defer func() { _ = gz.Close() }()
