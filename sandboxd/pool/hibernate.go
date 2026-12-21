@@ -305,6 +305,12 @@ func (m *Manager) idleHibernate(ctx context.Context, sb *types.Sandbox, sweepSta
 		return errWokeMeanwhile
 	}
 	defer sb.Transition.Unlock()
+	settleCtx, cancel := context.WithTimeout(ctx, idleSettleTimeout)
+	err := m.settleCapture(settleCtx, sb)
+	cancel()
+	if err != nil {
+		return err
+	}
 	m.mu.Lock()
 	woke := sb.Busy() || sb.LastSeen().After(sweepStart) || sb.HibernateSnap != ""
 	m.mu.Unlock()

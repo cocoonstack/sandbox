@@ -234,19 +234,26 @@ def test_a_call_that_lost_the_rebind_race_to_another_call_still_retries(spawn_no
     assert sb.owner == agent.addr
 
 
-def test_a_lookup_that_names_the_failed_owner_does_not_retry(spawn_node, dead_addr):
-    lookups = []
+def test_a_lookup_that_names_the_failed_owner_does_not_retry(spawn_node):
+    lookups, attempts = [], []
+
+    def refuse(body, path):
+        attempts.append(path)
+        return 404, {"error": "not here"}
+
+    old = spawn_node({("GET", "/v1/sandboxes/sb_1/agent"): refuse})
 
     def locate(body, path):
         lookups.append(path)
-        return 200, {"owner_addr": dead_addr}
+        return 200, {"owner_addr": old}
 
     directory = spawn_node({("GET", "/v1/sandboxes/sb_1/owner"): locate})
-    sb = Client(directory, keep_alive=0).attach(dead_addr, "sb_1", "tok")
+    sb = Client(directory, keep_alive=0).attach(old, "sb_1", "tok")
     with pytest.raises(SandboxError):
         sb.stat("/")
+    assert len(attempts) == 1
     assert len(lookups) == 1
-    assert sb.owner == dead_addr
+    assert sb.owner == old
 
 
 def test_run_keeps_one_deadline_across_a_move(monkeypatch, spawn_node, dead_addr, relay):

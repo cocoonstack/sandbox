@@ -48,6 +48,7 @@ const (
 	wakeProbeTimeout  = 60 * time.Second
 	coldProbeTimeout  = 90 * time.Second
 	wakeRestoreTries  = 2
+	idleSettleTimeout = 30 * time.Second
 	// A clone answers in ~1s even saturated, so a silent one is replaced, not waited on
 	warmProbeTimeout = 5 * time.Second
 	// One inspect; a wrong answer only costs an extra sweep.

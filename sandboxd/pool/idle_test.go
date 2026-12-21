@@ -16,6 +16,7 @@ import (
 	"github.com/cocoonstack/sandbox/sandboxd/engine"
 	"github.com/cocoonstack/sandbox/sandboxd/outbound"
 	"github.com/cocoonstack/sandbox/sandboxd/outbound/outboundtest"
+	"github.com/cocoonstack/sandbox/sandboxd/types"
 )
 
 func TestIdleOnceHibernatesPastThreshold(t *testing.T) {
@@ -211,5 +212,68 @@ func TestIdleSweepSettlesTheCaptureAFailedSettleLeft(t *testing.T) {
 	defer m.mu.Unlock()
 	if sb.PendingSnap != "" || sb.HibernateSnap != interruptedHib {
 		t.Errorf("intent %q hibernate snap %q, want the intent cleared and %q adopted", sb.PendingSnap, sb.HibernateSnap, interruptedHib)
+	}
+}
+
+func TestIdleSweepBoundsTheSettleOfAStuckIntent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		eng := newFakeEngine()
+		eng.snapListErr = errors.New("cocoon unreachable")
+		m := newTestManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 2, IdleHibernateSeconds: 1})
+		stuck := mustClaim(t, m, testKey)
+		other := mustClaim(t, m, testKey)
+		m.mu.Lock()
+		stuck.PendingSnap = interruptedHib
+		m.mu.Unlock()
+		backdate(m, stuck, time.Hour)
+
+		m.idleOnce(t.Context())
+		time.Sleep(idleSettleTimeout + captureResumeRetry)
+		synctest.Wait()
+		if m.sweeps.idle.Load() {
+			t.Fatalf("the sweep still runs %v after it started, want it bounded by %v", idleSettleTimeout+captureResumeRetry, idleSettleTimeout)
+		}
+		if stuck.PendingSnap != interruptedHib || stuck.Failed != "" || eng.hibernateCount() != 0 {
+			t.Errorf("intent %q failed %q hibernates %d, want the intent kept, the claim not failed and nothing hibernated", stuck.PendingSnap, stuck.Failed, eng.hibernateCount())
+		}
+
+		stuck.Touch()
+		backdate(m, other, time.Hour)
+		sweepIdle(t, m)
+		if eng.hibernateCount() != 1 || other.HibernateSnap == "" {
+			t.Errorf("hibernates %d snap %q, want the next pass to hibernate the other idle claim", eng.hibernateCount(), other.HibernateSnap)
+		}
+	})
+}
+
+func TestIdleSweepRechecksActivityAfterTheSettleResumedTheGuest(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		activity func(sb *types.Sandbox)
+	}{
+		{"hold", func(sb *types.Sandbox) { sb.Hold() }},
+		{"stamp", func(sb *types.Sandbox) { sb.Touch() }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			eng := newFakeEngine()
+			m := newTestManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 1, IdleHibernateSeconds: 1})
+			sb := mustClaim(t, m, testKey)
+			m.mu.Lock()
+			sb.PendingSnap = interruptedHib
+			m.mu.Unlock()
+			backdate(m, sb, time.Hour)
+			eng.edit(func() { eng.startHook = func() { tt.activity(sb) } })
+
+			sweepIdle(t, m)
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if sb.PendingSnap != "" || sb.HibernateSnap != "" || eng.hibernateCount() != 0 || len(eng.starts) != 1 {
+				t.Errorf("intent %q hibernate snap %q hibernates %d starts %d, want the intent settled, the guest resumed and no hibernate",
+					sb.PendingSnap, sb.HibernateSnap, eng.hibernateCount(), len(eng.starts))
+			}
+			if sb.Busy() {
+				sb.UnholdIdle()
+			}
+		})
 	}
 }
