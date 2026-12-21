@@ -1,4 +1,4 @@
-# A v* tag runs goreleaser: server binaries + silkd, checksums, changelog.
+# A v* tag runs goreleaser: server binaries + silkd (Linux and Windows), checksums, changelog.
 # SDK packages release separately via sdk-*-v* tags (publish-pypi.yml).
 name: release
 
@@ -35,6 +35,17 @@ jobs:
             -czf "dist-extra/silkd_${GITHUB_REF_NAME#v}_Linux_x86_64.tar.gz" silkd
           tar -C silkd/target/x86_64-unknown-linux-musl/release \
             -czf "dist-extra/silkd_Linux_x86_64.tar.gz" silkd
+      - name: Build silkd.exe (Windows)
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-gcc-posix
+        run: |
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-posix
+          dpkg-query -W gcc-mingw-w64-x86-64-posix
+          (cd silkd && rustup target add x86_64-pc-windows-gnu && cargo build --release --locked --target x86_64-pc-windows-gnu)
+          tar -C silkd/target/x86_64-pc-windows-gnu/release \
+            -czf "dist-extra/silkd_${GITHUB_REF_NAME#v}_Windows_x86_64.tar.gz" silkd.exe
+          tar -C silkd/target/x86_64-pc-windows-gnu/release \
+            -czf "dist-extra/silkd_Windows_x86_64.tar.gz" silkd.exe
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v4.4.0
       - name: Set up Docker Buildx

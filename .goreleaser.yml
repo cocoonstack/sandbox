@@ -89,7 +89,7 @@ checksum:
 
 release:
   prerelease: auto
-  # silkd (Rust, musl static) is built by the workflow step before goreleaser.
+  # silkd (Rust, musl static) and silkd.exe (Windows) are built by the workflow steps before goreleaser.
   extra_files:
     - glob: dist-extra/*
   footer: |

@@ -160,7 +160,7 @@ host's side is in [guest reboots](deploy.md#guest-reboots). The Windows build se
 
 ## Windows build
 
-silkd also builds for `x86_64-pc-windows-gnu` (`cargo build --release --locked --target x86_64-pc-windows-gnu` in `silkd/`). The guest needs the virtio-win viosock driver; silkd listens on the same vsock port and speaks the same frames. No image or release ships this build, and sandboxd has no Windows pool.
+silkd also builds for `x86_64-pc-windows-gnu` (`cargo build --release --locked --target x86_64-pc-windows-gnu` in `silkd/`). The guest needs the virtio-win viosock driver; silkd listens on the same vsock port and speaks the same frames. Every [release](https://github.com/cocoonstack/sandbox/releases) attaches it as `silkd_<version>_Windows_x86_64.tar.gz` and the unversioned `silkd_Windows_x86_64.tar.gz` (both hold `silkd.exe`, both listed in `checksums.txt`), built with the same pinned toolchain and mingw-w64 with POSIX threads. No image ships it, and sandboxd has no Windows pool.
 
 | | |
 |---|---|

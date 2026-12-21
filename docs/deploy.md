@@ -23,7 +23,8 @@ the cocoon CLI and needs a template image with silkd baked in.
   `cocoon image import rt:24.04`
 
 Prebuilt static linux/amd64 and linux/arm64 binaries (`sandboxd`,
-`sandboxd.dbg`, `sandbox-mcp`, `silkd`, with `checksums.txt`) ship with every
+`sandboxd.dbg`, `sandbox-mcp`, `silkd`, with `checksums.txt`) and the windows/amd64
+`silkd.exe` ship with every
 [GitHub release](https://github.com/cocoonstack/sandbox/releases); the boot
 artifact and the `base`/`rt`/`python`/`python-rt`/`node`/`node-rt` images are
 multi-arch manifests (`browser`, `android`, `e2b-rt` and `e2b-ci` remain
