@@ -20,6 +20,10 @@ async fn main() {
         .unwrap_or(DEFAULT_PORT);
 
     #[cfg(windows)]
+    if let Err(e) = silkd::sysutil::kill_children_on_exit() {
+        eprintln!("silkd: job: {e}");
+    }
+    #[cfg(windows)]
     make_guest_dirs();
     let state = Arc::new(State::new());
     #[cfg(unix)]

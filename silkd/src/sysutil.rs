@@ -431,6 +431,48 @@ pub fn terminate_job(job: &std::os::windows::io::OwnedHandle) {
     unsafe { TerminateJobObject(job.as_raw_handle(), 137) };
 }
 
+/// Puts silkd in a job object whose only handle closes at silkd's exit, which ends every process silkd started.
+#[cfg(windows)]
+pub fn kill_children_on_exit() -> std::io::Result<()> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+    // SAFETY: a null attribute block and a null name are the documented defaults.
+    let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+    if job.is_null() {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: job is the fresh handle CreateJobObjectW just returned, owned by nothing else.
+    let job = unsafe { OwnedHandle::from_raw_handle(job) };
+    // SAFETY: JOBOBJECT_EXTENDED_LIMIT_INFORMATION is plain data and all-zero is a valid value.
+    let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    // SAFETY: job is open and owned here, and limits is a live struct of the size passed.
+    let set = unsafe {
+        SetInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectExtendedLimitInformation,
+            (&raw const limits).cast(),
+            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        )
+    };
+    if set == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: job is open and owned here, and GetCurrentProcess returns a handle that is always valid.
+    if unsafe { AssignProcessToJobObject(job.as_raw_handle(), GetCurrentProcess()) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    std::mem::forget(job);
+    Ok(())
+}
+
 /// Sets the system clock to `unix_ms` after enabling the privilege that allows it.
 #[cfg(windows)]
 pub fn set_system_time(unix_ms: u64) -> std::io::Result<()> {
@@ -1342,6 +1384,9 @@ mod portable_tests {
         wanted_system_proxy, winhttp_matches,
     };
 
+    #[cfg(windows)]
+    const JOB_HELPER: &str = "SILKD_TEST_JOB_HELPER";
+
     #[test]
     fn an_equal_named_proxy_and_bypass_needs_no_write() {
         let want = proxy("127.0.0.1:3128", "localhost;127.0.0.1");
@@ -1510,11 +1555,68 @@ mod portable_tests {
         assert_eq!(paths[0].1, Some(std::ffi::OsStr::new("request")));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_killed_process_takes_its_children_with_it() {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+
+        if std::env::var_os(JOB_HELPER).is_some() {
+            super::kill_children_on_exit().expect("job");
+            let mut child = Command::new("ping")
+                .args(["-n", "120", "127.0.0.1"])
+                .stdout(Stdio::null())
+                .spawn()
+                .expect("spawn ping");
+            println!("CHILD {}", child.id());
+            child.wait().expect("wait ping");
+            return;
+        }
+        let mut helper = Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                "sysutil::portable_tests::a_killed_process_takes_its_children_with_it",
+                "--nocapture",
+            ])
+            .env(JOB_HELPER, "1")
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("spawn helper");
+        let pid = BufReader::new(helper.stdout.take().expect("helper stdout"))
+            .lines()
+            .map_while(Result::ok)
+            .find_map(|line| line.strip_prefix("CHILD ").map(str::to_owned))
+            .expect("helper printed no child pid");
+        assert!(
+            lists_pid(&pid),
+            "child {pid} is not running before the kill"
+        );
+        helper.kill().expect("kill helper");
+        helper.wait().expect("wait helper");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while lists_pid(&pid) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "child {pid} outlived its killed parent"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+
     fn named(server: &str, bypass: &str) -> WinHttpProxy {
         WinHttpProxy::Named {
             server: server.to_owned(),
             bypass: bypass.to_owned(),
         }
+    }
+
+    #[cfg(windows)]
+    fn lists_pid(pid: &str) -> bool {
+        let out = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+            .output()
+            .expect("tasklist");
+        String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
     }
 
     fn vars(pairs: &[(&'static str, &str)]) -> Vec<(&'static str, String)> {
