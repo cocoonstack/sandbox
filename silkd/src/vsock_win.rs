@@ -8,7 +8,9 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
-use windows_sys::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation};
+use windows_sys::Win32::Foundation::{
+    HANDLE, HANDLE_FLAG_INHERIT, STATUS_BUFFER_TOO_SMALL, SetHandleInformation,
+};
 use windows_sys::Win32::Networking::WinSock::{
     INVALID_SOCKET, SD_BOTH, SD_SEND, SO_RCVTIMEO, SOCK_STREAM, SOCKADDR, SOCKET, SOCKET_ERROR,
     SOL_SOCKET, WSADATA, WSAGetLastError, WSAStartup, accept, bind, closesocket, connect, listen,
@@ -25,6 +27,7 @@ pub(crate) const VMADDR_CID_HOST: u32 = 2;
 const WINSOCK_2_2: u16 = 0x0202;
 const BACKLOG: i32 = 32;
 const CHUNK: usize = 64 * 1024;
+const CREDIT_POLL: Duration = Duration::from_millis(5);
 
 static WINSOCK: OnceLock<i32> = OnceLock::new();
 /// Every accepted or dialed socket that is still open, so `resume` can cut the ones a restore left half-open.
@@ -173,7 +176,12 @@ impl Sock {
             // SAFETY: buf is a live slice of at least len bytes.
             let n = unsafe { send(self.0, buf.as_ptr(), len, 0) };
             if n == SOCKET_ERROR {
-                return Err(last_error());
+                let e = last_error();
+                if e.raw_os_error() != Some(STATUS_BUFFER_TOO_SMALL) {
+                    return Err(e);
+                }
+                std::thread::sleep(CREDIT_POLL);
+                continue;
             }
             if n == 0 {
                 return Err(io::ErrorKind::WriteZero.into());
@@ -324,7 +332,8 @@ fn blocking_stream(sock: Sock, half_close: bool) -> DuplexStream {
     std::thread::spawn(move || {
         let mut buf = vec![0u8; CHUNK];
         while let Ok(n @ 1..) = handle.block_on(from_peer.read(&mut buf)) {
-            if writer.send_all(&buf[..n]).is_err() {
+            if let Err(e) = writer.send_all(&buf[..n]) {
+                eprintln!("silkd: vsock send: {e}");
                 break;
             }
         }
