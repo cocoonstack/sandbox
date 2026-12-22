@@ -179,9 +179,7 @@ impl Proc {
 
     #[cfg(windows)]
     pub fn signal_group(&self, _sig: i32) {
-        if self.exit_code().is_none() {
-            sysutil::terminate_job(&self.job);
-        }
+        sysutil::terminate_job(&self.job);
     }
 
     /// The exit code if the process has already exited; None while running.

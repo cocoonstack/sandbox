@@ -57,7 +57,11 @@ pub async fn read<W: AsyncWrite + Unpin>(w: &mut W, path: String) -> io::Result<
             .custom_flags(libc::O_NONBLOCK)
             .open(&path)?;
         #[cfg(windows)]
-        let file = std::fs::File::open(&path)?;
+        let file = match std::fs::File::open(&path) {
+            Ok(file) => file,
+            Err(_) if std::fs::metadata(&path).is_ok_and(|m| m.is_dir()) => return Ok(None),
+            Err(e) => return Err(e),
+        };
         let meta = file.metadata()?;
         if !meta.is_file() {
             return Ok(None);
