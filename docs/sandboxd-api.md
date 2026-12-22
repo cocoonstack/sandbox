@@ -101,7 +101,8 @@ template and what it does not take:
   [`PUT /v1/pools`](#put-v1pools) entry of one, or a
   [resize](#post-v1sandboxesidresize) to one
 - a [volume change](#put-v1sandboxesidvolumes) that adds a volume
-- a [promote](#post-v1sandboxesidpromote)
+- a [promote](#post-v1sandboxesidpromote) of its claim, and a promote of any
+  claim under a listed name
 
 [Exec](#post-v1sandboxesidexec) answers 501 when the guest build does not
 carry a verb.
