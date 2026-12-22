@@ -814,10 +814,12 @@ guest is paused: a reflink takes milliseconds, but on a run dir without reflink
 dials a guest gives up after 10 s, since a paused or wedged guest never answers,
 and gets `502`. A started VM must answer silkd within a deadline, or the start
 fails and the VM is destroyed: 5 s for a warm refill, 15 s for a clone on a
-pool miss, a fork of a running sandbox and a live-move target, 60 s for a start
+pool miss and a fork of a running sandbox, 60 s for a start
 from an aged snapshot (a hibernate or archive wake, a checkpoint or
 promoted-template claim, a fork of a hibernated sandbox), and 90 s for a cold
-boot, a golden build and a `vmm_restart` cold restart. A hibernate wake whose
+boot, a golden build and a `vmm_restart` cold restart. A live-move target gets
+15 s too, but a miss only logs a warning and the sandbox stays, since its guest
+already runs. A hibernate wake whose
 guest misses its deadline is restored once more, and an archive wake cloned once
 more, then [cold-booted](sandboxd-api.md#post-v1sandboxesidwake) from its disk,
 so its probes can take up to 3.5 minutes.
