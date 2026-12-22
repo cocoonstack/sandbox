@@ -4,6 +4,8 @@ use std::borrow::Cow;
 use std::io::Read;
 #[cfg(target_os = "linux")]
 use std::net::Ipv4Addr;
+#[cfg(any(windows, test))]
+use std::net::Ipv6Addr;
 #[cfg(unix)]
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 #[cfg(unix)]
@@ -1027,12 +1029,22 @@ fn system_proxy(vars: &[(&'static str, String)]) -> Option<SystemProxy> {
         .split(',')
         .map(str::trim)
         .filter(|entry| !entry.is_empty())
+        .map(bypass_entry)
         .collect::<Vec<_>>()
         .join(";");
     Some(SystemProxy {
         server: server.to_owned(),
         bypass,
     })
+}
+
+#[cfg(any(windows, test))]
+fn bypass_entry(entry: &str) -> Cow<'_, str> {
+    if entry.parse::<Ipv6Addr>().is_ok() {
+        Cow::Owned(format!("[{entry}]"))
+    } else {
+        Cow::Borrowed(entry)
+    }
 }
 
 #[cfg(any(windows, test))]
@@ -1403,8 +1415,20 @@ mod portable_tests {
             got,
             Some(proxy(
                 "127.0.0.1:3128",
-                "localhost;127.0.0.1;::1;169.254.169.254"
+                "localhost;127.0.0.1;[::1];169.254.169.254"
             ))
+        );
+    }
+
+    #[test]
+    fn the_bypass_brackets_a_bare_ipv6_literal_only() {
+        let got = system_proxy(&vars(&[
+            ("http_proxy", "http://127.0.0.1:3128"),
+            ("no_proxy", "fd00::1,[::1],example.com"),
+        ]));
+        assert_eq!(
+            got,
+            Some(proxy("127.0.0.1:3128", "[fd00::1];[::1];example.com"))
         );
     }
 
