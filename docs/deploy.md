@@ -643,7 +643,7 @@ The image the node relies on:
 - no system proxy. silkd writes the WinHTTP default proxy and the WinINET proxy of the system account from its own variables, and clears both on a lane that routes directly ([Windows build](silkd.md#windows-build)). An image that sets either one itself breaks a CNI lane, where the relay is closed
 - DHCP on its NICs, which is the Windows default. A clone comes up on a new adapter with a new MAC and takes a new lease, as a Linux clone does ([egress lane](egress.md#deployment-constraints))
 - the resolver is the image's choice, as on a Linux image ([DNS relay](egress.md#name-resolution-dns)). On the none lane and the bridge lane a name resolution policy rule sends every name to the relay: `Add-DnsClientNrptRule -Namespace '.' -NameServers 127.0.0.153`. An image for a CNI lane carries no such rule and keeps the DNS its network gives it
-- no enabled task that cycles a NIC when the guest has no default gateway: a claim on the bridge lane loses its lease by design. The official cocoon Windows images carry one; disable it with `schtasks /change /tn CocoonNicAutoHeal /disable`
+- no enabled task that cycles a NIC when the guest has no default gateway: a claim on the bridge lane loses its lease by design, and in the advanced network mode `tun0` goes down at the task's first run and stays down. The official cocoon Windows images carry one; disable it with `schtasks /change /tn CocoonNicAutoHeal /disable`
 
 Every clone of a Windows template shares the image's computer name, machine SID and `MachineGuid`: cocoon reseeds a Linux clone and does not reseed a Windows one, and a new machine SID needs a sysprep pass that a snapshot clone does not run. Clones still draw different random numbers.
 
