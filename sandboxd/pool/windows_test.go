@@ -129,6 +129,10 @@ func TestWindowsClaimsRefusePromote(t *testing.T) {
 	if _, _, err := m.Promote(t.Context(), sb.ID, Cred{Token: sb.Token}, "tpl:win", ""); !errors.Is(err, ErrWindowsUnsupported) {
 		t.Errorf("Promote of a windows claim = %v, want ErrWindowsUnsupported", err)
 	}
+	linux := mustClaim(t, m, testKey)
+	if _, _, err := m.Promote(t.Context(), linux.ID, Cred{Token: linux.Token}, winKey.Template, ""); !errors.Is(err, ErrWindowsUnsupported) {
+		t.Errorf("Promote of a linux claim under a windows template name = %v, want ErrWindowsUnsupported", err)
+	}
 }
 
 func TestProbeReadySendsOneResumeAfterTheProbeForAWindowsTemplateOnly(t *testing.T) {

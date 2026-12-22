@@ -22,7 +22,7 @@ func (m *Manager) refuseWindows(template, what string) error {
 }
 
 func (m *Manager) windowsSizeErr(key types.PoolKey) error {
-	if key.Size.FitsWindows() {
+	if key.Size.FitsWindows() || !m.isWindows(key.Template) {
 		return nil
 	}
 	return m.refuseWindows(key.Template, fmt.Sprintf("size %q has less than the 4 GiB of memory a Windows guest needs", key.Size))
