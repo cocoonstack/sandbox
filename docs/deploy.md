@@ -626,6 +626,7 @@ What changes for a listed template:
 | `warmup` and host-run commands | run with the guest's own `PATH` |
 | golden settle | skipped; there is no `systemctl` to wait on |
 | lanes `none`, `egress` on `bridges`, `egress` on `networks`, and `tun` | accepted |
+| live move | accepted; the last round of a Windows guest can be a few hundred MB, so a move at the default `max_downtime_ms` can answer 503: pass a larger one |
 | HTTPS interception | accepted; sandboxd writes the root to `\run\sandbox-egress.crt` and runs `certutil.exe -addstore -f Root` on it |
 | size under 4 GiB of memory (`small`, `medium`) | refused: a config load or reload error naming the pool, 409 on `PUT /v1/pools`, on a cold claim and on a resize |
 | pool `reader`, pool `capture_trim` | refused: a config load or reload error naming the pool |
@@ -643,7 +644,7 @@ The image the node relies on:
 - no system proxy. silkd writes the WinHTTP default proxy and the WinINET proxy of the system account from its own variables, and clears both on a lane that routes directly ([Windows build](silkd.md#windows-build)). An image that sets either one itself breaks a CNI lane, where the relay is closed
 - DHCP on its NICs, which is the Windows default. A clone comes up on a new adapter with a new MAC and takes a new lease, as a Linux clone does ([egress lane](egress.md#deployment-constraints)). A Linux clone holds that lease about 0.2 s after it starts, a Windows clone about 5 s after. On a CNI lane the node keeps a Windows clone out of the warm pool until it holds the lease, for about 15 s and 20 s at most; a clone still without one then joins the pool, and the node logs `windows clone <name> joins the pool without a DHCP address`. A warm claim on a clone that took its lease has its network at once; a clone made at the claim has no network for those first seconds
 - the resolver is the image's choice, as on a Linux image ([DNS relay](egress.md#name-resolution-dns)). On the none lane and the bridge lane a name resolution policy rule sends every name to the relay: `Add-DnsClientNrptRule -Namespace '.' -NameServers 127.0.0.153`. An image for a CNI lane carries no such rule and keeps the DNS its network gives it
-- no enabled task that cycles a NIC when the guest has no default gateway: a claim on the bridge lane loses its lease by design, and in the advanced network mode the task cycles `tun0` too, which cuts the tunnel for about 2 s each time, until silkd has built the adapter again and dialled the host. The official cocoon Windows images carry one; disable it with `schtasks /change /tn CocoonNicAutoHeal /disable`
+- no enabled task that cycles a NIC when the guest has no default gateway: a claim on the bridge lane loses its lease by design, and in the advanced network mode the task cycles `tun0` too, which cuts the tunnel until silkd has built the adapter again and dialled the host. The official cocoon Windows images carry one; disable it with `schtasks /change /tn CocoonNicAutoHeal /disable`
 
 Every clone of a Windows template shares the image's computer name, machine SID and `MachineGuid`: cocoon reseeds a Linux clone and does not reseed a Windows one, and a new machine SID needs a sysprep pass that a snapshot clone does not run. Clones still draw different random numbers.
 
