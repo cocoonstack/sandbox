@@ -45,7 +45,7 @@ func (m *Manager) awaitDHCP(ctx context.Context, sb *types.Sandbox) {
 	if !m.isWindows(sb.Key.Template) || m.out.Lane(sb.Key) != types.NetRouteDirect {
 		return
 	}
-	if err := m.eng.WaitDHCP(ctx, sb.VsockSocket); err != nil {
+	if err := m.eng.WaitDHCP(ctx, sb.VsockSocket); err != nil && ctx.Err() == nil {
 		log.WithFunc("pool.awaitDHCP").Warnf(ctx, "windows clone %s joins the pool without a DHCP address: %v", sb.VMName, err)
 	}
 }
