@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/projecteru2/core/log"
+
 	"github.com/cocoonstack/sandbox/sandboxd/types"
 )
 
@@ -37,6 +39,15 @@ func (m *Manager) checkGuestOS(ctx context.Context, template, sock string) error
 		return fmt.Errorf("template %q is not in windows_templates but its guest answers os %q", template, guestOS)
 	}
 	return nil
+}
+
+func (m *Manager) awaitDHCP(ctx context.Context, sb *types.Sandbox) {
+	if !m.isWindows(sb.Key.Template) || m.out.Lane(sb.Key) != types.NetRouteDirect {
+		return
+	}
+	if err := m.eng.WaitDHCP(ctx, sb.VsockSocket); err != nil {
+		log.WithFunc("pool.awaitDHCP").Warnf(ctx, "windows clone %s joins the pool without a DHCP address: %v", sb.VMName, err)
+	}
 }
 
 func templateSet(templates []string) map[string]struct{} {

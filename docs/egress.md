@@ -256,8 +256,10 @@ domain policy first; the allow-list widens the IP gate only.
   default. It does not hold the address cocoon allotted to it. Only a
   cold-booted Linux guest holds that address, from its `ip=` line; a
   cold-booted Windows guest also asks DHCP.
-  The node hands a clone out without waiting for its lease: a Linux clone
-  holds one about 0.2 s after it starts, a Windows clone about 5 s after.
+  A Linux clone holds a lease about 0.2 s after it starts, a Windows clone
+  about 5 s after. The node keeps a Windows clone out of the warm pool until
+  it holds one, for 15 s at most, and then lets it in either way; a clone
+  made at the claim is handed out without that wait.
 - **No custom NAT64/DNS64 prefix routed to the host.** The SSRF guard folds the
   standard NAT64 forms (RFC 6052 well-known `64:ff9b::/96`, RFC 8215 local-use
   `64:ff9b:1::/48`), but an operator-specific network-specific prefix (RFC 6052

@@ -99,6 +99,7 @@ func (m *Manager) refillOne(ctx context.Context, p *pool, golden string, gen uin
 		err = m.warmClone(ctx, sb)
 	}
 	if err == nil {
+		m.awaitDHCP(ctx, sb)
 		m.out.Prebind(ctx, sb)
 	}
 	var teardown []string

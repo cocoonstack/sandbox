@@ -6,7 +6,12 @@ import (
 	"time"
 )
 
-const guestSettleTimeout = 30 * time.Second
+const (
+	guestSettleTimeout = 30 * time.Second
+	// dhcpLeaseScript gives up after 15 s; the rest covers PowerShell's own start.
+	guestDHCPTimeout = 20 * time.Second
+	dhcpLeaseScript  = `$sw = [Diagnostics.Stopwatch]::StartNew(); while (-not (Get-NetIPAddress -AddressFamily IPv4 -PrefixOrigin Dhcp -AddressState Preferred -ErrorAction SilentlyContinue)) { if ($sw.ElapsedMilliseconds -gt 15000) { exit 1 }; Start-Sleep -Milliseconds 200 }`
+)
 
 // Warmup runs argv in the guest so the golden snapshot carries what it touches.
 func (e *Engine) Warmup(ctx context.Context, vsockSocket string, argv []string, windows bool) error {
@@ -24,5 +29,13 @@ func (e *Engine) SettleGuest(ctx context.Context, vsockSocket string) error {
 	if _, finished := errors.AsType[*guestExitError](err); finished {
 		return nil
 	}
+	return err
+}
+
+// WaitDHCP returns once a Windows guest holds a DHCP address, and fails when dhcpLeaseScript gives up first.
+func (e *Engine) WaitDHCP(ctx context.Context, vsockSocket string) error {
+	ctx, cancel := context.WithTimeout(ctx, guestDHCPTimeout)
+	defer cancel()
+	_, err := e.silkdRun(ctx, vsockSocket, hostExec(true, []string{"powershell.exe", "-NoProfile", "-NonInteractive", "-Command", dhcpLeaseScript}))
 	return err
 }

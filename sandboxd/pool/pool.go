@@ -180,6 +180,7 @@ type Engine interface {
 	DialGuestPort(ctx context.Context, vsockSocket string, port uint16) (net.Conn, error)
 	Warmup(ctx context.Context, vsockSocket string, argv []string, windows bool) error
 	SettleGuest(ctx context.Context, vsockSocket string) error
+	WaitDHCP(ctx context.Context, vsockSocket string) error
 	TrimCow(ctx context.Context, vsockSocket string) error
 	CheckLiveVolumeSupport(ctx context.Context) error
 	DiskAttach(ctx context.Context, vmName string, spec engine.VolumeSpec) error

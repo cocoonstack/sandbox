@@ -1591,6 +1591,8 @@ type fakeEngine struct {
 	settleAfterSnap   bool
 	settleAfterWarmup bool
 	settleErr         error
+	dhcpWaits         []string
+	dhcpErr           error
 
 	imageIDs   map[string]string
 	imageErr   error
@@ -2050,6 +2052,13 @@ func (f *fakeEngine) SettleGuest(context.Context, string) error {
 	f.settleAfterSnap = f.settleAfterSnap || len(f.snapSaves) > 0
 	f.settleAfterWarmup = len(f.warmups) > 0
 	return f.settleErr
+}
+
+func (f *fakeEngine) WaitDHCP(_ context.Context, sock string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.dhcpWaits = append(f.dhcpWaits, sock)
+	return f.dhcpErr
 }
 
 func (f *fakeEngine) Warmup(_ context.Context, sock string, argv []string, windows bool) error {

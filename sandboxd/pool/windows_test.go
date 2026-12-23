@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/cocoonstack/sandbox/sandboxd/config"
+	"github.com/cocoonstack/sandbox/sandboxd/outbound"
 	"github.com/cocoonstack/sandbox/sandboxd/types"
 )
 
@@ -132,6 +133,43 @@ func TestWindowsClaimsRefusePromote(t *testing.T) {
 	linux := mustClaim(t, m, testKey)
 	if _, _, err := m.Promote(t.Context(), linux.ID, Cred{Token: linux.Token}, winKey.Template, ""); !errors.Is(err, ErrWindowsUnsupported) {
 		t.Errorf("Promote of a linux claim under a windows template name = %v, want ErrWindowsUnsupported", err)
+	}
+}
+
+func TestRefillWaitsForDHCPOnlyForAWindowsCloneOfADirectLane(t *testing.T) {
+	winEgress := types.PoolKey{Template: winKey.Template, Net: types.NetEgress, Size: types.SizeLarge}
+	for _, tt := range []struct {
+		name    string
+		key     types.PoolKey
+		locked  bool
+		dhcpErr error
+		waits   int
+	}{
+		{"windows on a direct lane", winEgress, false, nil, 1},
+		{"windows on a direct lane with no lease", winEgress, false, errors.New("exit code 1"), 1},
+		{"windows on a relay lane", winEgress, true, nil, 0},
+		{"windows on the none lane", winKey, false, nil, 0},
+		{"linux on a direct lane", egKey, false, nil, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			eng := newFakeEngine()
+			eng.dhcpErr = tt.dhcpErr
+			if tt.key.Template == winKey.Template {
+				eng.guestOS = "windows"
+			}
+			m := windowsManager(t, eng, config.PoolSpec{PoolKey: tt.key, Warm: 1})
+			withOutbound(t, m, func(o *outbound.Options) { o.LockNIC = tt.locked })
+			m.mu.Lock()
+			m.pools[tt.key].goldenDir = "/goldens/x"
+			m.mu.Unlock()
+			m.refillOnce(t.Context())
+			waitWarm(t, m, 1)
+			eng.mu.Lock()
+			defer eng.mu.Unlock()
+			if len(eng.dhcpWaits) != tt.waits {
+				t.Errorf("DHCP waits = %q, want %d before the clone joins the pool", eng.dhcpWaits, tt.waits)
+			}
+		})
 	}
 }
 

@@ -224,6 +224,8 @@ func (f *fakeEngine) Warmup(context.Context, string, []string, bool) error { ret
 
 func (f *fakeEngine) SettleGuest(context.Context, string) error { return nil }
 
+func (f *fakeEngine) WaitDHCP(context.Context, string) error { return nil }
+
 func (f *fakeEngine) TrimCow(context.Context, string) error { return nil }
 
 func (f *fakeEngine) DiskAttach(_ context.Context, vmName string, spec engine.VolumeSpec) error {
