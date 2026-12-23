@@ -20,10 +20,10 @@ use windows_sys::Win32::System::IO::CancelIoEx;
 use crate::bridge::{CHUNK, Peer, blocking_stream};
 use crate::server::State;
 
+pub(crate) const VMADDR_CID_HOST: u32 = 2;
 // viosock registers the same number as Linux AF_VSOCK, so one wire protocol serves both guests.
 const AF_VSOCK: i32 = 40;
 const VMADDR_CID_ANY: u32 = u32::MAX;
-pub(crate) const VMADDR_CID_HOST: u32 = 2;
 const WINSOCK_2_2: u16 = 0x0202;
 const BACKLOG: i32 = 32;
 const CREDIT_POLL: Duration = Duration::from_millis(5);
@@ -37,6 +37,179 @@ static LIVE: Mutex<Live> = Mutex::new(Live {
 
 tokio::task_local! {
     static CONN: u64;
+}
+
+/// A blocking viosock socket; the second field is its `LIVE` sequence number, 0 for a listener.
+pub(crate) struct Sock(SOCKET, u64);
+
+impl Sock {
+    /// Connects to `port` on `cid`, blocking the calling thread.
+    pub(crate) fn connect(cid: u32, port: u32) -> io::Result<Self> {
+        let sock = Self::open()?.tracked();
+        let addr = SockaddrVm::new(cid, port);
+        // SAFETY: addr is an initialized sockaddr_vm and the length passed is its size.
+        let rc = unsafe {
+            connect(
+                sock.0,
+                (&raw const addr).cast::<SOCKADDR>(),
+                size_of::<SockaddrVm>() as i32,
+            )
+        };
+        check(rc)?;
+        Ok(sock)
+    }
+
+    /// Reads up to `buf.len()` bytes; 0 means the peer finished.
+    pub(crate) fn recv(&self, buf: &mut [u8]) -> io::Result<usize> {
+        let len = buf.len().min(i32::MAX as usize) as i32;
+        // SAFETY: buf is a live slice of at least len bytes.
+        let n = unsafe { recv(self.0, buf.as_mut_ptr(), len, 0) };
+        if n == SOCKET_ERROR {
+            return Err(last_error());
+        }
+        Ok(n as usize)
+    }
+
+    pub(crate) fn send_all(&self, mut buf: &[u8]) -> io::Result<()> {
+        while !buf.is_empty() {
+            let len = buf.len().min(i32::MAX as usize) as i32;
+            // SAFETY: buf is a live slice of at least len bytes.
+            let n = unsafe { send(self.0, buf.as_ptr(), len, 0) };
+            if n == SOCKET_ERROR {
+                let e = last_error();
+                if e.raw_os_error() != Some(STATUS_BUFFER_TOO_SMALL) {
+                    return Err(e);
+                }
+                std::thread::sleep(CREDIT_POLL);
+                continue;
+            }
+            if n == 0 {
+                return Err(io::ErrorKind::WriteZero.into());
+            }
+            buf = &buf[n as usize..];
+        }
+        Ok(())
+    }
+
+    /// Bounds each `recv`; `None` waits forever.
+    pub(crate) fn set_recv_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        let ms = timeout.map_or(0, |d| d.as_millis().clamp(1, u32::MAX.into()) as u32);
+        // SAFETY: ms is a live DWORD and the length passed is its size.
+        let rc = unsafe {
+            setsockopt(
+                self.0,
+                SOL_SOCKET,
+                SO_RCVTIMEO,
+                (&raw const ms).cast::<u8>(),
+                size_of::<u32>() as i32,
+            )
+        };
+        check(rc)
+    }
+
+    /// Wakes a call blocked on this socket in another thread: shuts both directions, then cancels pending I/O.
+    pub(crate) fn interrupt(&self) {
+        interrupt_raw(self.0);
+    }
+
+    fn open() -> io::Result<Self> {
+        let started = *WINSOCK.get_or_init(|| {
+            // SAFETY: WSADATA is plain data and all-zero is a valid value.
+            let mut data: WSADATA = unsafe { std::mem::zeroed() };
+            // SAFETY: data is a live WSADATA the call fills.
+            unsafe { WSAStartup(WINSOCK_2_2, &mut data) }
+        });
+        if started != 0 {
+            return Err(io::Error::from_raw_os_error(started));
+        }
+        // SAFETY: socket takes no pointers.
+        let raw = unsafe { socket(AF_VSOCK, SOCK_STREAM, 0) };
+        if raw == INVALID_SOCKET {
+            return Err(last_error());
+        }
+        let sock = Self(raw, 0);
+        sock.no_inherit();
+        Ok(sock)
+    }
+
+    fn listen(port: u32) -> io::Result<Self> {
+        let sock = Self::open()?;
+        let addr = SockaddrVm::new(VMADDR_CID_ANY, port);
+        // SAFETY: addr is an initialized sockaddr_vm and the length passed is its size.
+        let rc = unsafe {
+            bind(
+                sock.0,
+                (&raw const addr).cast::<SOCKADDR>(),
+                size_of::<SockaddrVm>() as i32,
+            )
+        };
+        check(rc)?;
+        // SAFETY: listen takes no pointers.
+        check(unsafe { listen(sock.0, BACKLOG) })?;
+        Ok(sock)
+    }
+
+    fn accept(&self) -> io::Result<(Self, u32)> {
+        // SAFETY: SockaddrVm is plain data and all-zero is a valid value.
+        let mut addr: SockaddrVm = unsafe { std::mem::zeroed() };
+        let mut len = size_of::<SockaddrVm>() as i32;
+        // SAFETY: addr and len are live locals sized for a sockaddr_vm.
+        let raw = unsafe { accept(self.0, (&raw mut addr).cast::<SOCKADDR>(), &raw mut len) };
+        if raw == INVALID_SOCKET {
+            return Err(last_error());
+        }
+        let conn = Self(raw, 0).tracked();
+        conn.no_inherit();
+        Ok((conn, addr.cid))
+    }
+
+    fn shutdown(&self, how: i32) {
+        // SAFETY: shutdown takes no pointers.
+        unsafe { shutdown(self.0, how) };
+    }
+
+    fn tracked(mut self) -> Self {
+        self.1 = live().track(self.0);
+        self
+    }
+
+    /// A child spawned for an exec must not keep the connection open.
+    fn no_inherit(&self) {
+        // SAFETY: the socket is an open handle owned by self.
+        unsafe { SetHandleInformation(self.0 as HANDLE, HANDLE_FLAG_INHERIT, 0) };
+    }
+}
+
+impl Peer for Sock {
+    fn recv(&self, buf: &mut [u8]) -> io::Result<usize> {
+        Sock::recv(self, buf)
+    }
+
+    fn send_all(&self, buf: &[u8]) -> io::Result<()> {
+        Sock::send_all(self, buf)
+    }
+
+    fn shutdown_send(&self) {
+        self.shutdown(SD_SEND);
+    }
+
+    fn shutdown_both(&self) {
+        self.shutdown(SD_BOTH);
+    }
+
+    fn interrupt(&self) {
+        Sock::interrupt(self);
+    }
+}
+
+impl Drop for Sock {
+    fn drop(&mut self) {
+        if self.1 != 0 {
+            live().untrack(self.1);
+        }
+        // SAFETY: closesocket takes no pointers and self owns the socket.
+        unsafe { closesocket(self.0) };
+    }
 }
 
 /// Raw handles by creation order; it never owns a socket, and `Sock::drop` removes its entry before it closes the handle.
@@ -83,180 +256,6 @@ impl SockaddrVm {
             flags: 0,
             zero: [0; 3],
         }
-    }
-}
-
-/// A blocking viosock socket; the second field is its `LIVE` sequence number, 0 for a listener.
-pub(crate) struct Sock(SOCKET, u64);
-
-impl Sock {
-    fn open() -> io::Result<Self> {
-        let started = *WINSOCK.get_or_init(|| {
-            // SAFETY: WSADATA is plain data and all-zero is a valid value.
-            let mut data: WSADATA = unsafe { std::mem::zeroed() };
-            // SAFETY: data is a live WSADATA the call fills.
-            unsafe { WSAStartup(WINSOCK_2_2, &mut data) }
-        });
-        if started != 0 {
-            return Err(io::Error::from_raw_os_error(started));
-        }
-        // SAFETY: socket takes no pointers.
-        let raw = unsafe { socket(AF_VSOCK, SOCK_STREAM, 0) };
-        if raw == INVALID_SOCKET {
-            return Err(last_error());
-        }
-        let sock = Self(raw, 0);
-        sock.no_inherit();
-        Ok(sock)
-    }
-
-    fn listen(port: u32) -> io::Result<Self> {
-        let sock = Self::open()?;
-        let addr = SockaddrVm::new(VMADDR_CID_ANY, port);
-        // SAFETY: addr is an initialized sockaddr_vm and the length passed is its size.
-        let rc = unsafe {
-            bind(
-                sock.0,
-                (&raw const addr).cast::<SOCKADDR>(),
-                size_of::<SockaddrVm>() as i32,
-            )
-        };
-        check(rc)?;
-        // SAFETY: listen takes no pointers.
-        check(unsafe { listen(sock.0, BACKLOG) })?;
-        Ok(sock)
-    }
-
-    /// Connects to `port` on `cid`, blocking the calling thread.
-    pub(crate) fn connect(cid: u32, port: u32) -> io::Result<Self> {
-        let sock = Self::open()?.tracked();
-        let addr = SockaddrVm::new(cid, port);
-        // SAFETY: addr is an initialized sockaddr_vm and the length passed is its size.
-        let rc = unsafe {
-            connect(
-                sock.0,
-                (&raw const addr).cast::<SOCKADDR>(),
-                size_of::<SockaddrVm>() as i32,
-            )
-        };
-        check(rc)?;
-        Ok(sock)
-    }
-
-    fn accept(&self) -> io::Result<(Self, u32)> {
-        // SAFETY: SockaddrVm is plain data and all-zero is a valid value.
-        let mut addr: SockaddrVm = unsafe { std::mem::zeroed() };
-        let mut len = size_of::<SockaddrVm>() as i32;
-        // SAFETY: addr and len are live locals sized for a sockaddr_vm.
-        let raw = unsafe { accept(self.0, (&raw mut addr).cast::<SOCKADDR>(), &raw mut len) };
-        if raw == INVALID_SOCKET {
-            return Err(last_error());
-        }
-        let conn = Self(raw, 0).tracked();
-        conn.no_inherit();
-        Ok((conn, addr.cid))
-    }
-
-    /// Reads up to `buf.len()` bytes; 0 means the peer finished.
-    pub(crate) fn recv(&self, buf: &mut [u8]) -> io::Result<usize> {
-        let len = buf.len().min(i32::MAX as usize) as i32;
-        // SAFETY: buf is a live slice of at least len bytes.
-        let n = unsafe { recv(self.0, buf.as_mut_ptr(), len, 0) };
-        if n == SOCKET_ERROR {
-            return Err(last_error());
-        }
-        Ok(n as usize)
-    }
-
-    /// Writes all of `buf`.
-    pub(crate) fn send_all(&self, mut buf: &[u8]) -> io::Result<()> {
-        while !buf.is_empty() {
-            let len = buf.len().min(i32::MAX as usize) as i32;
-            // SAFETY: buf is a live slice of at least len bytes.
-            let n = unsafe { send(self.0, buf.as_ptr(), len, 0) };
-            if n == SOCKET_ERROR {
-                let e = last_error();
-                if e.raw_os_error() != Some(STATUS_BUFFER_TOO_SMALL) {
-                    return Err(e);
-                }
-                std::thread::sleep(CREDIT_POLL);
-                continue;
-            }
-            if n == 0 {
-                return Err(io::ErrorKind::WriteZero.into());
-            }
-            buf = &buf[n as usize..];
-        }
-        Ok(())
-    }
-
-    fn shutdown(&self, how: i32) {
-        // SAFETY: shutdown takes no pointers.
-        unsafe { shutdown(self.0, how) };
-    }
-
-    /// Bounds each `recv`; `None` waits forever.
-    pub(crate) fn set_recv_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
-        let ms = timeout.map_or(0, |d| d.as_millis().clamp(1, u32::MAX.into()) as u32);
-        // SAFETY: ms is a live DWORD and the length passed is its size.
-        let rc = unsafe {
-            setsockopt(
-                self.0,
-                SOL_SOCKET,
-                SO_RCVTIMEO,
-                (&raw const ms).cast::<u8>(),
-                size_of::<u32>() as i32,
-            )
-        };
-        check(rc)
-    }
-
-    /// Wakes a call blocked on this socket in another thread: shuts both directions, then cancels pending I/O.
-    pub(crate) fn interrupt(&self) {
-        interrupt_raw(self.0);
-    }
-
-    fn tracked(mut self) -> Self {
-        self.1 = live().track(self.0);
-        self
-    }
-
-    /// A child spawned for an exec must not keep the connection open.
-    fn no_inherit(&self) {
-        // SAFETY: the socket is an open handle owned by self.
-        unsafe { SetHandleInformation(self.0 as HANDLE, HANDLE_FLAG_INHERIT, 0) };
-    }
-}
-
-impl Peer for Sock {
-    fn recv(&self, buf: &mut [u8]) -> io::Result<usize> {
-        Sock::recv(self, buf)
-    }
-
-    fn send_all(&self, buf: &[u8]) -> io::Result<()> {
-        Sock::send_all(self, buf)
-    }
-
-    fn shutdown_send(&self) {
-        self.shutdown(SD_SEND);
-    }
-
-    fn shutdown_both(&self) {
-        self.shutdown(SD_BOTH);
-    }
-
-    fn interrupt(&self) {
-        Sock::interrupt(self);
-    }
-}
-
-impl Drop for Sock {
-    fn drop(&mut self) {
-        if self.1 != 0 {
-            live().untrack(self.1);
-        }
-        // SAFETY: closesocket takes no pointers and self owns the socket.
-        unsafe { closesocket(self.0) };
     }
 }
 

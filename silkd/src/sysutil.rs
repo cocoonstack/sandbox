@@ -322,6 +322,11 @@ pub fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap()
 }
 
+/// Unwraps a piped child stdio handle; absent means the spawn contract broke.
+pub fn take_pipe<T>(pipe: Option<T>, name: &str) -> std::io::Result<T> {
+    pipe.ok_or_else(|| std::io::Error::other(format!("child {name} not piped")))
+}
+
 /// Maps a wait() status to the shell convention (128 + signal when killed).
 #[cfg(unix)]
 pub fn exit_code(status: ExitStatus) -> i32 {
@@ -329,11 +334,6 @@ pub fn exit_code(status: ExitStatus) -> i32 {
         return code;
     }
     status.signal().map_or(-1, |s| 128 + s)
-}
-
-/// Unwraps a piped child stdio handle; absent means the spawn contract broke.
-pub fn take_pipe<T>(pipe: Option<T>, name: &str) -> std::io::Result<T> {
-    pipe.ok_or_else(|| std::io::Error::other(format!("child {name} not piped")))
 }
 
 #[cfg(windows)]
@@ -510,68 +510,7 @@ pub fn set_system_time(unix_ms: u64) -> std::io::Result<()> {
     Ok(())
 }
 
-#[cfg(windows)]
-fn enable_privilege(name: windows_sys::core::PCWSTR) -> std::io::Result<()> {
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-
-    use windows_sys::Win32::Foundation::{ERROR_NOT_ALL_ASSIGNED, LUID};
-    use windows_sys::Win32::Security::{
-        AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED,
-        TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
-    };
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-
-    let mut raw = std::ptr::null_mut();
-    // SAFETY: the pseudo handle is always valid and raw is a live local the call fills.
-    if unsafe {
-        OpenProcessToken(
-            GetCurrentProcess(),
-            TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
-            &mut raw,
-        )
-    } == 0
-    {
-        return Err(std::io::Error::last_os_error());
-    }
-    // SAFETY: raw is a new token handle that nothing else owns.
-    let token = unsafe { OwnedHandle::from_raw_handle(raw) };
-    let mut luid = LUID {
-        LowPart: 0,
-        HighPart: 0,
-    };
-    // SAFETY: name is a NUL-terminated wide string and luid is a live local.
-    if unsafe { LookupPrivilegeValueW(std::ptr::null(), name, &mut luid) } == 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    let state = TOKEN_PRIVILEGES {
-        PrivilegeCount: 1,
-        Privileges: [LUID_AND_ATTRIBUTES {
-            Luid: luid,
-            Attributes: SE_PRIVILEGE_ENABLED,
-        }],
-    };
-    // SAFETY: token is an open token with adjust access and state is a live TOKEN_PRIVILEGES.
-    let adjusted = unsafe {
-        AdjustTokenPrivileges(
-            token.as_raw_handle(),
-            0,
-            &state,
-            0,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        )
-    };
-    let err = std::io::Error::last_os_error();
-    if adjusted == 0 || err.raw_os_error() == Some(ERROR_NOT_ALL_ASSIGNED as i32) {
-        return Err(std::io::Error::new(
-            err.kind(),
-            format!("enable privilege: {err}"),
-        ));
-    }
-    Ok(())
-}
-
-/// Creates this OS boot's marker key and returns a fresh boot id, or `None` when the key already exists. The key is volatile, so a reboot removes it and a silkd restart keeps it.
+/// Returns a fresh boot id the first time it runs in an OS boot and `None` after that, because the marker key is volatile: a reboot removes it and a silkd restart keeps it.
 #[cfg(windows)]
 pub fn claim_boot_id() -> std::io::Result<Option<String>> {
     use windows_sys::Win32::System::Registry::{
@@ -612,162 +551,6 @@ pub fn claim_boot_id() -> std::io::Result<Option<String>> {
         return Err(std::io::Error::other("no entropy source for a boot id"));
     }
     Ok(Some(uuid_v4(bytes)))
-}
-
-#[cfg(windows)]
-fn apply_system_proxy(proxy: Option<&SystemProxy>, winhttp_current: bool) -> std::io::Result<()> {
-    use windows_sys::Win32::System::Registry::{REG_DWORD, REG_SZ};
-
-    if !winhttp_current {
-        set_winhttp_proxy(proxy)?;
-    }
-    match proxy {
-        Some(p) => {
-            registry_set_system("ProxyServer", REG_SZ, &wide_bytes(&p.server))?;
-            registry_set_system("ProxyOverride", REG_SZ, &wide_bytes(&p.bypass))?;
-            registry_set_system("ProxyEnable", REG_DWORD, &1u32.to_le_bytes())
-        }
-        None => registry_set_system("ProxyEnable", REG_DWORD, &0u32.to_le_bytes()),
-    }
-}
-
-#[cfg(windows)]
-fn read_winhttp_proxy() -> std::io::Result<WinHttpProxy> {
-    use windows_sys::Win32::Networking::WinHttp::{
-        WINHTTP_ACCESS_TYPE_NAMED_PROXY, WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_PROXY_INFO,
-        WinHttpGetDefaultProxyConfiguration,
-    };
-
-    let mut info = WINHTTP_PROXY_INFO {
-        dwAccessType: 0,
-        lpszProxy: std::ptr::null_mut(),
-        lpszProxyBypass: std::ptr::null_mut(),
-    };
-    // SAFETY: info is a live WINHTTP_PROXY_INFO the call fills.
-    if unsafe { WinHttpGetDefaultProxyConfiguration(&mut info) } == 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    let server = take_wide(info.lpszProxy);
-    let bypass = take_wide(info.lpszProxyBypass);
-    Ok(match info.dwAccessType {
-        WINHTTP_ACCESS_TYPE_NO_PROXY => WinHttpProxy::Direct,
-        WINHTTP_ACCESS_TYPE_NAMED_PROXY => WinHttpProxy::Named { server, bypass },
-        _ => WinHttpProxy::Other,
-    })
-}
-
-#[cfg(windows)]
-fn take_wide(ptr: *mut u16) -> String {
-    use windows_sys::Win32::Foundation::GlobalFree;
-
-    if ptr.is_null() {
-        return String::new();
-    }
-    // SAFETY: ptr is a NUL-terminated wide string WinHttpGetDefaultProxyConfiguration allocated with GlobalAlloc; it is read once, then freed once with GlobalFree.
-    unsafe {
-        let mut len = 0;
-        while *ptr.add(len) != 0 {
-            len += 1;
-        }
-        let text = String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len));
-        GlobalFree(ptr.cast());
-        text
-    }
-}
-
-#[cfg(windows)]
-fn set_winhttp_proxy(proxy: Option<&SystemProxy>) -> std::io::Result<()> {
-    use std::os::windows::process::CommandExt;
-    use std::process::Stdio;
-
-    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
-
-    // netsh, because WinHttpSetDefaultProxyConfiguration is deprecated since Windows 8.1.
-    let mut netsh = std::process::Command::new("netsh");
-    match proxy {
-        Some(p) => {
-            netsh
-                .args(["winhttp", "set", "proxy"])
-                .arg(format!("proxy-server={}", p.server));
-            if !p.bypass.is_empty() {
-                netsh.arg(format!("bypass-list={}", p.bypass));
-            }
-        }
-        None => {
-            netsh.args(["winhttp", "reset", "proxy"]);
-        }
-    }
-    let status = netsh
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .status()?;
-    if !status.success() {
-        return Err(std::io::Error::other(format!("netsh winhttp: {status}")));
-    }
-    Ok(())
-}
-
-#[cfg(windows)]
-fn registry_set_system(
-    name: &str,
-    kind: windows_sys::Win32::System::Registry::REG_VALUE_TYPE,
-    data: &[u8],
-) -> std::io::Result<()> {
-    use windows_sys::Win32::System::Registry::{HKEY_USERS, RegSetKeyValueW};
-
-    let key = wide(r".DEFAULT\Software\Microsoft\Windows\CurrentVersion\Internet Settings");
-    let name = wide(name);
-    // SAFETY: key and name are NUL-terminated wide strings and data is a live slice of the length passed.
-    let rc = unsafe {
-        RegSetKeyValueW(
-            HKEY_USERS,
-            key.as_ptr(),
-            name.as_ptr(),
-            kind,
-            data.as_ptr().cast(),
-            data.len() as u32,
-        )
-    };
-    if rc != 0 {
-        return Err(std::io::Error::from_raw_os_error(rc as i32));
-    }
-    Ok(())
-}
-
-#[cfg(windows)]
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(Some(0)).collect()
-}
-
-#[cfg(windows)]
-fn wide_bytes(s: &str) -> Vec<u8> {
-    wide(s).into_iter().flat_map(u16::to_le_bytes).collect()
-}
-
-/// Formats 16 random bytes as a version 4 UUID.
-#[cfg(any(windows, test))]
-fn uuid_v4(mut b: [u8; 16]) -> String {
-    b[6] = b[6] & 0x0f | 0x40;
-    b[8] = b[8] & 0x3f | 0x80;
-    let h = u128::from_be_bytes(b);
-    format!(
-        "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
-        h >> 96,
-        (h >> 80) & 0xffff,
-        (h >> 64) & 0xffff,
-        (h >> 48) & 0xffff,
-        h & 0xffff_ffff_ffff
-    )
-}
-
-/// The FILETIME tick count (100 ns since 1601) of `unix_ms`, or `None` when it overflows.
-#[cfg(any(windows, test))]
-fn filetime_from_unix_ms(unix_ms: u64) -> Option<u64> {
-    unix_ms
-        .checked_mul(10_000)?
-        .checked_add(116_444_736_000_000_000)
 }
 
 /// Opens tun device `name` with a virtio-net header leading every packet.
@@ -955,6 +738,223 @@ pub fn read_exact_fd(
         }
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn enable_privilege(name: windows_sys::core::PCWSTR) -> std::io::Result<()> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+
+    use windows_sys::Win32::Foundation::{ERROR_NOT_ALL_ASSIGNED, LUID};
+    use windows_sys::Win32::Security::{
+        AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED,
+        TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    let mut raw = std::ptr::null_mut();
+    // SAFETY: the pseudo handle is always valid and raw is a live local the call fills.
+    if unsafe {
+        OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+            &mut raw,
+        )
+    } == 0
+    {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: raw is a new token handle that nothing else owns.
+    let token = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let mut luid = LUID {
+        LowPart: 0,
+        HighPart: 0,
+    };
+    // SAFETY: name is a NUL-terminated wide string and luid is a live local.
+    if unsafe { LookupPrivilegeValueW(std::ptr::null(), name, &mut luid) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let state = TOKEN_PRIVILEGES {
+        PrivilegeCount: 1,
+        Privileges: [LUID_AND_ATTRIBUTES {
+            Luid: luid,
+            Attributes: SE_PRIVILEGE_ENABLED,
+        }],
+    };
+    // SAFETY: token is an open token with adjust access and state is a live TOKEN_PRIVILEGES.
+    let adjusted = unsafe {
+        AdjustTokenPrivileges(
+            token.as_raw_handle(),
+            0,
+            &state,
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    let err = std::io::Error::last_os_error();
+    if adjusted == 0 || err.raw_os_error() == Some(ERROR_NOT_ALL_ASSIGNED as i32) {
+        return Err(std::io::Error::new(
+            err.kind(),
+            format!("enable privilege: {err}"),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn apply_system_proxy(proxy: Option<&SystemProxy>, winhttp_current: bool) -> std::io::Result<()> {
+    use windows_sys::Win32::System::Registry::{REG_DWORD, REG_SZ};
+
+    if !winhttp_current {
+        set_winhttp_proxy(proxy)?;
+    }
+    match proxy {
+        Some(p) => {
+            registry_set_system("ProxyServer", REG_SZ, &wide_bytes(&p.server))?;
+            registry_set_system("ProxyOverride", REG_SZ, &wide_bytes(&p.bypass))?;
+            registry_set_system("ProxyEnable", REG_DWORD, &1u32.to_le_bytes())
+        }
+        None => registry_set_system("ProxyEnable", REG_DWORD, &0u32.to_le_bytes()),
+    }
+}
+
+#[cfg(windows)]
+fn read_winhttp_proxy() -> std::io::Result<WinHttpProxy> {
+    use windows_sys::Win32::Networking::WinHttp::{
+        WINHTTP_ACCESS_TYPE_NAMED_PROXY, WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_PROXY_INFO,
+        WinHttpGetDefaultProxyConfiguration,
+    };
+
+    let mut info = WINHTTP_PROXY_INFO {
+        dwAccessType: 0,
+        lpszProxy: std::ptr::null_mut(),
+        lpszProxyBypass: std::ptr::null_mut(),
+    };
+    // SAFETY: info is a live WINHTTP_PROXY_INFO the call fills.
+    if unsafe { WinHttpGetDefaultProxyConfiguration(&mut info) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let server = take_wide(info.lpszProxy);
+    let bypass = take_wide(info.lpszProxyBypass);
+    Ok(match info.dwAccessType {
+        WINHTTP_ACCESS_TYPE_NO_PROXY => WinHttpProxy::Direct,
+        WINHTTP_ACCESS_TYPE_NAMED_PROXY => WinHttpProxy::Named { server, bypass },
+        _ => WinHttpProxy::Other,
+    })
+}
+
+#[cfg(windows)]
+fn take_wide(ptr: *mut u16) -> String {
+    use windows_sys::Win32::Foundation::GlobalFree;
+
+    if ptr.is_null() {
+        return String::new();
+    }
+    // SAFETY: ptr is a NUL-terminated wide string WinHttpGetDefaultProxyConfiguration allocated with GlobalAlloc; it is read once, then freed once with GlobalFree.
+    unsafe {
+        let mut len = 0;
+        while *ptr.add(len) != 0 {
+            len += 1;
+        }
+        let text = String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len));
+        GlobalFree(ptr.cast());
+        text
+    }
+}
+
+#[cfg(windows)]
+fn set_winhttp_proxy(proxy: Option<&SystemProxy>) -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
+
+    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+    // netsh, because WinHttpSetDefaultProxyConfiguration is deprecated since Windows 8.1.
+    let mut netsh = std::process::Command::new("netsh");
+    match proxy {
+        Some(p) => {
+            netsh
+                .args(["winhttp", "set", "proxy"])
+                .arg(format!("proxy-server={}", p.server));
+            if !p.bypass.is_empty() {
+                netsh.arg(format!("bypass-list={}", p.bypass));
+            }
+        }
+        None => {
+            netsh.args(["winhttp", "reset", "proxy"]);
+        }
+    }
+    let status = netsh
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()?;
+    if !status.success() {
+        return Err(std::io::Error::other(format!("netsh winhttp: {status}")));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn registry_set_system(
+    name: &str,
+    kind: windows_sys::Win32::System::Registry::REG_VALUE_TYPE,
+    data: &[u8],
+) -> std::io::Result<()> {
+    use windows_sys::Win32::System::Registry::{HKEY_USERS, RegSetKeyValueW};
+
+    let key = wide(r".DEFAULT\Software\Microsoft\Windows\CurrentVersion\Internet Settings");
+    let name = wide(name);
+    // SAFETY: key and name are NUL-terminated wide strings and data is a live slice of the length passed.
+    let rc = unsafe {
+        RegSetKeyValueW(
+            HKEY_USERS,
+            key.as_ptr(),
+            name.as_ptr(),
+            kind,
+            data.as_ptr().cast(),
+            data.len() as u32,
+        )
+    };
+    if rc != 0 {
+        return Err(std::io::Error::from_raw_os_error(rc as i32));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+
+#[cfg(windows)]
+fn wide_bytes(s: &str) -> Vec<u8> {
+    wide(s).into_iter().flat_map(u16::to_le_bytes).collect()
+}
+
+/// Formats 16 random bytes as a version 4 UUID.
+#[cfg(any(windows, test))]
+fn uuid_v4(mut b: [u8; 16]) -> String {
+    b[6] = b[6] & 0x0f | 0x40;
+    b[8] = b[8] & 0x3f | 0x80;
+    let h = u128::from_be_bytes(b);
+    format!(
+        "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
+        h >> 96,
+        (h >> 80) & 0xffff,
+        (h >> 64) & 0xffff,
+        (h >> 48) & 0xffff,
+        h & 0xffff_ffff_ffff
+    )
+}
+
+/// The FILETIME tick count (100 ns since 1601) of `unix_ms`, or `None` when it overflows.
+#[cfg(any(windows, test))]
+fn filetime_from_unix_ms(unix_ms: u64) -> Option<u64> {
+    unix_ms
+        .checked_mul(10_000)?
+        .checked_add(116_444_736_000_000_000)
 }
 
 #[cfg(unix)]
