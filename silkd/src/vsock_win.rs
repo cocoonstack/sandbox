@@ -275,7 +275,7 @@ pub async fn serve(port: u32, state: Arc<State>) -> io::Result<()> {
     Err(io::Error::other("vsock accept thread ended"))
 }
 
-/// Dials the host on `port` and bridges the connection like an accepted one.
+/// Dials the host on `port` and bridges the connection with `half_close`.
 pub(crate) async fn dial_host(port: u32) -> io::Result<DuplexStream> {
     let sock = tokio::task::spawn_blocking(move || Sock::connect(VMADDR_CID_HOST, port))
         .await

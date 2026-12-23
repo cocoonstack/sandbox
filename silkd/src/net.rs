@@ -42,7 +42,7 @@ pub fn routes_directly() -> bool {
     !relay
 }
 
-/// Reports whether execs route directly: the lane verdict alone decides, since sandboxd writes one on every egress-lane guest and none elsewhere; the system proxy follows the same answer.
+/// Reports whether execs route directly and makes the system proxy follow; sandboxd writes a lane verdict on every egress-lane guest and none elsewhere.
 #[cfg(windows)]
 pub fn routes_directly() -> bool {
     let verdict = match LANE.load(Ordering::Relaxed) {

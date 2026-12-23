@@ -166,17 +166,19 @@ func TestInfoOSIsOptional(t *testing.T) {
 		{"resp_info.json", "linux"},
 		{"resp_info_legacy.json", ""},
 	} {
-		raw, err := os.ReadFile(filepath.Join(fixtureDir, tt.fixture))
-		if err != nil {
-			t.Fatalf("%s: %v", tt.fixture, err)
-		}
-		resp, err := DecodeResponse(raw)
-		if err != nil {
-			t.Fatalf("%s: decode: %v", tt.fixture, err)
-		}
-		if got := resp.(*InfoResp).OS; got != tt.want {
-			t.Errorf("%s: OS = %q, want %q", tt.fixture, got, tt.want)
-		}
+		t.Run(tt.fixture, func(t *testing.T) {
+			raw, err := os.ReadFile(filepath.Join(fixtureDir, tt.fixture))
+			if err != nil {
+				t.Fatalf("read: %v", err)
+			}
+			resp, err := DecodeResponse(raw)
+			if err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if got := resp.(*InfoResp).OS; got != tt.want {
+				t.Errorf("OS = %q, want %q", got, tt.want)
+			}
+		})
 	}
 	resp, err := DecodeResponse([]byte(`{"type":"info","version":"0.1.0","uptime_secs":1,"procs":0,"sessions":0,"os":"windows","future_field":1}`))
 	if err != nil {

@@ -510,7 +510,7 @@ pub fn set_system_time(unix_ms: u64) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Returns a fresh boot id the first time it runs in an OS boot and `None` after that, because the marker key is volatile: a reboot removes it and a silkd restart keeps it.
+/// Returns a fresh boot id once per OS boot and `None` after that; the marker key is volatile, so a reboot removes it and a silkd restart keeps it.
 #[cfg(windows)]
 pub fn claim_boot_id() -> std::io::Result<Option<String>> {
     use windows_sys::Win32::System::Registry::{
