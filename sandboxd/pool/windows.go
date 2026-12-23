@@ -50,6 +50,17 @@ func (m *Manager) awaitDHCP(ctx context.Context, sb *types.Sandbox) {
 	}
 }
 
+func (m *Manager) resumeCutWakes(ctx context.Context, resumed []*types.Sandbox) {
+	for _, sb := range resumed {
+		if !m.isWindows(sb.Key.Template) {
+			continue
+		}
+		if err := m.eng.Resume(ctx, sb.VsockSocket); err != nil {
+			log.WithFunc("pool.resumeCutWakes").Warnf(ctx, "windows claim %s keeps the clock of its restore: %v", sb.ID, err)
+		}
+	}
+}
+
 func templateSet(templates []string) map[string]struct{} {
 	set := make(map[string]struct{}, len(templates))
 	for _, t := range templates {

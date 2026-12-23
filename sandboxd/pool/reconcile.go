@@ -94,6 +94,7 @@ func (m *Manager) Reconcile(ctx context.Context) error {
 	}
 	m.mu.Unlock()
 	m.seedTun()
+	m.resumeCutWakes(ctx, resumed)
 	for _, sb := range adopted {
 		m.recordHibernate(ctx, sb)
 	}

@@ -230,6 +230,37 @@ func TestAWindowsWakeRestoresAgainWhenTheGuestFailsOneResume(t *testing.T) {
 	})
 }
 
+func TestReconcileResumesAWindowsWakeARestartCut(t *testing.T) {
+	linKey := types.PoolKey{Template: "t", Net: types.NetNone, Size: types.SizeLarge}
+	for _, tt := range []struct {
+		key     types.PoolKey
+		resumes int
+	}{
+		{winKey, 1},
+		{linKey, 0},
+	} {
+		eng := newFakeEngine()
+		dir := t.TempDir()
+		m := windowsManagerAt(t, eng, dir, config.PoolSpec{PoolKey: tt.key})
+		sb := hibernatedClaim(t, m, tt.key)
+		eng.mu.Lock()
+		delete(eng.stopped, sb.VMName)
+		eng.resumes = 0
+		eng.mu.Unlock()
+
+		m2 := windowsManagerAt(t, eng, dir, config.PoolSpec{PoolKey: tt.key})
+		if err := m2.Reconcile(t.Context()); err != nil {
+			t.Fatalf("%s: reconcile: %v", tt.key.Template, err)
+		}
+		eng.mu.Lock()
+		resumes := eng.resumes
+		eng.mu.Unlock()
+		if resumes != tt.resumes {
+			t.Errorf("%s: %d resumes at reconcile, want %d", tt.key.Template, resumes, tt.resumes)
+		}
+	}
+}
+
 func TestWindowsGoldenBuildChecksTheGuestOS(t *testing.T) {
 	for _, tt := range []struct {
 		name     string
@@ -280,6 +311,11 @@ func TestWindowsClaimsRefuseAResizeBelowTheMemoryFloor(t *testing.T) {
 
 func windowsManager(t *testing.T, eng *fakeEngine, pools ...config.PoolSpec) *Manager {
 	t.Helper()
-	cfg := &config.Config{DataDir: t.TempDir(), Bridges: []string{"sbxbr0"}, EgressCA: writeTestEgressCA(t), WindowsTemplates: []string{"win:11"}, Pools: pools}
+	return windowsManagerAt(t, eng, t.TempDir(), pools...)
+}
+
+func windowsManagerAt(t *testing.T, eng *fakeEngine, dataDir string, pools ...config.PoolSpec) *Manager {
+	t.Helper()
+	cfg := &config.Config{DataDir: dataDir, Bridges: []string{"sbxbr0"}, EgressCA: writeTestEgressCA(t), WindowsTemplates: []string{"win:11"}, Pools: pools}
 	return mustManager(t, cfg, eng)
 }
