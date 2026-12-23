@@ -175,19 +175,21 @@ func TestProbeReadySendsOneResumeAfterTheProbeForAWindowsTemplateOnly(t *testing
 		template string
 		resumes  int
 	}{{"rt:24.04", 0}, {"win:11", 1}} {
-		eng.mu.Lock()
-		eng.resumes, eng.volumeOps = 0, nil
-		eng.mu.Unlock()
-		if _, err := m.probeReady(t.Context(), tt.template, "vm", "sock", time.Second); err != nil {
-			t.Fatalf("%s: probeReady: %v", tt.template, err)
-		}
-		wantOps := []string{"probe"}
-		if tt.resumes > 0 {
-			wantOps = append(wantOps, "resume")
-		}
-		if eng.resumes != tt.resumes || !slices.Equal(eng.volumeOps, wantOps) {
-			t.Errorf("%s: resumes %d, ops %v; want %d resumes in order %v", tt.template, eng.resumes, eng.volumeOps, tt.resumes, wantOps)
-		}
+		t.Run(tt.template, func(t *testing.T) {
+			eng.mu.Lock()
+			eng.resumes, eng.volumeOps = 0, nil
+			eng.mu.Unlock()
+			if _, err := m.probeReady(t.Context(), tt.template, "vm", "sock", time.Second); err != nil {
+				t.Fatalf("probeReady: %v", err)
+			}
+			wantOps := []string{"probe"}
+			if tt.resumes > 0 {
+				wantOps = append(wantOps, "resume")
+			}
+			if eng.resumes != tt.resumes || !slices.Equal(eng.volumeOps, wantOps) {
+				t.Errorf("resumes %d, ops %v; want %d resumes in order %v", eng.resumes, eng.volumeOps, tt.resumes, wantOps)
+			}
+		})
 	}
 }
 
@@ -234,25 +236,27 @@ func TestReconcileResumesAWindowsWakeARestartCut(t *testing.T) {
 		{winKey, 1},
 		{linKey, 0},
 	} {
-		eng := newFakeEngine()
-		dir := t.TempDir()
-		m := windowsManagerAt(t, eng, dir, config.PoolSpec{PoolKey: tt.key})
-		sb := hibernatedClaim(t, m, tt.key)
-		eng.mu.Lock()
-		delete(eng.stopped, sb.VMName)
-		eng.resumes = 0
-		eng.mu.Unlock()
+		t.Run(tt.key.Template, func(t *testing.T) {
+			eng := newFakeEngine()
+			dir := t.TempDir()
+			m := windowsManagerAt(t, eng, dir, config.PoolSpec{PoolKey: tt.key})
+			sb := hibernatedClaim(t, m, tt.key)
+			eng.mu.Lock()
+			delete(eng.stopped, sb.VMName)
+			eng.resumes = 0
+			eng.mu.Unlock()
 
-		m2 := windowsManagerAt(t, eng, dir, config.PoolSpec{PoolKey: tt.key})
-		if err := m2.Reconcile(t.Context()); err != nil {
-			t.Fatalf("%s: reconcile: %v", tt.key.Template, err)
-		}
-		eng.mu.Lock()
-		resumes := eng.resumes
-		eng.mu.Unlock()
-		if resumes != tt.resumes {
-			t.Errorf("%s: %d resumes at reconcile, want %d", tt.key.Template, resumes, tt.resumes)
-		}
+			m2 := windowsManagerAt(t, eng, dir, config.PoolSpec{PoolKey: tt.key})
+			if err := m2.Reconcile(t.Context()); err != nil {
+				t.Fatalf("reconcile: %v", err)
+			}
+			eng.mu.Lock()
+			resumes := eng.resumes
+			eng.mu.Unlock()
+			if resumes != tt.resumes {
+				t.Errorf("%d resumes at reconcile, want %d", resumes, tt.resumes)
+			}
+		})
 	}
 }
 

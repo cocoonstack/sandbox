@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,7 +17,7 @@ func TestResumeSendsTheHostClockAndWaitsForDone(t *testing.T) {
 	}
 	after := time.Now().UnixMilli()
 	fake.mu.Lock()
-	got := append([]uint64(nil), fake.resumes...)
+	got := slices.Clone(fake.resumes)
 	fake.mu.Unlock()
 	if len(got) != 1 || int64(got[0]) < before || int64(got[0]) > after {
 		t.Errorf("silkd saw resumes %v, want one stamped within [%d, %d]", got, before, after)
