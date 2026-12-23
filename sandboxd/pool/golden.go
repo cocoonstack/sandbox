@@ -87,10 +87,8 @@ func (m *Manager) buildGoldenSteps(ctx context.Context, v *configView, p *pool, 
 	if err = m.runWarmup(ctx, v, key, sock); err != nil {
 		return fmt.Errorf("warmup: %w", err)
 	}
-	if !windows {
-		if err = m.eng.SettleGuest(ctx, sock); err != nil {
-			log.WithFunc("pool.buildGoldenSteps").Warnf(ctx, "capture golden of %s before its guest settled: %v", key.Template, err)
-		}
+	if err = m.eng.SettleGuest(ctx, sock, windows); err != nil {
+		log.WithFunc("pool.buildGoldenSteps").Warnf(ctx, "capture golden of %s before its guest settled: %v", key.Template, err)
 	}
 	if err := m.dumpGolden(ctx, p, name, snap, final); err != nil {
 		return err

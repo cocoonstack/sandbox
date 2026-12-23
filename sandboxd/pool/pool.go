@@ -178,7 +178,7 @@ type Engine interface {
 	WaitCapture(ctx context.Context, snap string) error
 	DialGuestPort(ctx context.Context, vsockSocket string, port uint16) (net.Conn, error)
 	Warmup(ctx context.Context, vsockSocket string, argv []string, windows bool) error
-	SettleGuest(ctx context.Context, vsockSocket string) error
+	SettleGuest(ctx context.Context, vsockSocket string, windows bool) error
 	WaitDHCP(ctx context.Context, vsockSocket string) error
 	TrimCow(ctx context.Context, vsockSocket string) error
 	CheckLiveVolumeSupport(ctx context.Context) error

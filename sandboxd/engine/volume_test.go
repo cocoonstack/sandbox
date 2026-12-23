@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/cocoonstack/sandbox/protocol/wire"
@@ -132,6 +133,33 @@ func TestMountVolumeUsesSysfsAndRequestedMode(t *testing.T) {
 	}
 }
 
+func TestSettleGuestHoldsAWindowsGuestForTheFixedWaitAndEndsWithItsContext(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		canceled bool
+		wantErr  error
+		wantWait time.Duration
+	}{
+		{"the whole wait", false, nil, windowsSettle},
+		{"a canceled build", true, context.Canceled, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if tt.canceled {
+					cancel()
+				}
+				start := time.Now()
+				err := newTestEngine().SettleGuest(ctx, "no guest is asked", true)
+				if !errors.Is(err, tt.wantErr) || time.Since(start) != tt.wantWait {
+					t.Errorf("SettleGuest: %v after %s, want %v after %s", err, time.Since(start), tt.wantErr, tt.wantWait)
+				}
+			})
+		})
+	}
+}
+
 func TestSettleGuestWaitsForInitAndTakesAnyExitAsFinished(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
@@ -145,7 +173,7 @@ func TestSettleGuestWaitsForInitAndTakesAnyExitAsFinished(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			fake, path := newFakeSilkd(t)
 			fake.set(tt.prepare)
-			err := newTestEngine().SettleGuest(t.Context(), path)
+			err := newTestEngine().SettleGuest(t.Context(), path, false)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("SettleGuest: %v, want error %t", err, tt.wantErr)
 			}

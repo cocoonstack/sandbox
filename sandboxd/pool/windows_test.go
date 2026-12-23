@@ -23,8 +23,8 @@ func TestWindowsGoldenBuildUsesTheWindowsForms(t *testing.T) {
 	if !slices.Equal(eng.coldWindows, []bool{true}) || !slices.Equal(eng.warmupWindows, []bool{true}) || !slices.Equal(eng.caWindows, []bool{true}) {
 		t.Errorf("windows flags: cold %v, warmup %v, ca %v, want one true each", eng.coldWindows, eng.warmupWindows, eng.caWindows)
 	}
-	if eng.settles != 0 {
-		t.Errorf("settles = %d, want the systemctl settle skipped", eng.settles)
+	if !slices.Equal(eng.settleWindows, []bool{true}) || !eng.settleAfterWarmup || eng.settleAfterSnap || len(eng.snapSaves) != 1 {
+		t.Errorf("settles %v, after warmup %t, after snapshot %t, snapshots %d, want one Windows settle between the warmup and the capture", eng.settleWindows, eng.settleAfterWarmup, eng.settleAfterSnap, len(eng.snapSaves))
 	}
 	stamp, err := os.ReadFile(final + goldenStampSuffix)
 	if err != nil || !slices.Contains(strings.Split(string(stamp), "\x00"), "windows") {
@@ -39,8 +39,8 @@ func TestLinuxGoldenBuildKeepsTheLinuxFormsBesideAWindowsTemplate(t *testing.T) 
 	if !slices.Equal(eng.coldWindows, []bool{false}) || !slices.Equal(eng.warmupWindows, []bool{false}) || !slices.Equal(eng.caWindows, []bool{false}) {
 		t.Errorf("windows flags: cold %v, warmup %v, ca %v, want one false each", eng.coldWindows, eng.warmupWindows, eng.caWindows)
 	}
-	if eng.settles != 1 {
-		t.Errorf("settles = %d, want 1", eng.settles)
+	if !slices.Equal(eng.settleWindows, []bool{false}) {
+		t.Errorf("settles = %v, want one Linux settle", eng.settleWindows)
 	}
 }
 

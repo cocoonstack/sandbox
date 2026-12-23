@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/projecteru2/core/log"
 )
 
 const (
 	guestSettleTimeout = 30 * time.Second
+	windowsSettle      = 35 * time.Second
 	// dhcpLeaseScript gives up after 15 s; the rest covers PowerShell's own start.
 	guestDHCPTimeout = 20 * time.Second
 	dhcpLeaseScript  = `$sw = [Diagnostics.Stopwatch]::StartNew(); while (-not (Get-NetIPAddress -AddressFamily IPv4 -PrefixOrigin Dhcp -AddressState Preferred -ErrorAction SilentlyContinue)) { if ($sw.ElapsedMilliseconds -gt 15000) { exit 1 }; Start-Sleep -Milliseconds 200 }`
@@ -21,8 +24,17 @@ func (e *Engine) Warmup(ctx context.Context, vsockSocket string, argv []string, 
 	return err
 }
 
-// SettleGuest waits until the guest's init has finished starting units; a degraded guest has finished too.
-func (e *Engine) SettleGuest(ctx context.Context, vsockSocket string) error {
+// SettleGuest waits until the guest's init has finished starting units, or for windowsSettle in a Windows guest; a degraded guest has finished too.
+func (e *Engine) SettleGuest(ctx context.Context, vsockSocket string, windows bool) error {
+	if windows {
+		log.WithFunc("engine.SettleGuest").Infof(ctx, "wait %s for the Windows guest at %s to settle", windowsSettle, vsockSocket)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(windowsSettle):
+			return nil
+		}
+	}
 	ctx, cancel := context.WithTimeout(ctx, guestSettleTimeout)
 	defer cancel()
 	err := e.silkdExec(ctx, vsockSocket, "systemctl", "is-system-running", "--wait")

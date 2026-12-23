@@ -220,7 +220,7 @@ func (f *fakeEngine) MarkLane(context.Context, string, types.NetRoute) error { r
 
 func (f *fakeEngine) Warmup(context.Context, string, []string, bool) error { return nil }
 
-func (f *fakeEngine) SettleGuest(context.Context, string) error { return nil }
+func (f *fakeEngine) SettleGuest(context.Context, string, bool) error { return nil }
 
 func (f *fakeEngine) WaitDHCP(context.Context, string) error { return nil }
 
