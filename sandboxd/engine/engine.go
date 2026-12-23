@@ -141,7 +141,7 @@ func (e *Engine) CloneSnap(ctx context.Context, snap, name string, key types.Poo
 	return e.runRecord(ctx, dumpTimeout, dumpTermGrace, e.cloneArgs(name, key, snap)...)
 }
 
-// RunCold boots a VM from the template image with a storage-sized disk (empty = cocoon's default), returning its lifecycle record; windows boots a Windows guest.
+// RunCold boots a VM from the template image with a storage-sized disk (empty = cocoon's default), returning its lifecycle record.
 func (e *Engine) RunCold(ctx context.Context, name string, key types.PoolKey, storage string, windows bool) (types.VMRecord, error) {
 	return e.runRecord(ctx, cmdTimeout, cmdTermGrace, e.runColdArgs(name, key, storage, windows)...)
 }

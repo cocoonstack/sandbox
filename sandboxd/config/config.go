@@ -748,7 +748,7 @@ func (c *Config) validateWindows() error {
 		switch {
 		case !slices.Contains(c.WindowsTemplates, p.Template):
 		case !p.Size.FitsWindows():
-			return fmt.Errorf("pool %q: size %q has less than the 4 GiB of memory a windows template needs", p.Template, p.Size)
+			return fmt.Errorf("pool %q: size %q has less than the 4 GiB of memory a Windows guest needs", p.Template, p.Size)
 		case p.Reader:
 			return fmt.Errorf("pool %q: reader is not supported on a windows template", p.Template)
 		case p.CaptureTrim:

@@ -324,7 +324,7 @@ func (h *Host) Sweep(keep map[string]bool) error {
 	return h.o.Sweep(keep)
 }
 
-// PrepareGuest tells a new guest its lane and, when v intercepts key, installs the egress root in the form the guest's OS takes.
+// PrepareGuest tells a new guest its lane and, when v intercepts key, installs the egress root.
 func (h *Host) PrepareGuest(ctx context.Context, v *View, key types.PoolKey, sock string, windows bool) error {
 	if err := h.markLane(ctx, key, sock); err != nil {
 		return err
