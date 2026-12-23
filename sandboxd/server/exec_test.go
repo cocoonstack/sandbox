@@ -113,7 +113,6 @@ func TestExecMapsSilkdErrors(t *testing.T) {
 		want int
 	}{
 		{"bad_request", http.StatusBadRequest},
-		{"unimplemented", http.StatusNotImplemented},
 		{"internal", http.StatusBadGateway},
 	} {
 		t.Run(tt.kind, func(t *testing.T) {

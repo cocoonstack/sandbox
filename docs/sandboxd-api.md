@@ -104,9 +104,6 @@ template and what it does not take:
 - a [promote](#post-v1sandboxesidpromote) of its claim, and a promote of any
   claim under a listed name
 
-[Exec](#post-v1sandboxesidexec) answers 501 when the guest build does not
-carry a verb.
-
 ## POST /v1/claim
 
 Auth: `Authorization: Bearer <api_token>` (when configured), a tenant token,
@@ -1747,9 +1744,7 @@ empty `argv`, negative `timeout_seconds`, an unknown field, or a silkd
 does not exist are the caller's, not 502s; 401 missing bearer token; 404 unknown sandbox or wrong token;
 413 when stdout+stderr exceed 8 MiB; 503 with `Retry-After: 1` when the
 node's buffered-exec memory is exhausted (64 MiB of output across every
-buffered exec in flight; the command is killed); 501 a silkd `unimplemented`
-answer, a field or verb the guest build does not carry, as a Windows guest build does not;
-502 guest unreachable or any other silkd error; 409 a failed sandbox; 500 a failed restore; the
+buffered exec in flight; the command is killed); 502 guest unreachable or any other silkd error; 409 a failed sandbox; 500 a failed restore; the
 [guest errors](#guest-errors); 504 when the command outlives `timeout_seconds`. A client that hangs up first gets no reply and the command is killed. A hibernated sandbox wakes transparently like on the relay.
 
 ## GET /v1/sandboxes/{id}/owner

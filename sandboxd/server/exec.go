@@ -116,8 +116,6 @@ func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 		return
 	case isSilkd && silkdErr.Kind == wire.KindBadRequest:
 		writeErr(w, http.StatusBadRequest, silkdErr.Message)
-	case isSilkd && silkdErr.Kind == wire.KindUnimplemented:
-		writeErr(w, http.StatusNotImplemented, silkdErr.Message)
 	case isSilkd:
 		writeErr(w, http.StatusBadGateway, silkdErr.Error())
 	case errors.Is(err, errExecOutputCap):
