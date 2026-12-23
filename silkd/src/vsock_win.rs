@@ -5,8 +5,7 @@ use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
-use tokio::runtime::Handle;
+use tokio::io::DuplexStream;
 use tokio::sync::mpsc;
 use windows_sys::Win32::Foundation::{
     HANDLE, HANDLE_FLAG_INHERIT, STATUS_BUFFER_TOO_SMALL, SetHandleInformation,
@@ -18,6 +17,7 @@ use windows_sys::Win32::Networking::WinSock::{
 };
 use windows_sys::Win32::System::IO::CancelIoEx;
 
+use crate::bridge::{CHUNK, Peer, blocking_stream};
 use crate::server::State;
 
 // viosock registers the same number as Linux AF_VSOCK, so one wire protocol serves both guests.
@@ -26,7 +26,6 @@ const VMADDR_CID_ANY: u32 = u32::MAX;
 pub(crate) const VMADDR_CID_HOST: u32 = 2;
 const WINSOCK_2_2: u16 = 0x0202;
 const BACKLOG: i32 = 32;
-const CHUNK: usize = 64 * 1024;
 const CREDIT_POLL: Duration = Duration::from_millis(5);
 
 static WINSOCK: OnceLock<i32> = OnceLock::new();
@@ -229,6 +228,28 @@ impl Sock {
     }
 }
 
+impl Peer for Sock {
+    fn recv(&self, buf: &mut [u8]) -> io::Result<usize> {
+        Sock::recv(self, buf)
+    }
+
+    fn send_all(&self, buf: &[u8]) -> io::Result<()> {
+        Sock::send_all(self, buf)
+    }
+
+    fn shutdown_send(&self) {
+        self.shutdown(SD_SEND);
+    }
+
+    fn shutdown_both(&self) {
+        self.shutdown(SD_BOTH);
+    }
+
+    fn interrupt(&self) {
+        Sock::interrupt(self);
+    }
+}
+
 impl Drop for Sock {
     fn drop(&mut self) {
         if self.1 != 0 {
@@ -310,39 +331,6 @@ async fn handle(state: &State, conn: DuplexStream) {
     if let Err(e) = state.serve(reader, write).await {
         eprintln!("silkd: connection: {e}");
     }
-}
-
-/// Bridges the socket to the async handlers through one blocking reader and one blocking writer thread; both are detached and end with the connection. With `half_close` the peer may still send after this side has finished.
-fn blocking_stream(sock: Sock, half_close: bool) -> DuplexStream {
-    let (conn, bridge) = tokio::io::duplex(CHUNK);
-    let (mut from_peer, mut to_peer) = tokio::io::split(bridge);
-    let handle = Handle::current();
-    let sock = Arc::new(sock);
-    let (reader, writer) = (Arc::clone(&sock), sock);
-    let rt = handle.clone();
-    std::thread::spawn(move || {
-        let mut buf = vec![0u8; CHUNK];
-        while let Ok(n @ 1..) = reader.recv(&mut buf) {
-            if rt.block_on(to_peer.write_all(&buf[..n])).is_err() {
-                return;
-            }
-        }
-        let _ = rt.block_on(to_peer.shutdown());
-    });
-    std::thread::spawn(move || {
-        let mut buf = vec![0u8; CHUNK];
-        while let Ok(n @ 1..) = handle.block_on(from_peer.read(&mut buf)) {
-            if let Err(e) = writer.send_all(&buf[..n]) {
-                eprintln!("silkd: vsock send: {e}");
-                break;
-            }
-        }
-        writer.shutdown(SD_SEND);
-        if !half_close {
-            writer.shutdown(SD_BOTH);
-        }
-    });
-    conn
 }
 
 fn check(rc: i32) -> io::Result<()> {

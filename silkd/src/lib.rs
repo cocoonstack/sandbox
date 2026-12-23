@@ -1,6 +1,8 @@
 //! silkd library surface, exposed so integration tests can drive the server in-process.
 
 pub mod boot;
+#[cfg(any(windows, test))]
+mod bridge;
 pub mod exec;
 #[cfg(unix)]
 pub mod find;
