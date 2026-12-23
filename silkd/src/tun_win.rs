@@ -244,6 +244,10 @@ impl Tun {
         true
     }
 
+    fn is_open(&self) -> bool {
+        *self.open.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn close(&self) {
         let mut open = self.open.write().unwrap_or_else(PoisonError::into_inner);
         if !*open {
@@ -319,7 +323,9 @@ impl Link {
     }
 
     fn tun(&self) -> io::Result<Arc<Tun>> {
-        if let Some(tun) = sysutil::lock(&self.tun).as_ref() {
+        if let Some(tun) = sysutil::lock(&self.tun).as_ref()
+            && tun.is_open()
+        {
             return Ok(Arc::clone(tun));
         }
         let tun = Arc::new(Tun::create()?);
@@ -519,7 +525,8 @@ fn pump_up(conn: &Conn, tun: &Tun, wake: &Event) -> io::Result<()> {
             flush(conn, &mut batch)?;
         }
         if tun
-            .receive_with(|packet| append_frame(&mut batch, packet))?
+            .receive_with(|packet| append_frame(&mut batch, packet))
+            .inspect_err(|_| tun.close())?
             .is_none()
         {
             flush(conn, &mut batch)?;
