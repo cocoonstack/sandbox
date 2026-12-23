@@ -175,7 +175,6 @@ type Engine interface {
 	VMEvents(ctx context.Context, socket string, onSync engine.VMSyncFunc, onChange engine.VMChangeFunc) error
 	Probe(ctx context.Context, vsockSocket string, timeout time.Duration) error
 	Resume(ctx context.Context, vsockSocket string) error
-	GuestOS(ctx context.Context, vsockSocket string) (string, error)
 	WaitCapture(ctx context.Context, snap string) error
 	DialGuestPort(ctx context.Context, vsockSocket string, port uint16) (net.Conn, error)
 	Warmup(ctx context.Context, vsockSocket string, argv []string, windows bool) error

@@ -3,7 +3,6 @@ package pool
 import (
 	"errors"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -19,7 +18,6 @@ var winKey = types.PoolKey{Template: "win:11", Net: types.NetNone, Size: types.S
 
 func TestWindowsGoldenBuildUsesTheWindowsForms(t *testing.T) {
 	eng := newFakeEngine()
-	eng.guestOS = "windows"
 	m := windowsManager(t, eng, config.PoolSpec{PoolKey: winKey, Warm: 1, Warmup: []string{"cmd", "/c", "ver"}, Egress: interceptPolicy()})
 	final := buildGoldenAt(t, m, winKey, "")
 	if !slices.Equal(eng.coldWindows, []bool{true}) || !slices.Equal(eng.warmupWindows, []bool{true}) || !slices.Equal(eng.caWindows, []bool{true}) {
@@ -154,9 +152,6 @@ func TestRefillWaitsForDHCPOnlyForAWindowsCloneOfADirectLane(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			eng := newFakeEngine()
 			eng.dhcpErr = tt.dhcpErr
-			if tt.key.Template == winKey.Template {
-				eng.guestOS = "windows"
-			}
 			m := windowsManager(t, eng, config.PoolSpec{PoolKey: tt.key, Warm: 1})
 			withOutbound(t, m, func(o *outbound.Options) { o.LockNIC = tt.locked })
 			m.mu.Lock()
@@ -258,34 +253,6 @@ func TestReconcileResumesAWindowsWakeARestartCut(t *testing.T) {
 		if resumes != tt.resumes {
 			t.Errorf("%s: %d resumes at reconcile, want %d", tt.key.Template, resumes, tt.resumes)
 		}
-	}
-}
-
-func TestWindowsGoldenBuildChecksTheGuestOS(t *testing.T) {
-	for _, tt := range []struct {
-		name     string
-		template string
-		guestOS  string
-		want     string
-	}{
-		{"listed windows", "win:11", "windows", ""},
-		{"unlisted windows", "rt:24.04", "windows", `template "rt:24.04" is not in windows_templates but its guest answers os "windows"`},
-		{"unlisted linux", "rt:24.04", "linux", ""},
-		{"unlisted legacy", "rt:24.04", "", ""},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			eng := newFakeEngine()
-			eng.guestOS = tt.guestOS
-			key := types.PoolKey{Template: tt.template, Net: types.NetNone, Size: types.SizeLarge}
-			m := windowsManager(t, eng, config.PoolSpec{PoolKey: key, Warm: 1})
-			err := m.buildGoldenSteps(t.Context(), m.view.Load(), &pool{key: key}, "sbx-gb-"+key.Hash(), "snap", filepath.Join(m.goldensDir(), key.Hash()), "img")
-			switch {
-			case tt.want == "" && err != nil:
-				t.Errorf("build = %v, want it to pass", err)
-			case tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)):
-				t.Errorf("build = %v, want %q", err, tt.want)
-			}
-		})
 	}
 }
 

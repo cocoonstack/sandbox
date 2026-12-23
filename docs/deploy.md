@@ -615,7 +615,7 @@ After the readiness probe of a listed template's VM that follows a clone, a rest
 
 Two mismatches between the list and the image fail loudly:
 
-- An unlisted template whose image is a Windows guest fails its golden build: the build reads the guest's `os` from `info` once, after the first probe, and the golden is not installed. The error is `template "rt:24.04" is not in windows_templates but its guest answers os "windows"`. An unlisted template whose silkd answers another `os` or none passes. Only the golden build reads the `os`: a cold claim of such a template boots its image without the Windows settings.
+- An unlisted template whose image is a Windows guest never becomes ready: cocoon boots it without the Windows settings, every attempt of its golden build fails with `silkd probe: context deadline exceeded`, and the golden is not installed. Listing the template is the fix.
 - A listed template whose image does not boot a Windows guest fails in one of two places. An OCI image, which boots its kernel directly, fails at the cold boot: cocoon refuses the VM before it exists. The error is `cocoon vm run: exit status 1: Error: --windows requires cloudimg (UEFI boot), got OCI direct boot image`, and the golden build logs it on every retry. A cloud image whose guest is not a Windows silkd boots and then fails every readiness probe at the `resume` step, because only a Windows silkd answers it with `done`. The error is `template "win:11" is in windows_templates: resume: silkd unimplemented: ...`, and the golden build, claim or wake fails as for a guest that does not answer.
 
 What changes for a listed template:

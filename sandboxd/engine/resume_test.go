@@ -31,27 +31,3 @@ func TestResumeFailsNamingTheOpOnAnErrorFrame(t *testing.T) {
 		t.Errorf("Resume on unimplemented: %v, want an error naming resume and unimplemented", err)
 	}
 }
-
-func TestGuestOSReturnsWhatInfoNames(t *testing.T) {
-	for _, tt := range []struct {
-		name  string
-		frame string
-		want  string
-	}{
-		{"windows", `{"type":"info","version":"t","uptime_secs":0,"procs":0,"sessions":0,"os":"windows"}` + "\n", "windows"},
-		{"linux", `{"type":"info","version":"t","uptime_secs":0,"procs":0,"sessions":0,"os":"linux"}` + "\n", "linux"},
-		{"legacy", infoFrame, ""},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			path := listenMuxer(t, "OK 2048\n", tt.frame)
-			got, err := newTestEngine().GuestOS(t.Context(), path)
-			if err != nil || got != tt.want {
-				t.Errorf("GuestOS = %q, %v; want %q", got, err, tt.want)
-			}
-		})
-	}
-	path := listenMuxer(t, "OK 2048\n", errFrame)
-	if _, err := newTestEngine().GuestOS(t.Context(), path); err == nil {
-		t.Error("GuestOS on an error frame: nil, want an error")
-	}
-}

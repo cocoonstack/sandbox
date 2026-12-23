@@ -1472,8 +1472,6 @@ type fakeEngine struct {
 	resumes          int
 	resumeErr        error
 	resumeFails      int
-	guestOS          string
-	guestOSErr       error
 	starts           []string
 	resizes          []string
 	resizeErr        error
@@ -1998,12 +1996,6 @@ func (f *fakeEngine) Resume(context.Context, string) error {
 		return errors.New("resume: silkd unimplemented")
 	}
 	return f.resumeErr
-}
-
-func (f *fakeEngine) GuestOS(context.Context, string) (string, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.guestOS, f.guestOSErr
 }
 
 func (f *fakeEngine) DialGuestPort(context.Context, string, uint16) (net.Conn, error) {

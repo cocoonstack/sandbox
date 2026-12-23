@@ -81,9 +81,6 @@ func (m *Manager) buildGoldenSteps(ctx context.Context, v *configView, p *pool, 
 	if err != nil {
 		return err
 	}
-	if err = m.checkGuestOS(ctx, key.Template, sock); err != nil {
-		return err
-	}
 	if err = m.out.PrepareGuest(ctx, v.out, key, sock, windows); err != nil {
 		return err
 	}
