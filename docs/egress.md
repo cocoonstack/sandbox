@@ -258,7 +258,7 @@ domain policy first; the allow-list widens the IP gate only.
   cold-booted Windows guest also asks DHCP.
   A Linux clone holds a lease about 0.2 s after it starts, a Windows clone
   about 5 s after. The node keeps a Windows clone out of the warm pool until
-  it holds one, for 15 s at most, and then lets it in either way; a clone
+  it holds one, for about 15 s and 20 s at most, and then lets it in either way; a clone
   made at the claim is handed out without that wait.
 - **No custom NAT64/DNS64 prefix routed to the host.** The SSRF guard folds the
   standard NAT64 forms (RFC 6052 well-known `64:ff9b::/96`, RFC 8215 local-use
