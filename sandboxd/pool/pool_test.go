@@ -1726,7 +1726,10 @@ func (f *fakeEngine) Resize(_ context.Context, name string, spec types.SizeSpec,
 
 func (f *fakeEngine) CheckCPUWeightSupport(context.Context) error { return f.weightSupportErr }
 
-func (f *fakeEngine) SetCPUWeight(_ context.Context, name string, weight int) error {
+func (f *fakeEngine) SetCPUWeight(ctx context.Context, name string, weight int) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if f.weightHook != nil {
 		f.weightHook()
 	}
@@ -1738,7 +1741,7 @@ func (f *fakeEngine) SetCPUWeight(_ context.Context, name string, weight int) er
 	case f.weightErr != nil:
 		return f.weightErr
 	case !found:
-		return fmt.Errorf("vm %s not found", name)
+		return errors.New("vm not found")
 	case f.creating[name]:
 		return fmt.Errorf("vm %s is still being created", name)
 	}

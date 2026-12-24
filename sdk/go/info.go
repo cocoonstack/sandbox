@@ -83,7 +83,9 @@ type SandboxSummary struct {
 	TunOff         bool              `json:"tun_off,omitzero"`
 	TunProfile     string            `json:"tun_profile,omitempty"`
 	EgressLimit    EgressLimit       `json:"egress_limit,omitzero"`
-	CPUWeight      int               `json:"cpu_weight,omitzero"`
+
+	CPUWeight        int  `json:"cpu_weight,omitzero"`
+	CPUWeightPending bool `json:"cpu_weight_pending,omitzero"`
 	// Restarts counts cold boots that replaced an exited VMM or a wake image that never answered; each loses guest memory.
 	Restarts    int       `json:"restarts,omitzero"`
 	RestartedAt time.Time `json:"restarted_at,omitzero"`

@@ -58,13 +58,14 @@ func (m *Manager) ClaimWarm(ctx context.Context, key types.PoolKey, o ClaimOptio
 		return nil, volumeErr
 	}
 	o.apply(sb)
+	sb.CPUWeightPending = o.CPUWeight != 0
 	reserved = nil
 	out, err := m.finalize(ctx, sb, o.TTL, false, hold)
 	if err == nil {
 		m.counters.claimsWarm.Add(1)
 		m.counters.claimWarmLatency.observe(time.Since(start))
 		if o.CPUWeight != 0 {
-			go m.settleCPUWeight(context.WithoutCancel(ctx), sb)
+			go m.settleCPUWeight(context.WithoutCancel(ctx), sb.ID, true)
 		}
 	}
 	return out, err

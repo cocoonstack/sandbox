@@ -135,7 +135,7 @@ func TestClaimRowOmitsUnsetFlags(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode: %v", err)
 	}
-	for _, flag := range []string{"reader_safe", "no_egress", "tun_addr", "tun_off", "tun_profile", "tun_bytes"} {
+	for _, flag := range []string{"reader_safe", "no_egress", "tun_addr", "tun_off", "tun_profile", "tun_bytes", "cpu_weight"} {
 		if strings.Contains(string(raw), flag) {
 			t.Errorf("row %s carries the unset flag %s", raw, flag)
 		}

@@ -2480,7 +2480,9 @@ func TestCPUWeightVerbIsRootOnlyAndPassesTheWeight(t *testing.T) {
 		wantWeight        int
 	}{
 		{"root sets a weight", "sekret", `{"cpu_weight": 500}`, nil, http.StatusNoContent, 1, 500},
+		{"root sets the lowest weight", "sekret", `{"cpu_weight": 1}`, nil, http.StatusNoContent, 1, 1},
 		{"root sets the highest weight", "sekret", `{"cpu_weight": 10000}`, nil, http.StatusNoContent, 1, 10000},
+		{"root sets zero", "sekret", `{"cpu_weight": 0}`, nil, http.StatusNoContent, 1, 0},
 		{"root restores the default", "sekret", `{}`, nil, http.StatusNoContent, 1, 0},
 		{"tenant token", "acme-tok", `{"cpu_weight": 500}`, nil, http.StatusForbidden, 0, 0},
 		{"sandbox token", "tok", `{"cpu_weight": 500}`, nil, http.StatusUnauthorized, 0, 0},
@@ -2512,6 +2514,9 @@ func TestClaimTakesACPUWeightFromTheRootAlone(t *testing.T) {
 		wantWeight                int
 	}{
 		{"root", rootToken, rootToken, "500", http.StatusOK, 500},
+		{"lowest", rootToken, rootToken, "1", http.StatusOK, 1},
+		{"highest", rootToken, rootToken, "10000", http.StatusOK, 10000},
+		{"zero", rootToken, rootToken, "0", http.StatusOK, 0},
 		{"open server", "", "", "500", http.StatusOK, 500},
 		{"operator", rootToken, operatorToken, "500", http.StatusForbidden, 0},
 		{"tenant", rootToken, tenantToken, "500", http.StatusForbidden, 0},
@@ -2533,6 +2538,30 @@ func TestClaimTakesACPUWeightFromTheRootAlone(t *testing.T) {
 				t.Errorf("manager calls %d at status %d", claims, code)
 			}
 		})
+	}
+}
+
+func TestAnOlderCocoonTellsTheCallerWhyItRefusesAWeight(t *testing.T) {
+	const reason = "cpu_weight requires Cocoon >= v0.8.5; installed version is v0.8.4"
+	refusal := fmt.Errorf("%w: %w", pool.ErrNoCPUWeight, errors.New(reason))
+	mgr := &fakeManager{
+		setCPUWeight: func(string, int) error { return refusal },
+		warmClaim: func(context.Context, types.PoolKey, time.Duration) (*types.Sandbox, error) {
+			return nil, refusal
+		},
+	}
+	ts := newTestServer(t, rootToken, mgr, &fakeDialer{})
+	for _, tt := range []struct{ method, path, body string }{
+		{http.MethodPost, "/v1/claim", `{"template":"rt:24.04","cpu_weight":500}`},
+		{http.MethodPut, "/v1/sandboxes/sb_1/cpu-weight", `{"cpu_weight":500}`},
+	} {
+		code, body := bodyOf(t, tt.method, ts.URL+tt.path, rootToken, tt.body)
+		if code != http.StatusConflict || !strings.Contains(string(body), "v0.8.5") || !strings.Contains(string(body), "v0.8.4") {
+			t.Errorf("%s %s = %d %s, want 409 with both versions", tt.method, tt.path, code, body)
+		}
+	}
+	if mgr.provisionCalls != 0 {
+		t.Errorf("the refused claim went on to %d provisions", mgr.provisionCalls)
 	}
 }
 

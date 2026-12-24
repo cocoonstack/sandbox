@@ -24,7 +24,7 @@ func (m *Manager) Sandbox(id string) (SandboxSummary, bool) {
 	}
 	out := summarize(sb)
 	out.Token, out.TunAddr, out.TunOff, out.TunProfile, out.EgressLimit = sb.Token, sb.TunAddr, sb.TunOff, sb.TunProfile, sb.EgressLimit
-	out.CPUWeight = sb.CPUWeight
+	out.CPUWeight, out.CPUWeightPending = sb.CPUWeight, sb.CPUWeightPending
 	return out, true
 }
 
