@@ -389,6 +389,31 @@ func (m *Manager) setIfLive(sb *types.Sandbox, mutate func()) (claimSnapshot, bo
 	return m.store.set(sb), true
 }
 
+func (m *Manager) persistLimit[T comparable](ctx context.Context, id, name string, value T, field func(*types.Sandbox) *T) (*types.Sandbox, bool, error) {
+	defer m.recs.lockRec(id)()
+	m.mu.Lock()
+	sb := m.claimed[id]
+	switch {
+	case sb == nil:
+		m.mu.Unlock()
+		return nil, false, ErrUnknownSandbox
+	case m.pausedForMoveLocked(sb):
+		m.mu.Unlock()
+		return nil, false, ErrEvacuating
+	}
+	dst := field(sb)
+	prev := *dst
+	*dst = value
+	rowed := m.rowRewriteDue(sb)
+	js := m.store.set(sb)
+	m.mu.Unlock()
+	if err := m.store.commit(js); err != nil {
+		m.undoCommit(ctx, sb, func() bool { return *dst == value }, func() { *dst = prev })
+		return sb, false, fmt.Errorf("set %s %s: persist claims: %w", name, id, err)
+	}
+	return sb, rowed, nil
+}
+
 // undoCommit rolls back what a failed commit wrote; a concurrent write that landed keeps its own.
 func (m *Manager) undoCommit(ctx context.Context, sb *types.Sandbox, mine func() bool, undo func()) bool {
 	m.mu.Lock()

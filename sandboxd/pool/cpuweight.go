@@ -16,24 +16,9 @@ func (m *Manager) SetCPUWeight(ctx context.Context, id string, weight int) error
 	if err := m.checkCPUWeightSupport(ctx); err != nil {
 		return err
 	}
-	m.mu.Lock()
-	sb := m.claimed[id]
-	switch {
-	case sb == nil:
-		m.mu.Unlock()
-		return ErrUnknownSandbox
-	case m.pausedForMoveLocked(sb):
-		m.mu.Unlock()
-		return ErrEvacuating
-	}
-	prev := sb.CPUWeight
-	sb.CPUWeight = weight
-	rowed := m.rowRewriteDue(sb)
-	js := m.store.set(sb)
-	m.mu.Unlock()
-	if err := m.store.commit(js); err != nil {
-		m.undoCommit(ctx, sb, func() bool { return sb.CPUWeight == weight }, func() { sb.CPUWeight = prev })
-		return fmt.Errorf("set cpu weight %s: persist claims: %w", id, err)
+	sb, rowed, err := m.persistLimit(ctx, id, "cpu weight", weight, func(sb *types.Sandbox) *int { return &sb.CPUWeight })
+	if err != nil {
+		return err
 	}
 	ctx = context.WithoutCancel(ctx)
 	var rowErr error
