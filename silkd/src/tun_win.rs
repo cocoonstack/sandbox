@@ -158,9 +158,9 @@ struct Tun {
     open: RwLock<bool>,
 }
 
-// SAFETY: wintun session calls are thread-safe, and the handles are only used under `open`.
+// SAFETY: wintun session calls are thread-safe and run under `open`; the read event is only waited on.
 unsafe impl Send for Tun {}
-// SAFETY: see the Send impl; a shared reference only reaches the handles under `open`.
+// SAFETY: see the Send impl.
 unsafe impl Sync for Tun {}
 
 impl Tun {
@@ -530,7 +530,7 @@ fn pump_up(conn: &Conn, tun: &Tun, wake: &Event) -> io::Result<()> {
             .is_none()
         {
             flush(conn, &mut batch)?;
-            // SAFETY: events holds three handles that stay open for the call.
+            // SAFETY: events holds three handles; a stop sets wake before it closes the session.
             let rc = unsafe { WaitForMultipleObjects(3, events.as_ptr(), 0, INFINITE) };
             match rc {
                 2 => {}
