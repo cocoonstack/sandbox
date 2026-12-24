@@ -126,7 +126,7 @@ func (m *Manager) reshape(ctx context.Context, sb *types.Sandbox, key types.Pool
 	if next.VolumesWant == nil {
 		next.VolumesWant = next.Volumes
 	}
-	next.StaleSnap, next.ReplicaDue = sb.StaleSnap, next.HasReplica()
+	next.StaleSnap, next.ReplicaDue, next.GuestEnvStale = sb.StaleSnap, next.HasReplica(), sb.GuestEnvStale
 	next.SetEnv(next.Env)
 	takePoolLayer(next)
 	next.Touch()
@@ -143,6 +143,9 @@ func (m *Manager) reshape(ctx context.Context, sb *types.Sandbox, key types.Pool
 		m.mu.Lock()
 		var rb claimSnapshot
 		if m.holdsLocked(next) {
+			if !next.Deadline.Equal(ev.Deadline) {
+				deadline, sb.LeaseSeconds, sb.OnExpire = next.Deadline, next.LeaseSeconds, next.OnExpire
+			}
 			sb.HibernateSnap, sb.ReaderSafe, sb.Deadline = snap, readerSafe, deadline
 			m.dropClaimLocked(next)
 			m.addClaimLocked(sb)

@@ -128,6 +128,29 @@ func TestInheritedGuestsGetTheirEnvFileReplaced(t *testing.T) {
 	}
 }
 
+func TestClonesOfASourceWhoseRemovedEntryNeverReachedItsGuestGetAnEmptiedFile(t *testing.T) {
+	eng := newFakeEngine()
+	m := envManager(t, eng, t.TempDir())
+	src := mustProvision(t, m, testKey, ClaimOptions{Env: types.Env{"SRC": {Value: "s"}}})
+	writeErr := errors.New("guest write failed")
+	eng.edit(func() { eng.guestEnvErr = writeErr })
+	if err := m.SetEnv(t.Context(), src.ID, nil, ""); !errors.Is(err, writeErr) {
+		t.Fatalf("clear with a failed guest write: %v, want %v", err, writeErr)
+	}
+	eng.edit(func() { eng.guestEnvErr = nil })
+	children := mustFork(t, m, src, 1, time.Hour, "", "")
+	ckpt := mustCheckpoint(t, m, src, "", "")
+	branch, err := m.ClaimCheckpoint(t.Context(), ckpt.ID, ClaimOptions{TTL: time.Hour})
+	if err != nil {
+		t.Fatalf("branch: %v", err)
+	}
+	for name, sb := range map[string]*types.Sandbox{"fork child": children[0], "branch": branch} {
+		if got, wrote := eng.guestEnvs[sb.VsockSocket]; !wrote || got != "" {
+			t.Errorf("%s: file written=%t %q, want an emptied file", name, wrote, got)
+		}
+	}
+}
+
 func TestSourcesWithoutGuestEnvCostTheirClonesNoWrite(t *testing.T) {
 	eng := newFakeEngine()
 	m := envManager(t, eng, t.TempDir())
@@ -268,6 +291,11 @@ func TestSetEnvRollsBackOnPersistFailure(t *testing.T) {
 	if got, err := m.Env(sb.ID, ""); err != nil || !got.Equal(kept) {
 		t.Errorf("env %v, %v after a failed persist, want %v", got, err, kept)
 	}
+	healStore(t, m)
+	hibernateClaim(t, m, sb)
+	if err := m.SetEnv(t.Context(), sb.ID, kept, ""); err != nil {
+		t.Errorf("repeat of the kept env on the hibernated claim: %v, want accepted", err)
+	}
 }
 
 func TestAGuestEnvChangeNeedsARunningGuest(t *testing.T) {
@@ -296,6 +324,108 @@ func TestAGuestEnvChangeNeedsARunningGuest(t *testing.T) {
 	}
 	if got := eng.guestEnvs[lockedVsock(m, sb)]; got != "G=\"2\"\n" {
 		t.Errorf("a repeated set left the guest file %q, want it rewritten", got)
+	}
+}
+
+func TestAResendOfAnEnvTheGuestMissedIsRefusedWhileItCannotBeDelivered(t *testing.T) {
+	for _, tt := range []struct {
+		name          string
+		pause, resume func(t *testing.T, m *Manager, sb *types.Sandbox)
+	}{
+		{"hibernated", hibernateClaim, wakeForTest},
+		{
+			"transition held",
+			func(_ *testing.T, _ *Manager, sb *types.Sandbox) { sb.Transition.Lock() },
+			func(_ *testing.T, _ *Manager, sb *types.Sandbox) { sb.Transition.Unlock() },
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			eng := newFakeEngine()
+			m := envManager(t, eng, t.TempDir())
+			sb := mustProvision(t, m, testKey, ClaimOptions{Env: types.Env{"G": {Value: "1"}}})
+			writeErr := errors.New("guest write failed")
+			eng.guestEnvErr = writeErr
+			if err := m.SetEnv(t.Context(), sb.ID, types.Env{"G": {Value: "2"}}, ""); !errors.Is(err, writeErr) {
+				t.Fatalf("set with a failed guest write: %v, want %v", err, writeErr)
+			}
+			eng.guestEnvErr = nil
+			env := types.Env{"G": {Value: "2"}, "H": {Value: "h", Guest: hostOnly}}
+			put := func() error { return m.SetEnv(t.Context(), sb.ID, env, "") }
+
+			tt.pause(t, m, sb)
+			if err := m.SetEnv(t.Context(), sb.ID, types.Env{"G": {Value: "2"}}, ""); !errors.Is(err, ErrPaused) {
+				t.Errorf("resend while the guest file is behind: %v, want ErrPaused", err)
+			}
+			if err := put(); err != nil {
+				t.Errorf("host-only change while the guest file is behind: %v, want accepted", err)
+			}
+			if err := put(); !errors.Is(err, ErrPaused) {
+				t.Errorf("resend after the host-only change: %v, want ErrPaused", err)
+			}
+			tt.resume(t, m, sb)
+			if err := put(); err != nil {
+				t.Fatalf("resend to the running guest: %v", err)
+			}
+			if got := eng.guestEnvs[lockedVsock(m, sb)]; got != "G=\"2\"\n" {
+				t.Errorf("guest file %q, want G=2", got)
+			}
+			tt.pause(t, m, sb)
+			if err := put(); err != nil {
+				t.Errorf("repeat of a delivered env: %v, want accepted", err)
+			}
+			tt.resume(t, m, sb)
+		})
+	}
+}
+
+func TestABootWritesAGuestFileThatIsBehind(t *testing.T) {
+	coldBoot := func(t *testing.T, m *Manager, eng *fakeEngine, sb *types.Sandbox) {
+		killVMM(eng, sb.VMName)
+		runLiveness(t, m)
+	}
+	resize := func(t *testing.T, m *Manager, _ *fakeEngine, sb *types.Sandbox) {
+		hibernateClaim(t, m, sb)
+		mustResize(t, m, sb.ID, types.SizeXLarge)
+	}
+	started, changed := types.Env{"G": {Value: "1"}}, types.Env{"G": {Value: "2"}}
+	for _, tt := range []struct {
+		name  string
+		env   types.Env
+		boot  func(t *testing.T, m *Manager, eng *fakeEngine, sb *types.Sandbox)
+		fails bool
+		file  string
+		want  error
+	}{
+		{"cold boot, changed entry", changed, coldBoot, false, "G=\"2\"\n", nil},
+		{"cold boot, removed entry", nil, coldBoot, false, "", nil},
+		{"guest reboot, changed entry", changed, rebootGuest, false, "G=\"2\"\n", nil},
+		{"guest reboot, removed entry", nil, rebootGuest, false, "", nil},
+		{"resize, removed entry", nil, resize, false, "", nil},
+		{"guest reboot that fails to write an unchanged env", started, rebootGuest, true, "G=\"1\"\n", ErrPaused},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			eng := newFakeEngine()
+			m := envManager(t, eng, t.TempDir(), config.PoolSpec{PoolKey: testKey}, config.PoolSpec{PoolKey: xlargeKey})
+			sb := mustProvision(t, m, testKey, ClaimOptions{Env: started})
+			writeErr := errors.New("guest write failed")
+			eng.edit(func() { eng.guestEnvErr = writeErr })
+			if err := m.SetEnv(t.Context(), sb.ID, tt.env, ""); !tt.env.Equal(started) && !errors.Is(err, writeErr) {
+				t.Fatalf("set with a failed guest write: %v, want %v", err, writeErr)
+			}
+			if !tt.fails {
+				eng.edit(func() { eng.guestEnvErr = nil })
+			}
+			tt.boot(t, m, eng, sb)
+			eng.edit(func() { eng.guestEnvErr = nil })
+			cur, _ := m.byID(sb.ID)
+			if got, wrote := eng.guestEnvs[lockedVsock(m, cur)]; !wrote || got != tt.file {
+				t.Errorf("guest file %q after the boot, written: %v, want %q", got, wrote, tt.file)
+			}
+			hibernateClaim(t, m, cur)
+			if err := m.SetEnv(t.Context(), sb.ID, tt.env, ""); !errors.Is(err, tt.want) {
+				t.Errorf("resend to the hibernated claim after the boot: %v, want %v", err, tt.want)
+			}
+		})
 	}
 }
 
@@ -716,6 +846,12 @@ func envManagerOf(t *testing.T, eng *fakeEngine, cfg *config.Config) *Manager {
 	}
 	putTenants(t, m, tenants.TenantSpec{Name: "acme", Token: "acme-tok"})
 	return m
+}
+
+func rebootGuest(t *testing.T, m *Manager, _ *fakeEngine, sb *types.Sandbox) {
+	t.Helper()
+	m.Rebooted(t.Context(), sb, "boot-2")
+	waitJournaledReboot(t, m, sb.ID, 1, "boot-2")
 }
 
 func lockedVsock(m *Manager, sb *types.Sandbox) string {

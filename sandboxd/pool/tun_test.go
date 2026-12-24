@@ -203,6 +203,25 @@ func TestSetTunRollsBackOnPersistFailure(t *testing.T) {
 	}
 }
 
+func TestAnEnableWhoseJournalWriteFailsFreesTheAddressItGot(t *testing.T) {
+	addrs := &fakeAddrs{err: errors.New("meta store down")}
+	m := tunManager(t, newFakeEngine(), addrs, config.PoolSpec{PoolKey: testKey, Tun: true, Egress: anyPolicy})
+	sb := mustClaim(t, m, testKey)
+	addrs.mu.Lock()
+	addrs.err = nil
+	addrs.mu.Unlock()
+	breakStore(t, m)
+	if err := m.SetTun(t.Context(), sb.ID, new(true), nil); err == nil {
+		t.Fatal("enable reported success while the claim store was unwritable")
+	}
+	if st := m.tunState(sb); st.Addr.IsValid() {
+		t.Errorf("state %+v, want no address held after the failed persist", st)
+	}
+	if got := addrs.releasedList(); len(got) != 1 {
+		t.Errorf("released %v, want the assigned address freed", got)
+	}
+}
+
 func TestADisableBeforeTheFirstTunUpLeavesTheGuestDown(t *testing.T) {
 	eng, addrs := newFakeEngine(), &fakeAddrs{}
 	eng.tunUpGate = make(chan struct{})

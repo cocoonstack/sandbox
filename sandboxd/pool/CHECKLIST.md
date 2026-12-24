@@ -75,6 +75,7 @@ A verb that swaps a running record calls `ArmProxy` for the new record before it
 | `Replicated` | Replicating pool or held replica; read without a lock. | `addClaimLocked` recomputes it from the new `PolicyKey`. | Publish through `addClaimLocked`. |
 | `ArchiveRetryAt` | Archive retry backoff. | Drops it. | Carry it, or accept the reset. |
 | `ReplicaDue` | Take a replica on the next pass. | Sets it to `HasReplica()`. | Set it when the row must take the new shape. |
+| `GuestEnvStale` | The stored env changed its guest entries and no guest write has succeeded since. | Carries it; the cold boot writes the file. | Carry it: only a guest write clears it. |
 | `lastActivity` | Idle clock. | `Touch`. | Stamp it. |
 | `open` | Held data-plane connections. | Starts at zero; hibernate ended the old connections. | Carry or end the holds of a running record. |
 | `live` | Env the proxy reads without `m.mu`. | `SetEnv(next.Env)`. | Call `SetEnv`. |

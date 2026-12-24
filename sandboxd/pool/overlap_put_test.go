@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/cocoonstack/sandbox/sandboxd/types"
 )
@@ -77,6 +78,53 @@ func TestAResizeWhoseJournalWriteFailsKeepsAPUTThatMeetsIt(t *testing.T) {
 				t.Errorf("held record is the old one: %v, with the change kept: %v", got == sb, tc.kept(got))
 			}
 		})
+	}
+}
+
+func TestARenewThatMeetsAResizeWhoseJournalWriteFailsIsCarriedToTheRestoredRecord(t *testing.T) {
+	m := newResizeManager(t, newFakeEngine(), "")
+	setTenantCaps(t, m, map[string]int{"acme": 0})
+	sb := mustProvision(t, m, testKey, ClaimOptions{Tenant: "acme"})
+	hibernateClaim(t, m, sb)
+	breakStore(t, m)
+	m.store.writeMu.Lock()
+	resized := goErr(func() error { return m.Resize(t.Context(), sb.ID, types.SizeXLarge) })
+	waitLockWaiter(t, "pool.(*Manager).reshape")
+	looked, held := make(chan struct{}), make(chan struct{})
+	m.tenants = &resizingTenants{Source: m.tenants, resize: func() {
+		close(looked)
+		<-held
+	}}
+	var granted time.Time
+	renewed := goErr(func() (err error) {
+		granted, err = m.Renew(t.Context(), sb.ID, Cred{Token: sb.Token}, 2*time.Hour, types.ExpireArchive)
+		return err
+	})
+	<-looked
+	m.mu.Lock()
+	close(held)
+	waitLockWaiter(t, "pool.(*Manager).Renew")
+	m.store.writeMu.Unlock()
+	waitLockWaiter(t, "pool.(*Manager).reshape", "pool.(*claimStore).commit")
+	if err := os.MkdirAll(filepath.Dir(m.store.path), 0o750); err != nil {
+		t.Fatalf("restore the journal: %v", err)
+	}
+	m.mu.Unlock()
+	if err := <-resized; err == nil {
+		t.Fatal("the resize succeeded with an unwritable journal")
+	}
+	if err := <-renewed; err != nil {
+		t.Fatalf("the renew that met it: %v", err)
+	}
+	waitFor(t, func() bool { return !m.store.recommitting.Load() })
+	cur, _ := m.byID(sb.ID)
+	for name, got := range map[string]*types.Sandbox{"held": cur, "journaled": journaled(t, m)[sb.ID]} {
+		if got.Key != testKey || !got.Deadline.Equal(granted) || got.LeaseSeconds != 7200 || got.OnExpire != types.ExpireArchive {
+			t.Errorf("%s record: key %v, deadline %v, lease %d, on_expire %q, want the old size with the renew granted until %v", name, got.Key, got.Deadline, got.LeaseSeconds, got.OnExpire, granted)
+		}
+	}
+	if cur != sb {
+		t.Error("the claim is not held by the restored record")
 	}
 }
 

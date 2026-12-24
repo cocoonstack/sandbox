@@ -73,7 +73,8 @@ func (m *Manager) writeEnv(ctx context.Context, id, tenant, verb string, next fu
 	}
 	changed := !env.SameGuest(prev)
 	paused := !locked || !runningShaped(sb)
-	if changed && paused {
+	stale := sb.GuestEnvStale
+	if paused && (changed || stale && env.Equal(prev)) {
 		m.mu.Unlock()
 		if failed {
 			return ErrFailed
@@ -86,10 +87,11 @@ func (m *Manager) writeEnv(ctx context.Context, id, tenant, verb string, next fu
 	} else {
 		deliver = changed
 		sb.SetEnv(env)
+		sb.GuestEnvStale = stale || changed
 		js := m.store.set(sb)
 		m.mu.Unlock()
 		if err := m.store.commit(js); err != nil {
-			m.undoCommit(ctx, sb, func() bool { return sb.Env.Equal(env) }, func() { sb.SetEnv(prev) })
+			m.undoCommit(ctx, sb, func() bool { return sb.Env.Equal(env) }, func() { sb.SetEnv(prev); sb.GuestEnvStale = stale })
 			return fmt.Errorf("%s env %s: persist claims: %w", verb, id, err)
 		}
 	}
@@ -105,6 +107,9 @@ func (m *Manager) writeEnv(ctx context.Context, id, tenant, verb string, next fu
 	if err := m.eng.WriteGuestEnv(ctx, sock, env.GuestFile()); err != nil {
 		return fmt.Errorf("%s env %s: write to the guest: %w", verb, id, err)
 	}
+	m.mu.Lock()
+	sb.GuestEnvStale = false
+	m.mu.Unlock()
 	return nil
 }
 
@@ -152,5 +157,5 @@ func (m *Manager) checkInjects(v *configView, sbs []*types.Sandbox) error {
 func (m *Manager) heldGuestEnv(sb *types.Sandbox) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return sb.Env.HasGuest()
+	return sb.Env.HasGuest() || sb.GuestEnvStale
 }
