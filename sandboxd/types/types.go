@@ -477,9 +477,8 @@ type Checkpoint struct {
 	// TunOff and TunProfile carry the operator's tun switch and exit label to a branch, so a branch cannot turn tun back on.
 	TunOff     bool   `json:"tun_off,omitzero"`
 	TunProfile string `json:"tun_profile,omitempty"`
-	// EgressLimit and CPUWeight carry the operator's bandwidth cap and CPU weight to a branch, so a branch cannot shed them.
+	// EgressLimit carries the operator's bandwidth cap to a branch, so a branch cannot shed it.
 	EgressLimit EgressLimit `json:"egress_limit,omitzero"`
-	CPUWeight   int         `json:"cpu_weight,omitzero"`
 	// GuestEnv marks a capture whose guest holds an env file a branch must replace.
 	GuestEnv bool `json:"guest_env,omitzero"`
 

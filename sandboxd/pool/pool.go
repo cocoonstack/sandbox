@@ -157,7 +157,7 @@ var (
 type Engine interface {
 	outbound.Engine
 	Clone(ctx context.Context, fromDir, name string, key types.PoolKey, cpuWeight int) (types.VMRecord, error)
-	CloneSnap(ctx context.Context, snap, name string, key types.PoolKey, cpuWeight int) (types.VMRecord, error)
+	CloneSnap(ctx context.Context, snap, name string, key types.PoolKey) (types.VMRecord, error)
 	RunCold(ctx context.Context, name string, key types.PoolKey, storage string, windows bool, cpuWeight int) (types.VMRecord, error)
 	Remove(ctx context.Context, name string) error
 	Start(ctx context.Context, name string) error

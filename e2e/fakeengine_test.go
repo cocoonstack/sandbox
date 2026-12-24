@@ -51,7 +51,7 @@ func (f *fakeEngine) Clone(_ context.Context, _, name string, _ types.PoolKey, _
 	return f.createRecord(name)
 }
 
-func (f *fakeEngine) CloneSnap(_ context.Context, _, name string, _ types.PoolKey, _ int) (types.VMRecord, error) {
+func (f *fakeEngine) CloneSnap(_ context.Context, _, name string, _ types.PoolKey) (types.VMRecord, error) {
 	return f.createRecord(name)
 }
 

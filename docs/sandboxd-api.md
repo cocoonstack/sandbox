@@ -177,7 +177,8 @@ or the operator token, which claims as root but never with `volumes` or
   outside the range answers 400, and a node whose cocoon is below v0.8.5 answers
   409 with both versions in the error. The 200 of a claim that takes a warm VM does
   not say that the VM has the weight yet: cocoon sets it right after, and when that
-  fails the node logs it and tries again at its next periodic VM list
+  fails the node logs it and tries again at its next periodic VM list. A fork child
+  or a checkpoint branch of the claim does not inherit the weight
 - `volumes` is an ordered list of at most eight unique catalog names. `mount`
   defaults to `/volumes/<name>`; a custom value must be absolute and clean,
   outside the guest OS tree, unique, and non-nesting within the request.
@@ -693,7 +694,8 @@ Children inherit the parent's `metadata`, `on_expire` and `"egress": false`; an
 `on_expire` in the body overrides the inherited action.
 Children do not inherit the claim env: a guest env file captured from the parent
 is rewritten empty in each child, and the parent's host-only entries are not
-copied; set one with `PUT /v1/sandboxes/{id}/env`.
+copied; set one with `PUT /v1/sandboxes/{id}/env`. Nor do they inherit its
+[CPU weight](#put-v1sandboxesidcpu-weight): a child starts at cocoon's default.
 Clones the sandbox into `count` fresh claims (1 up to the node's
 `max_fork_count`, default 16). Memory, disk, and guest
 state (sessions, processes, tmpfs) duplicate at the fork point; cocoon's
@@ -1057,7 +1059,7 @@ Auth: node API token; body `{"token": "<sandbox token>", "name": "..."}`
 (name optional); the root `api_token` with an empty body `token` acts by id as
 root. Captures the sandbox's full state without stopping it and
 answers `200 {"checkpoint": {id, name?, sandbox_id, key, tenant?, created_at,
-policy_source?, no_egress?, tun_off?, tun_profile?, egress_limit?, cpu_weight?, guest_env?}}` — `tenant` records the calling tenant, absent for root.
+policy_source?, no_egress?, tun_off?, tun_profile?, egress_limit?, guest_env?}}` — `tenant` records the calling tenant, absent for root.
 400 bad body or name, 401 bad api token, 404 unknown id or wrong sandbox
 token, 409 egress-lane sandbox, one with volumes attached (see
 [egress](egress.md)), a failed one, or an archived one (`POST /wake` or an exec
@@ -1079,7 +1081,8 @@ record, the redirect and the peer heal below run before that check, so another
 tenant's id can redirect to its holders, or be pulled here before the 404;
 checkpoint ids are random and no cross-tenant read serves them. The branch
 carries this request's `metadata`, `on_expire` and `env`, under the claim rules,
-never the source sandbox's. 400 metadata over a bound, an unknown
+never the source sandbox's, and starts at cocoon's default
+[CPU weight](#put-v1sandboxesidcpu-weight). 400 metadata over a bound, an unknown
 `on_expire`, or a bad `env` entry.
 
 Checkpoints are node-local (unless the store is shared — see
@@ -1124,7 +1127,7 @@ part of the public API; an SDK caller has no reason to call it directly.
 Auth: node API token. Lists this node's checkpoints, newest first. A tenant
 sees only its own records; root sees everything. A checkpoint backing an
 archived claim is that claim's wake image (an `ar_` id), not a listable record. Answers
-`200 {"checkpoints": [{id, name?, sandbox_id, key, tenant?, created_at, policy_source?, no_egress?, tun_off?, tun_profile?, egress_limit?, cpu_weight?, guest_env?}]}`, the
+`200 {"checkpoints": [{id, name?, sandbox_id, key, tenant?, created_at, policy_source?, no_egress?, tun_off?, tun_profile?, egress_limit?, guest_env?}]}`, the
 record shape `POST /v1/sandboxes/{id}/checkpoint` returns.
 
 ## DELETE /v1/checkpoints/{id}
@@ -1533,9 +1536,9 @@ with the claim, follows it through hibernate, archive, a resize, a live move, an
 archive row and an adoption, and is accepted on a hibernated or archived claim
 without waking it; its next wake applies it. A running claim's replica row under
 `archive_failover` picks the change up at its next replica capture. A fork child
-and a checkpoint branch take their source's weight. A new claim starts at the
-default unless its [claim](#post-v1claim) names one; no pool setting gives a
-default.
+and a checkpoint branch start at the default, whatever their source's weight; set
+theirs with this call. A new claim starts at the default unless its
+[claim](#post-v1claim) names one; no pool setting gives a default.
 
 The call journals the weight, then waits for a hibernate, wake, archive, resize,
 checkpoint, fork, promote or replica capture of the claim that is in flight. An
@@ -1547,7 +1550,7 @@ node holds the change. A caller that hangs up does not stop a journaled change.
 
 Upgrade every node before the first use. A node without this field answers a
 claim that carries it 400, after a redirect too, and drops the weight of a claim
-it receives by a live move, an adoption or a checkpoint.
+it receives by a live move or an adoption.
 
 204 on success; 400 an unknown field or a weight outside the range; 404 unknown
 id, or a claim released or moved away during the call; 409 cocoon is below v0.8.5

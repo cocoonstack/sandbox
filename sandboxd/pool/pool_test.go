@@ -1643,8 +1643,8 @@ func (f *fakeEngine) Clone(_ context.Context, fromDir, name string, _ types.Pool
 	return f.clone(fromDir, name, cpuWeight)
 }
 
-func (f *fakeEngine) CloneSnap(_ context.Context, snap, name string, _ types.PoolKey, cpuWeight int) (types.VMRecord, error) {
-	return f.clone(snap, name, cpuWeight)
+func (f *fakeEngine) CloneSnap(_ context.Context, snap, name string, _ types.PoolKey) (types.VMRecord, error) {
+	return f.clone(snap, name, 0)
 }
 
 func (f *fakeEngine) RunCold(_ context.Context, name string, key types.PoolKey, storage string, windows bool, cpuWeight int) (types.VMRecord, error) {

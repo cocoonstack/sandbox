@@ -138,8 +138,8 @@ func (e *Engine) Clone(ctx context.Context, fromDir, name string, key types.Pool
 }
 
 // CloneSnap clones from a local-store snapshot by name — fork's fast path.
-func (e *Engine) CloneSnap(ctx context.Context, snap, name string, key types.PoolKey, cpuWeight int) (types.VMRecord, error) {
-	return e.runRecord(ctx, dumpTimeout, dumpTermGrace, e.cloneArgs(name, key, cpuWeight, snap)...)
+func (e *Engine) CloneSnap(ctx context.Context, snap, name string, key types.PoolKey) (types.VMRecord, error) {
+	return e.runRecord(ctx, dumpTimeout, dumpTermGrace, e.cloneArgs(name, key, 0, snap)...)
 }
 
 // RunCold boots a VM from the template image with a storage-sized disk (empty = cocoon's default), returning its lifecycle record.

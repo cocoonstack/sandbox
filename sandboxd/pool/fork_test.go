@@ -378,7 +378,7 @@ func TestForkProbeDeadlineFollowsTheSource(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			held, _ := m.byID(tt.sb.ID)
-			_, cleanup, probe, _, err := m.forkSource(t.Context(), held, 0)
+			_, cleanup, probe, _, err := m.forkSource(t.Context(), held)
 			if err != nil {
 				t.Fatalf("forkSource: %v", err)
 			}

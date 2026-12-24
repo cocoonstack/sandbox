@@ -630,7 +630,7 @@ func TestAWeightNeedsACocoonWithVMCgroup(t *testing.T) {
 	assertWeight(t, m, held, 0)
 }
 
-func TestAForkChildInheritsTheParentsWeight(t *testing.T) {
+func TestAForkChildStartsAtTheDefaultWeight(t *testing.T) {
 	for _, hibernate := range []bool{false, true} {
 		m := newTestManager(t, newFakeEngine())
 		parent := mustProvision(t, m, testKey, ClaimOptions{CPUWeight: heavy})
@@ -638,21 +638,27 @@ func TestAForkChildInheritsTheParentsWeight(t *testing.T) {
 			hibernateClaim(t, m, parent)
 		}
 		for _, child := range mustFork(t, m, parent, 2, time.Hour, "", "") {
-			assertWeight(t, m, child, heavy)
+			assertWeight(t, m, child, 0)
 		}
+		assertWeight(t, m, parent, heavy)
 	}
 }
 
-func TestACheckpointBranchKeepsTheWeightCapturedWithIt(t *testing.T) {
-	m := newTestManager(t, newFakeEngine())
-	src := mustProvision(t, m, testKey, ClaimOptions{CPUWeight: heavy})
-	ck := mustCheckpoint(t, m, src, "", "")
-	mustSetCPUWeight(t, m, src.ID, light)
-	branch, err := m.ClaimCheckpoint(t.Context(), ck.ID, ClaimOptions{TTL: time.Hour})
-	if err != nil {
-		t.Fatalf("claim checkpoint: %v", err)
+func TestACheckpointBranchStartsAtTheDefaultWeight(t *testing.T) {
+	for _, hibernate := range []bool{false, true} {
+		m := newTestManager(t, newFakeEngine())
+		src := mustProvision(t, m, testKey, ClaimOptions{CPUWeight: heavy})
+		if hibernate {
+			hibernateClaim(t, m, src)
+		}
+		ck := mustCheckpoint(t, m, src, "", "")
+		branch, err := m.ClaimCheckpoint(t.Context(), ck.ID, ClaimOptions{TTL: time.Hour})
+		if err != nil {
+			t.Fatalf("claim checkpoint: %v", err)
+		}
+		assertWeight(t, m, branch, 0)
+		assertWeight(t, m, src, heavy)
 	}
-	assertWeight(t, m, branch, heavy)
 }
 
 func TestMoveHoldsOffWeightChangesAndCarriesTheWeight(t *testing.T) {

@@ -193,7 +193,7 @@ func (m *Manager) publishCheckpoint(ctx context.Context, sb *types.Sandbox, ckID
 	if err != nil {
 		return types.Checkpoint{}, "", fmt.Errorf("checkpoint %s: %w", sb.ID, err)
 	}
-	ckpt.GuestEnv, ckpt.TunOff, ckpt.TunProfile, ckpt.EgressLimit, ckpt.CPUWeight = guestEnv, !tun.On, tun.Profile, m.egressLimit(sb), m.cpuWeight(sb)
+	ckpt.GuestEnv, ckpt.TunOff, ckpt.TunProfile, ckpt.EgressLimit = guestEnv, !tun.On, tun.Profile, m.egressLimit(sb)
 	meta, err := json.Marshal(ckpt)
 	if err != nil {
 		return types.Checkpoint{}, "", fmt.Errorf("encode checkpoint meta: %w", err)
@@ -220,14 +220,14 @@ func (m *Manager) claimLoaded(ctx context.Context, ckpt types.Checkpoint, o Clai
 	if err != nil {
 		return nil, storeErr(err, ErrUnknownCheckpoint, "fetch checkpoint")
 	}
-	sb, err := m.provisionAged(ctx, ckpt.Key, dir, ckpt.CPUWeight)
+	sb, err := m.provisionAged(ctx, ckpt.Key, dir, 0)
 	if err != nil {
 		return nil, err
 	}
 	o.apply(sb)
 	sb.FromCheckpoint = ckpt.ID
 	sb.PolicySource, sb.NoEgress = ckpt.PolicySource, ckpt.NoEgress
-	sb.TunOff, sb.TunProfile, sb.EgressLimit, sb.CPUWeight = ckpt.TunOff, ckpt.TunProfile, ckpt.EgressLimit, ckpt.CPUWeight
+	sb.TunOff, sb.TunProfile, sb.EgressLimit = ckpt.TunOff, ckpt.TunProfile, ckpt.EgressLimit
 	out, err := m.finalize(ctx, sb, o.TTL, ckpt.GuestEnv, hold)
 	if err == nil {
 		m.counters.claimsClone.Add(1)
