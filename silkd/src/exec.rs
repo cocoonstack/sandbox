@@ -17,7 +17,7 @@ use tokio::process::{ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 #[cfg(windows)]
-use windows_sys::Win32::System::Threading::CREATE_SUSPENDED;
+use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
 
 use crate::proc::{Chunk, Proc, Table, write_chunk};
 use crate::proto::{self, ErrorKind, ExecReq, Request, Response};
@@ -72,7 +72,7 @@ where
     }
     #[cfg(windows)]
     {
-        cmd.creation_flags(CREATE_SUSPENDED);
+        cmd.creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
         sysutil::align_proxy_env(&mut cmd);
         sysutil::apply_claim_env(&mut cmd);
     }
