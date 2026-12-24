@@ -623,7 +623,7 @@ What changes for a listed template:
 | | Windows template |
 |---|---|
 | golden stamp | gains a `windows` field; listing or unlisting a template rebuilds its golden, and the goldens of unlisted templates keep their stamp |
-| `warmup` and host-run commands | run with the guest's own `PATH`. On the lab host the first exec of a claim took about 318 ms from a pool without a warmup and 40 to 60 ms with a no-op one such as `["cmd.exe","/c","exit 0"]` |
+| `warmup` and host-run commands | run with the guest's own `PATH`. On the lab host the first exec of a claim took about 0.3 s from a pool without a warmup and 50 to 80 ms with a no-op one such as `["cmd.exe","/c","exit 0"]` |
 | golden settle | a fixed 35 s wait before the capture; there is no `systemctl` to wait on. It covers the start-up work a guest still runs after its first probe, about 22 s on the lab host. A slower host or work that starts later is not covered. The cost is 35 s per golden build and nothing per claim |
 | lanes `none`, `egress` on `bridges`, `egress` on `networks`, and `tun` | accepted |
 | live move | accepted; the last round of a Windows guest can be a few hundred MB, so a move at the default `max_downtime_ms` can answer 503: pass a larger one |
