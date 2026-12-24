@@ -49,6 +49,21 @@ async fn info_reports_the_version() {
     assert_eq!(frames[0]["version"], env!("CARGO_PKG_VERSION"));
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn resume_is_unimplemented_and_hands_the_connection_back() {
+    let state = Arc::new(State::new());
+    let (mut cw, mut lines, _) = connect_with(
+        &state,
+        json!({"v":1,"op":"resume","unix_ms":1_735_689_600_000u64}),
+    )
+    .await;
+    assert_error(&next_frame(&mut lines).await, "unimplemented");
+
+    send(&mut cw, json!({"v":1,"op":"info"})).await;
+    expect_frame(&mut lines, "info").await;
+}
+
 #[tokio::test]
 async fn exec_hands_the_connection_back_after_exit() {
     let state = Arc::new(State::new());
