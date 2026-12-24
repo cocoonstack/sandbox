@@ -332,7 +332,7 @@ func TestFlushClaimsPersistsTheLiveTunBytes(t *testing.T) {
 	if _, err := stream.Write(pkt); err != nil {
 		t.Fatalf("write frame: %v", err)
 	}
-	waitFor(t, func() bool { used, _ := m.out.TunUsed(sb.ID); return used > 0 })
+	waitFor(t, func() bool { return m.tunRouter.Stats().DgramsOut > 0 })
 	mustFlush(t, m)
 	if got := journaled(t, m)[sb.ID].TunBytes; got != int64(len(pkt)-tunnet.VnetHdrLen) {
 		t.Errorf("journaled tun bytes %d, want the %d sent", got, len(pkt)-tunnet.VnetHdrLen)
