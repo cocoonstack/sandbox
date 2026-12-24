@@ -109,24 +109,39 @@ func TestFailoverEnvRotationReachesTheAdopter(t *testing.T) {
 }
 
 func TestFailoverEnvRotationWithTheRegistryDownIsLoudAndARetryRepairs(t *testing.T) {
-	c, a := newFailoverNode(t)
-	sb := archivedWithEnv(t, a)
+	for name, want := range map[string]error{"guest file current": nil, "guest file behind": ErrPaused} {
+		t.Run(name, func(t *testing.T) {
+			c, a := newFailoverNode(t)
+			sb := mustClaim(t, a, testKey)
+			patchHostOnly(t, a, sb, "old")
+			if want != nil {
+				writeErr := errors.New("guest write failed")
+				fakeOf(a).edit(func() { fakeOf(a).guestEnvErr = writeErr })
+				if err := a.PatchEnv(t.Context(), sb.ID, types.EnvPatch{"G": {Value: "1"}}, ""); !errors.Is(err, writeErr) {
+					t.Fatalf("guest change with a failed guest write: %v, want %v", err, writeErr)
+				}
+			}
+			mustArchive(t, a, sb)
 
-	reg := &hookRegistry{Registry: c.reg, failPut: true}
-	a.archives = reg
-	patch := types.EnvPatch{"GH_TOKEN": {Value: "new", Guest: hostOnly}}
-	if err := a.PatchEnv(t.Context(), sb.ID, patch, ""); !errors.Is(err, archives.ErrUnavailable) {
-		t.Fatalf("rotation with the registry down: %v, want ErrUnavailable", err)
-	}
-	if got := rowEnv(t, c, sb); got != "old" {
-		t.Errorf("row env %q, want old until the write lands", got)
-	}
-	reg.failPut = false
-	if err := a.PatchEnv(t.Context(), sb.ID, patch, ""); err != nil {
-		t.Fatalf("resend: %v", err)
-	}
-	if got := rowEnv(t, c, sb); got != "new" {
-		t.Errorf("row env %q after the resend, want new", got)
+			reg := &hookRegistry{Registry: c.reg, failPut: true}
+			a.archives = reg
+			patch := types.EnvPatch{"GH_TOKEN": {Value: "new", Guest: hostOnly}}
+			for range 2 {
+				if err := a.PatchEnv(t.Context(), sb.ID, patch, ""); !errors.Is(err, archives.ErrUnavailable) {
+					t.Fatalf("rotation with the registry down: %v, want ErrUnavailable", err)
+				}
+			}
+			if got := rowEnv(t, c, sb); got != "old" {
+				t.Errorf("row env %q, want old until the write lands", got)
+			}
+			reg.failPut = false
+			if err := a.PatchEnv(t.Context(), sb.ID, patch, ""); !errors.Is(err, want) {
+				t.Fatalf("resend: %v, want %v", err, want)
+			}
+			if got := rowEnv(t, c, sb); got != "new" {
+				t.Errorf("row env %q after the resend, want new", got)
+			}
+		})
 	}
 }
 

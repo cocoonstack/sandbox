@@ -378,6 +378,131 @@ func TestAResendOfAnEnvTheGuestMissedIsRefusedWhileItCannotBeDelivered(t *testin
 	}
 }
 
+func TestAnEnvRequestStoresWritesAndAnswersByClaimRequestAndGuestFile(t *testing.T) {
+	const behind, current = "G=\"1\"\n", "G=\"2\"\n"
+	stored, hostChange, guestChange := envPair("2", "1"), envPair("2", "2"), envPair("3", "1")
+	writeErr := errors.New("guest write failed")
+	for _, tt := range []struct {
+		name   string
+		paused bool
+		mark   bool
+		req    types.Env
+		want   error
+		env    types.Env
+		file   string
+		marked bool
+	}{
+		{"running, unchanged", false, false, stored, nil, stored, current, false},
+		{"running, unchanged, file behind", false, true, stored, nil, stored, current, false},
+		{"running, unchanged, guest write fails", false, false, stored, writeErr, stored, current, true},
+		{"running, host-only change", false, false, hostChange, nil, hostChange, current, false},
+		{"running, host-only change, file behind", false, true, hostChange, nil, hostChange, current, false},
+		{"running, guest change", false, false, guestChange, nil, guestChange, "G=\"3\"\n", false},
+		{"running, guest change, file behind", false, true, guestChange, nil, guestChange, "G=\"3\"\n", false},
+		{"paused, unchanged", true, false, stored, nil, stored, current, false},
+		{"paused, unchanged, file behind", true, true, stored, ErrPaused, stored, behind, true},
+		{"paused, host-only change", true, false, hostChange, nil, hostChange, current, false},
+		{"paused, host-only change, file behind", true, true, hostChange, nil, hostChange, behind, true},
+		{"paused, guest change", true, false, guestChange, ErrPaused, stored, current, false},
+		{"paused, guest change, file behind", true, true, guestChange, ErrPaused, stored, behind, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			eng := newFakeEngine()
+			m := envManager(t, eng, t.TempDir())
+			sb := guestFileClaim(t, m, eng, tt.mark)
+			if tt.paused {
+				hibernateClaim(t, m, sb)
+			}
+			if errors.Is(tt.want, writeErr) {
+				eng.edit(func() { eng.guestEnvErr = writeErr })
+			}
+			if err := m.SetEnv(t.Context(), sb.ID, tt.req, ""); !errors.Is(err, tt.want) {
+				t.Fatalf("request: %v, want %v", err, tt.want)
+			}
+			m.mu.Lock()
+			env, marked := sb.Env, sb.GuestEnvStale
+			m.mu.Unlock()
+			if !env.Equal(tt.env) || marked != tt.marked {
+				t.Errorf("stored env %v, file marked behind: %t, want %v and %t", env, marked, tt.env, tt.marked)
+			}
+			if got := eng.guestEnvs[lockedVsock(m, sb)]; got != tt.file {
+				t.Errorf("guest file %q, want %q", got, tt.file)
+			}
+			if !tt.paused {
+				hibernateClaim(t, m, sb)
+			}
+			var refused error
+			if tt.marked {
+				refused = ErrPaused
+			}
+			if err := m.SetEnv(t.Context(), sb.ID, tt.env, ""); !errors.Is(err, refused) {
+				t.Errorf("repeat on the hibernated claim: %v, want %v", err, refused)
+			}
+		})
+	}
+}
+
+func TestAnEnvChangeWhoseJournalWriteFailsKeepsTheMarkOfAnEarlierGuestWrite(t *testing.T) {
+	for name, req := range map[string]types.Env{"host-only change": envPair("2", "2"), "guest change": envPair("3", "1")} {
+		t.Run(name, func(t *testing.T) {
+			eng := newFakeEngine()
+			m := envManager(t, eng, t.TempDir())
+			sb := guestFileClaim(t, m, eng, true)
+			breakStore(t, m)
+			if err := m.SetEnv(t.Context(), sb.ID, req, ""); err == nil {
+				t.Fatal("the change succeeded with an unwritable journal")
+			}
+			healStore(t, m)
+			hibernateClaim(t, m, sb)
+			if err := m.SetEnv(t.Context(), sb.ID, envPair("2", "1"), ""); !errors.Is(err, ErrPaused) {
+				t.Errorf("resend to the hibernated claim: %v, want ErrPaused", err)
+			}
+		})
+	}
+}
+
+func TestAHostOnlyChangeWhoseJournalWriteFailsLeavesTheMarkAGuestWriteCleared(t *testing.T) {
+	eng := newFakeEngine()
+	m := envManager(t, eng, t.TempDir())
+	sb := guestFileClaim(t, m, eng, true)
+	eng.mu.Lock()
+	resent := goErr(func() error { return m.SetEnv(t.Context(), sb.ID, envPair("2", "1"), "") })
+	waitLockWaiter(t, "pool.(*fakeEngine).WriteGuestEnv")
+	breakStore(t, m)
+	m.store.writeMu.Lock()
+	changed := goErr(func() error { return m.SetEnv(t.Context(), sb.ID, envPair("2", "2"), "") })
+	waitFor(t, func() bool { return !m.store.synced() })
+	eng.mu.Unlock()
+	if err := <-resent; err != nil {
+		t.Fatalf("the resend to the running guest: %v", err)
+	}
+	m.store.writeMu.Unlock()
+	if err := <-changed; err == nil {
+		t.Fatal("the host-only change succeeded with an unwritable journal")
+	}
+	healStore(t, m)
+	hibernateClaim(t, m, sb)
+	if err := m.SetEnv(t.Context(), sb.ID, envPair("2", "1"), ""); err != nil {
+		t.Errorf("repeat on the hibernated claim after the guest write succeeded: %v", err)
+	}
+}
+
+func TestAnIdenticalEnvPUTBesideAGuestWriteInFlightIsRefused(t *testing.T) {
+	eng := newFakeEngine()
+	m := envManager(t, eng, t.TempDir())
+	sb := guestFileClaim(t, m, eng, false)
+	eng.mu.Lock()
+	first := goErr(func() error { return m.SetEnv(t.Context(), sb.ID, envPair("3", "1"), "") })
+	waitLockWaiter(t, "pool.(*fakeEngine).WriteGuestEnv")
+	if err := m.SetEnv(t.Context(), sb.ID, envPair("3", "1"), ""); !errors.Is(err, ErrPaused) {
+		t.Errorf("identical PUT while the first one writes the guest: %v, want ErrPaused", err)
+	}
+	eng.mu.Unlock()
+	if err := <-first; err != nil {
+		t.Fatalf("the first PUT: %v", err)
+	}
+}
+
 func TestABootWritesAGuestFileThatIsBehind(t *testing.T) {
 	coldBoot := func(t *testing.T, m *Manager, eng *fakeEngine, sb *types.Sandbox) {
 		killVMM(eng, sb.VMName)
@@ -409,8 +534,10 @@ func TestABootWritesAGuestFileThatIsBehind(t *testing.T) {
 			sb := mustProvision(t, m, testKey, ClaimOptions{Env: started})
 			writeErr := errors.New("guest write failed")
 			eng.edit(func() { eng.guestEnvErr = writeErr })
-			if err := m.SetEnv(t.Context(), sb.ID, tt.env, ""); !tt.env.Equal(started) && !errors.Is(err, writeErr) {
-				t.Fatalf("set with a failed guest write: %v, want %v", err, writeErr)
+			if !tt.env.Equal(started) {
+				if err := m.SetEnv(t.Context(), sb.ID, tt.env, ""); !errors.Is(err, writeErr) {
+					t.Fatalf("set with a failed guest write: %v, want %v", err, writeErr)
+				}
 			}
 			if !tt.fails {
 				eng.edit(func() { eng.guestEnvErr = nil })
@@ -432,15 +559,17 @@ func TestABootWritesAGuestFileThatIsBehind(t *testing.T) {
 func TestAGuestEnvChangeOnAFailedClaimIsRefused(t *testing.T) {
 	eng := newFakeEngine()
 	m := envManager(t, eng, t.TempDir())
-	sb := mustProvision(t, m, testKey, ClaimOptions{Env: types.Env{"G": {Value: "1"}}})
+	sb := guestFileClaim(t, m, eng, true)
 	sb.Transition.Lock()
 	m.failLocked(t.Context(), sb, "vmm exited")
 	sb.Transition.Unlock()
-	if err := m.SetEnv(t.Context(), sb.ID, types.Env{"G": {Value: "2"}}, ""); !errors.Is(err, ErrFailed) {
-		t.Errorf("guest change on a failed claim: %v, want ErrFailed", err)
+	for name, req := range map[string]types.Env{"guest change": envPair("3", "1"), "unchanged request with the guest file behind": envPair("2", "1")} {
+		if err := m.SetEnv(t.Context(), sb.ID, req, ""); !errors.Is(err, ErrFailed) {
+			t.Errorf("%s on a failed claim: %v, want ErrFailed", name, err)
+		}
 	}
-	if got := sb.Env["G"].Value; got != "1" {
-		t.Errorf("refused change stored G=%q, want 1", got)
+	if got := sb.Env["G"].Value; got != "2" {
+		t.Errorf("refused change stored G=%q, want 2", got)
 	}
 }
 
@@ -846,6 +975,25 @@ func envManagerOf(t *testing.T, eng *fakeEngine, cfg *config.Config) *Manager {
 	}
 	putTenants(t, m, tenants.TenantSpec{Name: "acme", Token: "acme-tok"})
 	return m
+}
+
+func envPair(guest, host string) types.Env {
+	return types.Env{"G": {Value: guest}, "H": {Value: host, Guest: hostOnly}}
+}
+
+func guestFileClaim(t *testing.T, m *Manager, eng *fakeEngine, behind bool) *types.Sandbox {
+	t.Helper()
+	sb := mustProvision(t, m, testKey, ClaimOptions{Env: envPair("1", "1")})
+	var want error
+	if behind {
+		want = errors.New("guest write failed")
+	}
+	eng.edit(func() { eng.guestEnvErr = want })
+	if err := m.SetEnv(t.Context(), sb.ID, envPair("2", "1"), ""); !errors.Is(err, want) {
+		t.Fatalf("set env: %v, want %v", err, want)
+	}
+	eng.edit(func() { eng.guestEnvErr = nil })
+	return sb
 }
 
 func rebootGuest(t *testing.T, m *Manager, _ *fakeEngine, sb *types.Sandbox) {
