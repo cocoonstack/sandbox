@@ -218,7 +218,7 @@ func (m *Manager) wakeOrRead(ctx context.Context, sb *types.Sandbox, readerOK bo
 			m.stopVM(ctx, sb.VMName)
 			return "", fmt.Errorf("wake %s: %w", sb.ID, restoreErr)
 		}
-		if sock, err = m.probeReady(ctx, sb.VMName, restoredSock, wakeProbeTimeout); err == nil {
+		if sock, err = m.probeReady(ctx, sb.Key.Template, sb.VMName, restoredSock, wakeProbeTimeout); err == nil {
 			break
 		}
 		stopErr = m.eng.Stop(ctx, sb.VMName)

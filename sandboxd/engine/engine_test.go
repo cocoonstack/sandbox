@@ -269,7 +269,7 @@ func TestAMemoryCommandGetsItsLongerTermGraceAndAColdBootTheCommandOne(t *testin
 			return err
 		}, "exit status 3"},
 		{"cold boot", func(ctx context.Context, e *Engine) error {
-			_, err := e.RunCold(ctx, "vm", types.PoolKey{}, "")
+			_, err := e.RunCold(ctx, "vm", types.PoolKey{}, "", false)
 			return err
 		}, "signal: killed"},
 	} {

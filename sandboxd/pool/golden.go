@@ -72,21 +72,22 @@ func (m *Manager) buildGolden(ctx context.Context, p *pool) {
 
 func (m *Manager) buildGoldenSteps(ctx context.Context, v *configView, p *pool, name, snap, final, imageID string) error {
 	key := p.key
-	rec, err := m.eng.RunCold(ctx, name, key, v.poolStorage[key])
+	windows := m.isWindows(key.Template)
+	rec, err := m.eng.RunCold(ctx, name, key, v.poolStorage[key], windows)
 	if err != nil {
 		return err
 	}
-	sock, err := m.probeReady(ctx, name, rec.VsockSocket, coldProbeTimeout)
+	sock, err := m.probeReady(ctx, key.Template, name, rec.VsockSocket, coldProbeTimeout)
 	if err != nil {
 		return err
 	}
-	if err = m.out.PrepareGuest(ctx, v.out, key, sock); err != nil {
+	if err = m.out.PrepareGuest(ctx, v.out, key, sock, windows); err != nil {
 		return err
 	}
-	if err = m.runWarmup(ctx, v.poolWarmups[key], sock); err != nil {
+	if err = m.runWarmup(ctx, v, key, sock); err != nil {
 		return fmt.Errorf("warmup: %w", err)
 	}
-	if err = m.eng.SettleGuest(ctx, sock); err != nil {
+	if err = m.eng.SettleGuest(ctx, sock, windows); err != nil {
 		log.WithFunc("pool.buildGoldenSteps").Warnf(ctx, "capture golden of %s before its guest settled: %v", key.Template, err)
 	}
 	if err := m.dumpGolden(ctx, p, name, snap, final); err != nil {
@@ -99,11 +100,12 @@ func (m *Manager) buildGoldenSteps(ctx context.Context, v *configView, p *pool, 
 	return nil
 }
 
-func (m *Manager) runWarmup(ctx context.Context, warmup []string, sock string) error {
+func (m *Manager) runWarmup(ctx context.Context, v *configView, key types.PoolKey, sock string) error {
+	warmup := v.poolWarmups[key]
 	if len(warmup) == 0 {
 		return nil
 	}
-	return m.eng.Warmup(ctx, sock, warmup)
+	return m.eng.Warmup(ctx, sock, warmup, m.isWindows(key.Template))
 }
 
 // adoptGolden points p at an on-disk golden whose stamp matches what the pool bakes now.
@@ -164,6 +166,9 @@ func (m *Manager) goldenStamp(v *configView, key types.PoolKey, imageID string) 
 	}
 	if v.noBalloon {
 		fields = append(fields, "no_balloon")
+	}
+	if m.isWindows(key.Template) {
+		fields = append(fields, "windows")
 	}
 	return strings.Join(append(fields, v.poolWarmups[key]...), "\x00")
 }

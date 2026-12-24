@@ -13,7 +13,8 @@ the cocoon CLI and needs a template image with silkd baked in.
   `vX.Y.Z` is assumed current); changing volumes on a running claim needs v0.7.2,
   a pool's `reader` needs v0.7.3, `POST /v1/sandboxes/{id}/balloon` needs
   the `cocoon vm balloon` of v0.7.9, and `POST /v1/sandboxes/{id}/resize` needs
-  the `cocoon vm resize` of v0.8.1
+  the `cocoon vm resize` of v0.8.1, and a [Windows template](#windows-templates)
+  needs the `cocoon vm run --windows` of v0.8.3
 - A silkd-baked template image, e.g. `ghcr.io/cocoonstack/sandbox/rt:24.04`
   (pull via cocoon, or `cocoon image import` a tar). The image carries the boot
   artifact (`/boot/vmlinuz-sandbox`, `/boot/initrd.img-sandbox`), so the host
@@ -110,6 +111,7 @@ the intersection of the two.
 | `advertise_addr` | = `listen` | internal HTTP host:port for peer traffic and preview forwarding; also used by clients when `client_advertise` is unset. Must be routable when `listen` is a wildcard; a node with `mesh` set refuses to load while it names an unspecified host |
 | `client_advertise` | unset | client-facing HTTP(S) origin for this node, e.g. `https://node-a.sandbox.example.com`; published in owner, redirect, and peer responses. No path, query, fragment, or userinfo |
 | `bridges` / `networks` | unset | egress-lane attachment: a list of host bridge devices, or a list of CNI conflist names. Mutually exclusive; with neither set the node serves only the no-network lane. A Linux bridge holds at most 1024 ports (kernel `BR_MAX_PORTS`), so an N-entry list raises the node's egress ceiling to N×1024 — VMs spread over the list by a stable hash of the VM name, so size it with headroom (the spread is statistical, not exact). `bridges` keeps the raw TAP-on-bridge attachment (taps in the root netns, no per-VM network namespace or CNI plugin execution); `networks` runs the CNI chain per VM. [Guarded egress](egress.md) on the egress lane (an egress-lane pool policy or any `egress_classes` entry) needs `bridges` and rejects a CNI network at load; none-lane pool policies ride the proxy on either |
+| `windows_templates` | unset | templates whose cocoon image boots a Windows guest: `["win:11"]`. Restart only, and part of the [cluster digest](cluster.md#cluster-invariant-config). See [Windows templates](#windows-templates) |
 | `volumes` | unset | node-local catalog of operator-managed dataset images: `[ {"name":"imagenet","path":"/srv/datasets/imagenet.img","directio":"off","tenants":["acme"]}, {"name":"scratch-db","path":"/srv/datasets/scratch.img","writable":true} ]`. Names match `^[a-z][a-z0-9_-]{0,19}$` and cannot start with `cocoon-`; paths are absolute; `directio` is `on`, `off`, or `auto` and defaults to `off` for both read-only and writable entries. `tenants` is an optional [access list](sandboxd-api.md#volume-access-lists); a listed name the tenant set does not hold grants nothing and logs a warning at boot (the [tenant API](sandboxd-api.md#tenants-v1tenants) may add it later). `writable` (default `false`) lets a claim request `mode: "rw"` on that entry — see [Dataset volumes](#dataset-volumes). The catalog is intentionally not part of the cluster digest |
 | `volume_roots` | unset | absolute directories that bound [runtime registration](sandboxd-api.md#put-v1volumesname): the registered path, once cleaned, must equal a root or sit under one, or the PUT returns 400. The check is lexical: `..` is resolved but symlinks are not followed, so a symlink under a root can point outside it. Static `volumes` entries are not checked. A saved registration outside the roots prevents startup. Unregister it before narrowing the roots, or widen the roots to include it. Keep `data_dir` outside every root. Unset or an empty list accepts any absolute path |
 | `secrets` | unset | credentials the egress proxy injects by name: `[{"name": "gh", "header": "Authorization", "value_env": "GH_TOKEN"}]`. A pool or egress-class rule references the name (on a claim where both apply, only the pool rule's secret is injected); the value comes from the claim's `guest: false` env, then the node's environment, never this file. Without `value_env` the secret's name is the env to read, and only claims supply it. See [egress](egress.md#claim-env-and-secrets). Prefer a claim's own `guest: false` entry over `value_env`: a node value is shared by every claim of the cell, long-lived, and stored in the node's environment file |
@@ -582,6 +584,72 @@ Secret values come from the environment named by `value_env` (here
 cluster, some of these must match on every node of a cell: see
 [cluster-invariant config](cluster.md#cluster-invariant-config).
 
+### Windows templates
+
+`windows_templates` names the templates whose cocoon image boots a Windows
+guest. The OS belongs to the image, so one list covers every path that boots
+the template: pools, `PUT /v1/pools`, unpooled cold claims, checkpoints, forks
+and archives.
+
+```json
+{"windows_templates": ["win:11"],
+ "pools": [{"template": "win:11", "net": "none", "size": "large", "warm": 2}]}
+```
+
+Host prerequisites:
+
+- the Cloud Hypervisor lane of cocoon, and a cloudimg (UEFI) image: cocoon refuses `--windows` on Firecracker and on an OCI direct-boot image
+- EDK2 UEFI firmware for Cloud Hypervisor
+- cocoon v0.8.3 or newer
+- an amd64 host
+
+For a listed template sandboxd passes `--windows` to `cocoon vm run`. Clones,
+restores and starts take it from the VM's own cocoon config. The list is read
+at start: a reload that changes it is refused and a restart applies it. Every
+node of a cell lists the same templates, and a node whose list differs shows in
+`sandboxd_config_digest_mismatch`. A node on a release without the key and a
+node whose list is empty gossip the same digest, so a rolling upgrade shows a
+mismatch only once a node lists a template.
+
+After the readiness probe of a listed template's VM that follows a clone, a restore, a wake from the archive or from hibernate, a cold boot, a live move-in or a fork child, sandboxd sends silkd `resume` with the host's wall clock in milliseconds. The call has a 10 s timeout of its own; on a warm refill and a fork child the probe's [deadline](#running) caps it. Cocoon restores a Windows guest on the snapshot's clock, and viosock leaves the snapshot's vsock connections half-open for tens of seconds, so the guest sets its clock and interrupts every vsock connection older than the one carrying the call (the [`resume` verb](silkd.md#protocol)). A failed `resume` fails the probe as a guest that does not answer does: a wake retries the restore and then cold-boots, and a claim, a fork child or a golden build fails. A cold boot gets one too, so one rule covers every path that starts a VMM. A probe of a VMM that kept running, after a reboot inside the guest or after a capture that a sandboxd restart interrupted, sends none. A sandboxd restart that cuts a wake between the restore and that probe leaves a running guest without its `resume`; the node sends it at its next start and only logs a failure.
+
+Two mismatches between the list and the image fail loudly:
+
+- An unlisted template whose image is a Windows guest never becomes ready: cocoon boots it without the Windows settings, every attempt of its golden build fails with `silkd probe: context deadline exceeded`, and the golden is not installed. Listing the template is the fix.
+- A listed template whose image does not boot a Windows guest fails in one of two places. An OCI image, which boots its kernel directly, fails at the cold boot: cocoon refuses the VM before it exists. The error is `cocoon vm run: exit status 1: Error: --windows requires cloudimg (UEFI boot), got OCI direct boot image`, and the golden build logs it on every retry. A cloud image whose guest is not a Windows silkd boots and then fails every readiness probe at the `resume` step, because only a Windows silkd answers it with `done`. The error is `template "win:11" is in windows_templates: resume: silkd unimplemented: ...`, and the golden build, claim or wake fails as for a guest that does not answer.
+
+What changes for a listed template:
+
+| | Windows template |
+|---|---|
+| golden stamp | gains a `windows` field; listing or unlisting a template rebuilds its golden, and the goldens of unlisted templates keep their stamp |
+| `warmup` and host-run commands | run with the guest's own `PATH`. On the lab host the first exec of a claim took about 318 ms from a pool without a warmup and 40 to 60 ms with a no-op one such as `["cmd.exe","/c","exit 0"]` |
+| golden settle | a fixed 35 s wait before the capture; there is no `systemctl` to wait on. It covers the start-up work a guest still runs after its first probe, about 22 s on the lab host. A slower host or work that starts later is not covered. The cost is 35 s per golden build and nothing per claim |
+| lanes `none`, `egress` on `bridges`, `egress` on `networks`, and `tun` | accepted |
+| live move | accepted; the last round of a Windows guest can be a few hundred MB, so a move at the default `max_downtime_ms` can answer 503: pass a larger one |
+| HTTPS interception | accepted; sandboxd writes the root to `\run\sandbox-egress.crt` and runs `certutil.exe -addstore -f Root` on it |
+| size under 4 GiB of memory (`small`, `medium`) | refused: a config load or reload error naming the pool, 409 on `PUT /v1/pools`, on a cold claim and on a resize |
+| pool `reader`, pool `capture_trim` | refused: a config load or reload error naming the pool |
+| claim `volumes`, a live volume PUT or PATCH that adds one | refused: 409 |
+| promote of its claim, and a promote of any claim under a listed name | refused: 409 |
+
+The image the node relies on:
+
+- `silkd.exe`, built from this repository's `silkd` for `x86_64-pc-windows-gnu` ([Windows build](silkd.md#windows-build)), started at boot by a scheduled task that runs as the system account with no execution time limit. silkd is a console program, not a Windows service. The task's command is a loop that starts silkd again 2 s after it exits, as `Restart=always` and `RestartSec=2s` of the Linux unit do: `cmd.exe /c for /l %i in (0,0,1) do (silkd.exe >> silkd.log 2>&1 & ping -n 3 127.0.0.1 >nul)`. The scheduler's own restart setting (`RestartOnFailure`) does not start a killed silkd again. Every process silkd started ends with it ([Windows build](silkd.md#windows-build)), so the loop's next silkd opens the log and binds its ports
+- silkd's own `http_proxy`, `https_proxy` and `no_proxy`, set in that task's command: the same three the Linux image's unit sets
+- the viosock driver, so `silkd.exe` reaches the host over vsock
+- for the [advanced network mode](advanced-network.md), the unmodified `wintun.dll` (amd64) beside `silkd.exe` ([Windows tun0](silkd.md#windows-tun0)). No release of this repository carries it: the image recipe downloads `wintun-0.14.1.zip` from [wintun.net](https://www.wintun.net/), checks the SHA-256 the publisher prints (`07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51`) and takes `wintun/bin/amd64/wintun.dll` out of it (SHA-256 `e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce`)
+- for [instance metadata](sandboxd-api.md#put-v1sandboxesidinstance-metadata), the address `169.254.169.254` on the built-in loopback interface before `silkd.exe` starts, because silkd binds it once, at start: `netsh interface ipv4 add address "Loopback Pseudo-Interface 1" 169.254.169.254 255.255.255.255`
+- a hardware clock read as UTC (`RealTimeIsUniversal` set to 1 under `HKLM\SYSTEM\CurrentControlSet\Control\TimeZoneInformation`) and the UTC time zone. A stock image reads the hardware clock as local time, so its clock is off by the zone's offset from boot until the first `resume`
+- no system proxy. silkd writes the WinHTTP default proxy and the WinINET proxy of the system account from its own variables, and clears both on a lane that routes directly ([Windows build](silkd.md#windows-build)). An image that sets either one itself breaks a CNI lane, where the relay is closed
+- DHCP on its NICs, which is the Windows default. A clone comes up on a new adapter with a new MAC and takes a new lease, as a Linux clone does ([egress lane](egress.md#deployment-constraints)). A Linux clone holds that lease about 0.2 s after it starts, a Windows clone about 5 s after. On a CNI lane the node keeps a Windows clone out of the warm pool until it holds the lease, for about 15 s and 20 s at most; a clone still without one then joins the pool, and the node logs `windows clone <name> joins the pool without a DHCP address`. A warm claim on a clone that took its lease has its network at once; a clone made at the claim has no network for those first seconds
+- the resolver is the image's choice, as on a Linux image ([DNS relay](egress.md#name-resolution-dns)). On the none lane and the bridge lane a name resolution policy rule sends every name to the relay: `Add-DnsClientNrptRule -Namespace '.' -NameServers 127.0.0.153`. An image for a CNI lane carries no such rule and keeps the DNS its network gives it
+- no enabled task that cycles a NIC when the guest has no default gateway: a claim on the bridge lane loses its lease by design, and in the advanced network mode the task cycles `tun0` too, which cuts the tunnel until silkd has built the adapter again and dialled the host. The official cocoon Windows images carry one; disable it with `schtasks /change /tn CocoonNicAutoHeal /disable`
+
+Every clone of a Windows template shares the image's computer name, machine SID and `MachineGuid`: cocoon reseeds a Linux clone and does not reseed a Windows one, and a new machine SID needs a sysprep pass that a snapshot clone does not run. Clones still draw different random numbers.
+
+Windows checks a certificate chain against revocation data it fetches itself, from `ctldl.windowsupdate.com` and the issuer's CRL hosts on port 80, and that fetch ignores the proxy variables. Behind the relay silkd's system proxy sends it to the door, which refuses it at once, and the check goes on without it. On a lane that routes directly it leaves by the NIC: a network that gives those hosts no answer delays the first HTTPS call of a new chain by minutes.
+
 ### High-density no-network pools
 
 Both lanes use Cloud Hypervisor; `net: "none"` launches it with no NIC. For
@@ -678,7 +746,7 @@ a node with many or large pools takes the sum of their memory writes to come up.
 `GET /v1/info` shows `"golden": true` and `warm` at target when the node is
 ready to serve warm claims.
 A golden left on disk is adopted on start when its stamp matches the pool's
-image, lane, interception, `storage`, `no_balloon` and `warmup`. The stamp does
+image, lane, interception, `storage`, `no_balloon`, `windows` and `warmup`. The stamp does
 not record the cocoon or Cloud Hypervisor version, so a golden from before an
 upgrade of either is adopted. If its clones then fail, claims that clone from it
 fail too, until 8 clones running, a claim's or a refill's, have failed (a
@@ -747,10 +815,12 @@ guest is paused: a reflink takes milliseconds, but on a run dir without reflink
 dials a guest gives up after 10 s, since a paused or wedged guest never answers,
 and gets `502`. A started VM must answer silkd within a deadline, or the start
 fails and the VM is destroyed: 5 s for a warm refill, 15 s for a clone on a
-pool miss, a fork of a running sandbox and a live-move target, 60 s for a start
+pool miss and a fork of a running sandbox, 60 s for a start
 from an aged snapshot (a hibernate or archive wake, a checkpoint or
 promoted-template claim, a fork of a hibernated sandbox), and 90 s for a cold
-boot, a golden build and a `vmm_restart` cold restart. A hibernate wake whose
+boot, a golden build and a `vmm_restart` cold restart. A live-move target gets
+15 s too, but a miss only logs a warning and the sandbox stays, since its guest
+already runs. A hibernate wake whose
 guest misses its deadline is restored once more, and an archive wake cloned once
 more, then [cold-booted](sandboxd-api.md#post-v1sandboxesidwake) from its disk,
 so its probes can take up to 3.5 minutes.

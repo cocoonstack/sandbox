@@ -72,6 +72,18 @@ func TestReloadDiffSortsReloadableOwnedAndRestartFields(t *testing.T) {
 	}
 }
 
+func TestReloadDiffRefusesAWindowsTemplateChange(t *testing.T) {
+	cur := &Config{WindowsTemplates: []string{"win:11"}}
+	next := *cur
+	next.WindowsTemplates = []string{"win:11", "win:12"}
+	if _, _, err := cur.ReloadDiff(&next); err == nil || err.Error() != "windows_templates change only at a restart" {
+		t.Errorf("ReloadDiff over windows_templates: %v, want a restart refusal", err)
+	}
+	if changed, _, err := cur.ReloadDiff(cur); err != nil || changed != nil {
+		t.Errorf("an identical list: %v %v, want nothing", changed, err)
+	}
+}
+
 func TestReloadDiffReloadsTheEgressUsageInterval(t *testing.T) {
 	cur := &Config{EgressUsageBytes: true}
 	for _, tt := range []struct {

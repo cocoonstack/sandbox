@@ -329,7 +329,7 @@ func (m *Manager) cloneArchive(ctx context.Context, sb *types.Sandbox, dir strin
 		if built, err = m.startVM(ctx, sb.Key, clone); err != nil {
 			return nil, false, err
 		}
-		if sock, err = m.probeReady(ctx, built.VMName, built.VsockSocket, wakeProbeTimeout); err == nil {
+		if sock, err = m.probeReady(ctx, sb.Key.Template, built.VMName, built.VsockSocket, wakeProbeTimeout); err == nil {
 			built.VsockSocket = sock
 			return built, false, nil
 		}

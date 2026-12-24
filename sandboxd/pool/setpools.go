@@ -37,6 +37,9 @@ func (m *Manager) desiredPools(specs []config.PoolSpec) (map[types.PoolKey]confi
 		if err := m.validate(spec.PoolKey); err != nil {
 			return nil, err
 		}
+		if err := m.windowsSizeErr(spec.PoolKey); err != nil {
+			return nil, err
+		}
 		if err := spec.ValidateLimits(); err != nil {
 			return nil, fmt.Errorf("%w: pool %s: %w", ErrBadConfig, spec.Template, err)
 		}

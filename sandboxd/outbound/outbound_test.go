@@ -485,7 +485,7 @@ func (f *fakeEngine) Inspect(_ context.Context, name string) (types.VMRecord, bo
 	return types.VMRecord{Config: types.VMConfig{Name: name}, NetworkConfigs: []types.VMNetConfig{{TAP: tap}}}, true, nil
 }
 
-func (f *fakeEngine) InstallCACert(context.Context, string, []byte) error {
+func (f *fakeEngine) InstallCACert(context.Context, string, []byte, bool) error {
 	return nil
 }
 

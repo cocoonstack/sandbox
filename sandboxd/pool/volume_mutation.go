@@ -104,6 +104,9 @@ func (m *Manager) changeVolumes(ctx context.Context, id, tenant string, change v
 	}
 	additions := volumeDifference(target, held)
 	if len(additions) != 0 {
+		if err = m.refuseWindows(sb.Key.Template, "volumes"); err != nil {
+			return view, err
+		}
 		if err = m.tenantRemoved(ctx, sb.Tenant); err != nil {
 			return view, err
 		}

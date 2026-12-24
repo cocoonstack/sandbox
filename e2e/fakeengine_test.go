@@ -55,7 +55,7 @@ func (f *fakeEngine) CloneSnap(_ context.Context, _, name string, _ types.PoolKe
 	return f.createRecord(name)
 }
 
-func (f *fakeEngine) RunCold(_ context.Context, name string, _ types.PoolKey, _ string) (types.VMRecord, error) {
+func (f *fakeEngine) RunCold(_ context.Context, name string, _ types.PoolKey, _ string, _ bool) (types.VMRecord, error) {
 	return f.createRecord(name)
 }
 
@@ -208,17 +208,21 @@ func (f *fakeEngine) Probe(ctx context.Context, vsockSocket string, timeout time
 	return f.real.Probe(ctx, vsockSocket, timeout)
 }
 
+func (f *fakeEngine) Resume(context.Context, string) error { return nil }
+
 func (f *fakeEngine) DialGuestPort(context.Context, string, uint16) (net.Conn, error) {
 	return nil, errors.New("fakeEngine has no guest port")
 }
 
-func (f *fakeEngine) InstallCACert(context.Context, string, []byte) error { return nil }
+func (f *fakeEngine) InstallCACert(context.Context, string, []byte, bool) error { return nil }
 
 func (f *fakeEngine) MarkLane(context.Context, string, types.NetRoute) error { return nil }
 
-func (f *fakeEngine) Warmup(context.Context, string, []string) error { return nil }
+func (f *fakeEngine) Warmup(context.Context, string, []string, bool) error { return nil }
 
-func (f *fakeEngine) SettleGuest(context.Context, string) error { return nil }
+func (f *fakeEngine) SettleGuest(context.Context, string, bool) error { return nil }
+
+func (f *fakeEngine) WaitDHCP(context.Context, string) error { return nil }
 
 func (f *fakeEngine) TrimCow(context.Context, string) error { return nil }
 

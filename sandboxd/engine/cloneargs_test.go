@@ -47,7 +47,7 @@ func TestLifecycleArgsApplyDirectIOPolicy(t *testing.T) {
 		t.Run(strconv.FormatBool(noDirectIO), func(t *testing.T) {
 			e := New("cocoon", nil, nil, noDirectIO, false, "")
 			want := "--no-direct-io=" + strconv.FormatBool(noDirectIO)
-			cold := e.runColdArgs("sbx-1", key, "")
+			cold := e.runColdArgs("sbx-1", key, "", false)
 			for _, args := range [][]string{
 				cold,
 				e.cloneArgs("sbx-1", key, "--from-dir", "/goldens/g1"),
@@ -113,7 +113,7 @@ func TestNoBalloonReachesColdBootsOnly(t *testing.T) {
 	for _, noBalloon := range []bool{false, true} {
 		t.Run(strconv.FormatBool(noBalloon), func(t *testing.T) {
 			e := New("cocoon", nil, nil, false, noBalloon, "")
-			if got := slices.Contains(e.runColdArgs("sbx-1", key, ""), "--no-balloon"); got != noBalloon {
+			if got := slices.Contains(e.runColdArgs("sbx-1", key, "", false), "--no-balloon"); got != noBalloon {
 				t.Errorf("cold args carry --no-balloon = %v, want %v", got, noBalloon)
 			}
 			if slices.Contains(e.cloneArgs("sbx-1", key, "--from-dir", "/goldens/g1"), "--no-balloon") {
@@ -123,14 +123,32 @@ func TestNoBalloonReachesColdBootsOnly(t *testing.T) {
 	}
 }
 
+func TestWindowsReachesColdBootsOnly(t *testing.T) {
+	key := types.PoolKey{Template: "win:11", Net: types.NetNone, Size: types.SizeLarge}
+	e := newTestEngine()
+	for _, windows := range []bool{false, true} {
+		if got := slices.Contains(e.runColdArgs("sbx-1", key, "", windows), "--windows"); got != windows {
+			t.Errorf("cold args carry --windows = %v, want %v", got, windows)
+		}
+	}
+	for _, args := range [][]string{
+		e.cloneArgs("sbx-1", key, "--from-dir", "/goldens/g1"),
+		e.restoreCmdArgs("sbx-1", "sbx-hib-1"),
+	} {
+		if slices.Contains(args, "--windows") {
+			t.Errorf("args %v carry --windows; clones and restores inherit it from the VM config", args)
+		}
+	}
+}
+
 func TestColdArgsSizeTheDiskOnlyWhenAsked(t *testing.T) {
 	key := types.PoolKey{Template: "rt:24.04", Net: types.NetNone, Size: types.SizeSmall}
 	e := newTestEngine()
-	if args := e.runColdArgs("sbx-1", key, ""); slices.Contains(args, "--storage") {
+	if args := e.runColdArgs("sbx-1", key, "", false); slices.Contains(args, "--storage") {
 		t.Errorf("unsized cold args %v carry --storage, want cocoon's default disk", args)
 	}
 	for _, storage := range []string{"40G", "40Gi"} {
-		args := e.runColdArgs("sbx-1", key, storage)
+		args := e.runColdArgs("sbx-1", key, storage, false)
 		if i := slices.Index(args, "--storage"); i < 0 || args[i+1] != storage {
 			t.Errorf("sized cold args %v, want --storage %s verbatim", args, storage)
 		}

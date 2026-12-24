@@ -25,6 +25,9 @@ func (m *Manager) Resize(ctx context.Context, id string, size types.Size) error 
 	if !ok {
 		return ErrUnknownSandbox
 	}
+	if err := m.windowsSizeErr(types.PoolKey{Template: sb.Key.Template, Size: size}); err != nil {
+		return err
+	}
 	if _, err := m.fenceWatch(sb); err != nil {
 		return err
 	}

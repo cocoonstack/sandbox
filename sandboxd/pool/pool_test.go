@@ -1466,6 +1466,12 @@ type fakeEngine struct {
 	cloneFroms       []string
 	colds            []string
 	coldStorage      []string
+	coldWindows      []bool
+	warmupWindows    []bool
+	caWindows        []bool
+	resumes          int
+	resumeErr        error
+	resumeFails      int
 	starts           []string
 	resizes          []string
 	resizeErr        error
@@ -1579,10 +1585,12 @@ type fakeEngine struct {
 	warmupAfterSnap   bool
 	warmupErr         error
 	warmupHook        func()
-	settles           int
+	settleWindows     []bool
 	settleAfterSnap   bool
 	settleAfterWarmup bool
 	settleErr         error
+	dhcpWaits         []string
+	dhcpErr           error
 
 	imageIDs   map[string]string
 	imageErr   error
@@ -1632,11 +1640,12 @@ func (f *fakeEngine) CloneSnap(_ context.Context, snap, name string, _ types.Poo
 	return f.clone(snap, name)
 }
 
-func (f *fakeEngine) RunCold(_ context.Context, name string, key types.PoolKey, storage string) (types.VMRecord, error) {
+func (f *fakeEngine) RunCold(_ context.Context, name string, key types.PoolKey, storage string, windows bool) (types.VMRecord, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.colds = append(f.colds, name)
 	f.coldStorage = append(f.coldStorage, storage)
+	f.coldWindows = append(f.coldWindows, windows)
 	f.volumeOps = append(f.volumeOps, "provision")
 	if f.runColdErr != nil {
 		return types.VMRecord{}, f.runColdErr
@@ -1977,6 +1986,18 @@ func (f *fakeEngine) Probe(_ context.Context, _ string, timeout time.Duration) e
 	return err
 }
 
+func (f *fakeEngine) Resume(context.Context, string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.resumes++
+	f.volumeOps = append(f.volumeOps, "resume")
+	if f.resumeFails > 0 {
+		f.resumeFails--
+		return errors.New("resume: silkd unimplemented")
+	}
+	return f.resumeErr
+}
+
 func (f *fakeEngine) DialGuestPort(context.Context, string, uint16) (net.Conn, error) {
 	if f.guestDial != nil {
 		return f.guestDial()
@@ -1984,10 +2005,11 @@ func (f *fakeEngine) DialGuestPort(context.Context, string, uint16) (net.Conn, e
 	return nil, errors.New("fakeEngine has no guest port")
 }
 
-func (f *fakeEngine) InstallCACert(_ context.Context, vsockSocket string, _ []byte) error {
+func (f *fakeEngine) InstallCACert(_ context.Context, vsockSocket string, _ []byte, windows bool) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.caInstalls = append(f.caInstalls, vsockSocket)
+	f.caWindows = append(f.caWindows, windows)
 	return f.installCAErr
 }
 
@@ -2015,19 +2037,27 @@ func (f *fakeEngine) TunDown(_ context.Context, sock string) error {
 	return nil
 }
 
-func (f *fakeEngine) SettleGuest(context.Context, string) error {
+func (f *fakeEngine) SettleGuest(_ context.Context, _ string, windows bool) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.settles++
+	f.settleWindows = append(f.settleWindows, windows)
 	f.settleAfterSnap = f.settleAfterSnap || len(f.snapSaves) > 0
 	f.settleAfterWarmup = len(f.warmups) > 0
 	return f.settleErr
 }
 
-func (f *fakeEngine) Warmup(_ context.Context, sock string, argv []string) error {
+func (f *fakeEngine) WaitDHCP(_ context.Context, sock string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.dhcpWaits = append(f.dhcpWaits, sock)
+	return f.dhcpErr
+}
+
+func (f *fakeEngine) Warmup(_ context.Context, sock string, argv []string, windows bool) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.warmups = append(f.warmups, argv)
+	f.warmupWindows = append(f.warmupWindows, windows)
 	f.warmupSocks = append(f.warmupSocks, sock)
 	f.warmupAfterSnap = f.warmupAfterSnap || len(f.snapSaves) > 0
 	if f.warmupHook != nil {

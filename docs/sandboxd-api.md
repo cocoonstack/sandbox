@@ -90,6 +90,20 @@ that meets one of these redirects to a peer with warm capacity or, failing
 that, one that serves the pool; see [`POST /v1/claim`](#post-v1claim). Wake and
 the guest-reaching verbs have their own 429 causes, listed with each.
 
+## Windows templates
+
+A template named in [`windows_templates`](deploy.md#windows-templates) boots a
+Windows guest. These requests refuse it with 409. The error names the
+template and what it does not take:
+
+- a [claim](#post-v1claim) with `volumes`
+- a cold claim of a size under 4 GiB of memory (`small`, `medium`), a
+  [`PUT /v1/pools`](#put-v1pools) entry of one, or a
+  [resize](#post-v1sandboxesidresize) to one
+- a [volume change](#put-v1sandboxesidvolumes) that adds a volume
+- a [promote](#post-v1sandboxesidpromote) of its claim, and a promote of any
+  claim under a listed name
+
 ## POST /v1/claim
 
 Auth: `Authorization: Bearer <api_token>` (when configured), a tenant token,
@@ -670,7 +684,9 @@ copied; set one with `PUT /v1/sandboxes/{id}/env`.
 Clones the sandbox into `count` fresh claims (1 up to the node's
 `max_fork_count`, default 16). Memory, disk, and guest
 state (sessions, processes, tmpfs) duplicate at the fork point; cocoon's
-clone reseed gives every child a distinct machine identity. Children get
+clone reseed gives every child a distinct machine identity, except under a
+[Windows template](#windows-templates), whose children share the image's
+([security](security.md)). Children get
 their own lease — `ttl_seconds` (0 = server default), never the parent's
 remainder. A running parent is snapshotted in a brief pause window; a
 hibernated parent forks from its existing memory image without waking.
@@ -727,7 +743,7 @@ the export they were set on, which the new one replaces.
 400 invalid name, 401 bad api token, 409 when the name collides with a
 configured pool, the template is owned by another tenant, or the sandbox is
 on the egress lane, has volumes attached (see [egress](egress.md)), has its
-[tun](#put-v1sandboxesidtun) turned off, has failed, or is archived (`POST /wake` or an exec wakes it first), 404 unknown id or wrong
+[tun](#put-v1sandboxesidtun) turned off, has failed, is archived (`POST /wake` or an exec wakes it first), or is of a [Windows template](#windows-templates), 404 unknown id or wrong
 sandbox token, 429 while the disk is under [`disk_reserve`](deploy.md), 500
 when the capture or the publish to the template store failed (a failed publish
 can still have landed; the call can be sent again, since a promote replaces
@@ -799,7 +815,7 @@ Answers the fresh `GET /v1/info` payload. 400 bad key, negative warm/idle,
 negative archive duration or an `archive_after_seconds` not above the pool's
 `idle_hibernate_seconds`, duplicate pool, or a config-owned `egress`/`warmup`/`capture_trim`/`storage`/`replicate_seconds`/`reader`/`egress_upstream_env`/`tun`
 field; 401 bad api
-token; 409 egress pool on a node without an egress attachment; 503 the
+token; 409 egress pool on a node without an egress attachment, or a [Windows template](#windows-templates) under 4 GiB of memory; 503 the
 `meta_store` cannot take a cell's write.
 
 ## Tenants (/v1/tenants)
@@ -1436,7 +1452,7 @@ brings the claim back, archived, at its old size and key. Its `adopt` usage even
 carries that shape; wake it, hibernate it and send the resize again.
 
 204 on success; 400 an unknown `size` or an unknown field; 404 unknown id;
-409 `sandbox cannot resize` with the reason: the claim is not hibernated
+409 a resize of a [Windows template](#windows-templates) claim to a size under 4 GiB of memory; 409 `sandbox cannot resize` with the reason: the claim is not hibernated
 (running, archived or failed), the node has no pool of its template and lane
 at that size, the resize would leave an inject host of its env not intercepted or with a header a pool secret already sets, its VM record is gone, it has volumes, or cocoon is below v0.8.1 (sandboxd
 reads cocoon's version once, so a cocoon upgraded in place takes a sandboxd restart); 429 when `max_running` or `disk_reserve` refuses the boot;
@@ -1728,8 +1744,7 @@ empty `argv`, negative `timeout_seconds`, an unknown field, or a silkd
 does not exist are the caller's, not 502s; 401 missing bearer token; 404 unknown sandbox or wrong token;
 413 when stdout+stderr exceed 8 MiB; 503 with `Retry-After: 1` when the
 node's buffered-exec memory is exhausted (64 MiB of output across every
-buffered exec in flight; the command is killed); 502 guest unreachable or any other
-silkd error; 409 a failed sandbox; 500 a failed restore; the
+buffered exec in flight; the command is killed); 502 guest unreachable or any other silkd error; 409 a failed sandbox; 500 a failed restore; the
 [guest errors](#guest-errors); 504 when the command outlives `timeout_seconds`. A client that hangs up first gets no reply and the command is killed. A hibernated sandbox wakes transparently like on the relay.
 
 ## GET /v1/sandboxes/{id}/owner

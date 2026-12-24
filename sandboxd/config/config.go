@@ -402,10 +402,11 @@ type Config struct {
 	DataDir   string `json:"data_dir"`
 	CocoonBin string `json:"cocoon_bin"`
 
-	AdvertiseAddr   string   `json:"advertise_addr,omitempty"`
-	ClientAdvertise string   `json:"client_advertise,omitempty"`
-	Bridges         []string `json:"bridges,omitempty"`
-	Networks        []string `json:"networks,omitempty"`
+	AdvertiseAddr    string   `json:"advertise_addr,omitempty"`
+	ClientAdvertise  string   `json:"client_advertise,omitempty"`
+	Bridges          []string `json:"bridges,omitempty"`
+	Networks         []string `json:"networks,omitempty"`
+	WindowsTemplates []string `json:"windows_templates,omitempty"`
 
 	RestoreMode types.RestoreMode `json:"restore_mode,omitempty"`
 	NoDirectIO  bool              `json:"no_direct_io,omitzero"`
@@ -583,7 +584,10 @@ func (c *Config) validate() error {
 	if err != nil {
 		return err
 	}
-	return c.validatePools(secrets)
+	if err := c.validatePools(secrets); err != nil {
+		return err
+	}
+	return c.validateWindows()
 }
 
 func (c *Config) validateReplication() error {
@@ -732,6 +736,24 @@ func (c *Config) validatePools(secrets map[string]struct{}) error {
 			return fmt.Errorf("egress class %q: %w", ec.Name, err)
 		}
 		names[ec.Name] = struct{}{}
+	}
+	return nil
+}
+
+func (c *Config) validateWindows() error {
+	if err := validateShards(c.WindowsTemplates, "windows_templates", "template"); err != nil {
+		return err
+	}
+	for _, p := range c.Pools {
+		switch {
+		case !slices.Contains(c.WindowsTemplates, p.Template):
+		case !p.Size.FitsWindows():
+			return fmt.Errorf("pool %q: size %q has less than the 4 GiB of memory a Windows guest needs", p.Template, p.Size)
+		case p.Reader:
+			return fmt.Errorf("pool %q: reader is not supported on a windows template", p.Template)
+		case p.CaptureTrim:
+			return fmt.Errorf("pool %q: capture_trim is not supported on a windows template", p.Template)
+		}
 	}
 	return nil
 }

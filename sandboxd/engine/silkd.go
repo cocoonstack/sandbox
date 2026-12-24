@@ -178,12 +178,16 @@ func (e *Engine) silkdExec(ctx context.Context, vsockSocket string, argv ...stri
 }
 
 func (e *Engine) silkdOutput(ctx context.Context, vsockSocket string, argv ...string) ([]byte, error) {
+	return e.silkdRun(ctx, vsockSocket, hostExec(false, argv))
+}
+
+func (e *Engine) silkdRun(ctx context.Context, vsockSocket string, req wire.Exec) ([]byte, error) {
 	s, err := e.dialSilkdSession(ctx, vsockSocket)
 	if err != nil {
 		return nil, err
 	}
 	defer s.close()
-	sendErr := s.send(wire.Exec{Argv: argv, Env: map[string]string{"PATH": guestExecPATH}})
+	sendErr := s.send(req)
 	if sendErr == nil {
 		// A child exiting without reading stdin races this close; prefer the buffered exit frame.
 		sendErr = s.send(wire.StdinClose{})
@@ -209,6 +213,13 @@ func (e *Engine) silkdOutput(ctx context.Context, vsockSocket string, argv ...st
 			return nil, frameErr(resp)
 		}
 	}
+}
+
+func hostExec(windows bool, argv []string) wire.Exec {
+	if windows {
+		return wire.Exec{Argv: argv}
+	}
+	return wire.Exec{Argv: argv, Env: map[string]string{"PATH": guestExecPATH}}
 }
 
 func appendCapped(out, data []byte) []byte {

@@ -126,6 +126,7 @@ var (
 	ErrNotResizable        = errors.New("sandbox cannot resize")
 	ErrReplaced            = errors.New("sandbox changed while the call waited; retry")
 	ErrNoInstanceMetadata  = engine.ErrNoInstanceMetadata
+	ErrWindowsUnsupported  = errors.New("unsupported on a Windows template")
 	ErrQuota               = errors.New("admission refused")
 	ErrSleeping            = errors.New("sandbox is hibernated or archived and a reader may serve it")
 	ErrNoReader            = errors.New("no reader for the sandbox")
@@ -156,7 +157,7 @@ type Engine interface {
 	outbound.Engine
 	Clone(ctx context.Context, fromDir, name string, key types.PoolKey) (types.VMRecord, error)
 	CloneSnap(ctx context.Context, snap, name string, key types.PoolKey) (types.VMRecord, error)
-	RunCold(ctx context.Context, name string, key types.PoolKey, storage string) (types.VMRecord, error)
+	RunCold(ctx context.Context, name string, key types.PoolKey, storage string, windows bool) (types.VMRecord, error)
 	Remove(ctx context.Context, name string) error
 	Start(ctx context.Context, name string) error
 	CheckResizeSupport(ctx context.Context) error
@@ -173,10 +174,12 @@ type Engine interface {
 	List(ctx context.Context) ([]types.VMRecord, error)
 	VMEvents(ctx context.Context, socket string, onSync engine.VMSyncFunc, onChange engine.VMChangeFunc) error
 	Probe(ctx context.Context, vsockSocket string, timeout time.Duration) error
+	Resume(ctx context.Context, vsockSocket string) error
 	WaitCapture(ctx context.Context, snap string) error
 	DialGuestPort(ctx context.Context, vsockSocket string, port uint16) (net.Conn, error)
-	Warmup(ctx context.Context, vsockSocket string, argv []string) error
-	SettleGuest(ctx context.Context, vsockSocket string) error
+	Warmup(ctx context.Context, vsockSocket string, argv []string, windows bool) error
+	SettleGuest(ctx context.Context, vsockSocket string, windows bool) error
+	WaitDHCP(ctx context.Context, vsockSocket string) error
 	TrimCow(ctx context.Context, vsockSocket string) error
 	CheckLiveVolumeSupport(ctx context.Context) error
 	DiskAttach(ctx context.Context, vmName string, spec engine.VolumeSpec) error
@@ -296,6 +299,7 @@ type Manager struct {
 	eng          Engine
 	dataDir      string
 	egress       bool
+	windows      map[string]struct{}
 	store        *claimStore
 	catalog      volumeCatalog
 	volumeRuns   map[*types.Sandbox]*volumeRun
@@ -410,6 +414,7 @@ func NewManager(ctx context.Context, cfg *config.Config, eng Engine, secrets *eg
 		dataDir:         cfg.DataDir,
 		procDir:         "/proc",
 		egress:          cfg.HasEgress(),
+		windows:         templateSet(cfg.WindowsTemplates),
 		cocoondSocket:   cfg.CocoondSocket,
 		store:           newClaimStore(cfg.DataDir, cfg.SyncClaims),
 		catalog:         volumeCatalog{entries: make(map[string]*catalogVolume, len(cfg.Volumes)), roots: cfg.VolumeRoots, holders: map[string]volumeHolders{}},

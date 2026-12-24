@@ -1,6 +1,7 @@
 package pool
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -50,6 +51,9 @@ func (m *Manager) Promote(ctx context.Context, id string, cred Cred, template, t
 	}
 	if !sb.Key.Capturable() {
 		return types.PoolKey{}, "", ErrNoEgressFork
+	}
+	if err := cmp.Or(m.refuseWindows(sb.Key.Template, "promote"), m.refuseWindows(template, "promote")); err != nil {
+		return types.PoolKey{}, "", err
 	}
 	if !m.tunState(sb).On {
 		return types.PoolKey{}, "", ErrTunOffPromote

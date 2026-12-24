@@ -44,8 +44,8 @@ func TestGoldenBuildSettlesTheGuestBetweenWarmupAndSnapshot(t *testing.T) {
 			eng.settleErr = tt.err
 			m := newTestManager(t, eng, config.PoolSpec{PoolKey: testKey, Warm: 1, Warmup: []string{"true"}})
 			buildGoldenAt(t, m, testKey, "")
-			if eng.settles != 1 || eng.settleAfterSnap || !eng.settleAfterWarmup || len(eng.snapSaves) != 1 {
-				t.Errorf("settles %d, after snapshot %t, after warmup %t, snapshots %d", eng.settles, eng.settleAfterSnap, eng.settleAfterWarmup, len(eng.snapSaves))
+			if len(eng.settleWindows) != 1 || eng.settleAfterSnap || !eng.settleAfterWarmup || len(eng.snapSaves) != 1 {
+				t.Errorf("settles %d, after snapshot %t, after warmup %t, snapshots %d", len(eng.settleWindows), eng.settleAfterSnap, eng.settleAfterWarmup, len(eng.snapSaves))
 			}
 		})
 	}

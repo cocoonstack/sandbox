@@ -313,7 +313,8 @@ children = sb.fork(2, ttl_seconds=600)  # list[Sandbox], own leases
 
 Clones the sandbox into fresh, fully independent claims: memory, disk, and
 guest state (sessions, processes, tmpfs) duplicate at the fork point, and
-each child gets a distinct machine identity. `ttl_seconds` bounds every
+each child gets a distinct machine identity (the children of a Windows
+template share the image's). `ttl_seconds` bounds every
 child's lifetime (0 = server default) — children never inherit the parent's
 remaining lease. A running parent pauses briefly for the snapshot; a
 hibernated parent forks from its memory image without waking.

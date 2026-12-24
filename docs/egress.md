@@ -250,6 +250,16 @@ domain policy first; the allow-list widens the IP gate only.
   `networks` egress lane locks nothing: every claim of a `net: "egress"` key
   there, a tenant's included, gets a direct NIC that no policy, class or
   `"egress": false` narrows. The CNI network's own rules are its only guard.
+- **DHCP on a CNI lane that serves a pool.** A clone comes up on a new interface
+  with a new MAC and takes its address from DHCP on that network: the Linux
+  images ask with the MAC as the client id, and a Windows guest asks by
+  default. It does not hold the address cocoon allotted to it. Only a
+  cold-booted Linux guest holds that address, from its `ip=` line; a
+  cold-booted Windows guest also asks DHCP.
+  A Linux clone holds a lease about 0.2 s after it starts, a Windows clone
+  about 5 s after. The node keeps a Windows clone out of the warm pool until
+  it holds one, for about 15 s and 20 s at most, and then lets it in either way; a clone
+  made at the claim is handed out without that wait.
 - **No custom NAT64/DNS64 prefix routed to the host.** The SSRF guard folds the
   standard NAT64 forms (RFC 6052 well-known `64:ff9b::/96`, RFC 8215 local-use
   `64:ff9b:1::/48`), but an operator-specific network-specific prefix (RFC 6052
@@ -734,7 +744,8 @@ install is off the claim path). It is
 **not** re-installed on re-claim: a clone, checkpoint restore, archive wake, or
 reconcile adopts the guest with whatever root it was born with. Each golden's
 `.stamp` file records what it baked (the root fingerprint, the lane verdict,
-the image id, a sized pool's disk size, `no_balloon` when set, and the warmup
+the image id, a sized pool's disk size, `no_balloon` when set, `windows` for a
+[Windows template](deploy.md#windows-templates), and the warmup
 argv), and a golden is
 adopted only when its stamp exists and
 matches, so a changed root rebuilds goldens. Nothing rebuilds an existing checkpoint,

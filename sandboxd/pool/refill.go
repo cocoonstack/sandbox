@@ -99,6 +99,7 @@ func (m *Manager) refillOne(ctx context.Context, p *pool, golden string, gen uin
 		err = m.warmClone(ctx, sb)
 	}
 	if err == nil {
+		m.awaitDHCP(ctx, sb)
 		m.out.Prebind(ctx, sb)
 	}
 	var teardown []string
@@ -185,7 +186,7 @@ func (m *Manager) capacityReasonLocked(now time.Time) string {
 
 // A restore maps the golden memory lazily, so the warmup's pages fault in here instead of under the first claim
 func (m *Manager) warmClone(ctx context.Context, sb *types.Sandbox) error {
-	if err := m.runWarmup(ctx, m.view.Load().poolWarmups[sb.Key], sb.VsockSocket); err != nil {
+	if err := m.runWarmup(ctx, m.view.Load(), sb.Key, sb.VsockSocket); err != nil {
 		m.destroy(ctx, sb.VMName)
 		return fmt.Errorf("clone warmup: %w", err)
 	}

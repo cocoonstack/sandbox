@@ -47,14 +47,18 @@ func (m *Manager) noteClaimClone(ctx context.Context, g goldenResolution, err er
 }
 
 func (m *Manager) provisionCold(ctx context.Context, key types.PoolKey) (*types.Sandbox, error) {
+	if err := m.windowsSizeErr(key); err != nil {
+		return nil, err
+	}
+	windows := m.isWindows(key.Template)
 	sb, err := m.provisionVM(ctx, key, coldProbeTimeout, func(name string) (types.VMRecord, error) {
-		return m.eng.RunCold(ctx, name, key, m.view.Load().poolStorage[key])
+		return m.eng.RunCold(ctx, name, key, m.view.Load().poolStorage[key], windows)
 	})
 	if err != nil {
 		return nil, err
 	}
 	// A pre-golden cold claim must trust the root, or intercepted hosts fail TLS for its life
-	if err := m.out.PrepareGuest(ctx, m.view.Load().out, key, sb.VsockSocket); err != nil {
+	if err := m.out.PrepareGuest(ctx, m.view.Load().out, key, sb.VsockSocket, windows); err != nil {
 		m.destroy(ctx, sb.VMName)
 		return nil, err
 	}
@@ -80,7 +84,7 @@ func (m *Manager) startVM(ctx context.Context, key types.PoolKey, create vmProvi
 }
 
 func (m *Manager) readyVM(ctx context.Context, sb *types.Sandbox, deadline time.Time) (*types.Sandbox, error) {
-	sock, err := m.probeReady(ctx, sb.VMName, sb.VsockSocket, time.Until(deadline))
+	sock, err := m.probeReady(ctx, sb.Key.Template, sb.VMName, sb.VsockSocket, time.Until(deadline))
 	if err != nil {
 		m.destroy(ctx, sb.VMName)
 		return nil, err
@@ -130,7 +134,7 @@ func (m *Manager) cloneBatch(ctx context.Context, count int, key types.PoolKey, 
 }
 
 // probeReady waits until a VM's silkd answers, polling `vm inspect` when sock is empty.
-func (m *Manager) probeReady(ctx context.Context, name, sock string, timeout time.Duration) (string, error) {
+func (m *Manager) probeReady(ctx context.Context, template, name, sock string, timeout time.Duration) (string, error) {
 	deadline := time.Now().Add(timeout)
 	if sock == "" {
 		var err error
@@ -145,6 +149,11 @@ func (m *Manager) probeReady(ctx context.Context, name, sock string, timeout tim
 	}
 	if err := m.eng.Probe(ctx, sock, time.Until(deadline)); err != nil {
 		return "", err
+	}
+	if m.isWindows(template) {
+		if err := m.eng.Resume(ctx, sock); err != nil {
+			return "", fmt.Errorf("template %q is in windows_templates: %w", template, err)
+		}
 	}
 	return sock, nil
 }
