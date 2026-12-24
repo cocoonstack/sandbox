@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/netip"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/projecteru2/core/log"
@@ -43,19 +44,6 @@ type tunPlan struct {
 	assign, rowed bool
 }
 
-// SetTun updates a claim's tun state without waking a hibernated or archived claim.
-func (m *Manager) SetTun(ctx context.Context, id string, enabled *bool, profile *string) error {
-	sb, ok := m.byID(id)
-	if !ok {
-		return ErrUnknownSandbox
-	}
-	locked := sb.Transition.TryLock()
-	if locked {
-		defer sb.Transition.Unlock()
-	}
-	return m.setTun(ctx, sb, locked, enabled, profile)
-}
-
 // TunStats snapshots the tun router's counters; false when the node has no tun block.
 func (m *Manager) TunStats() (tunnet.Stats, bool) {
 	if m.tunRouter == nil {
@@ -64,8 +52,18 @@ func (m *Manager) TunStats() (tunnet.Stats, bool) {
 	return m.tunRouter.Stats(), true
 }
 
-func (m *Manager) setTun(ctx context.Context, sb *types.Sandbox, locked bool, enabled *bool, profile *string) error {
-	id := sb.ID
+// SetTun updates a claim's tun state without waking a hibernated or archived claim.
+func (m *Manager) SetTun(ctx context.Context, id string, enabled *bool, profile *string) error {
+	unlock := sync.OnceFunc(m.recs.lockRec(id))
+	defer unlock()
+	sb, ok := m.byID(id)
+	if !ok {
+		return ErrUnknownSandbox
+	}
+	locked := sb.Transition.TryLock()
+	if locked {
+		defer sb.Transition.Unlock()
+	}
 	plan, err := m.planTun(sb, locked, enabled, profile)
 	if err != nil {
 		return err
@@ -76,12 +74,14 @@ func (m *Manager) setTun(ctx context.Context, sb *types.Sandbox, locked bool, en
 		}
 	}
 	if plan.next == plan.prev {
+		unlock()
 		if plan.rowed {
 			return m.rewriteArchiveRow(ctx, sb, locked)
 		}
 		return nil
 	}
 	sock, rowed, err := m.commitTun(ctx, sb, locked, plan)
+	unlock()
 	if err != nil {
 		return err
 	}
@@ -260,14 +260,6 @@ func (m *Manager) commitTun(ctx context.Context, sb *types.Sandbox, locked bool,
 			m.releaseTun(ctx, sb.ID, next.addr)
 		}
 		return "", false, err
-	}
-	if (tunState{off: sb.TunOff, profile: sb.TunProfile, addr: sb.TunAddr}) != prev {
-		held := sb.TunAddr == next.addr
-		m.mu.Unlock()
-		if plan.assign && !held {
-			m.releaseTun(ctx, sb.ID, next.addr)
-		}
-		return "", false, ErrTunRaced
 	}
 	sb.TunOff, sb.TunProfile, sb.TunAddr = next.off, next.profile, next.addr
 	if locked && runningShaped(sb) {

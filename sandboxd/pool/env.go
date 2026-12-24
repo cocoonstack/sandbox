@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 
 	"golang.org/x/sync/errgroup"
 
@@ -35,6 +36,8 @@ func (m *Manager) Env(id, tenant string) (types.Env, error) {
 }
 
 func (m *Manager) writeEnv(ctx context.Context, id, tenant, verb string, next func(types.Env) types.Env) error {
+	unlock := sync.OnceFunc(m.recs.lockRec(id))
+	defer unlock()
 	sb, ok := m.byID(id)
 	if !ok || !tenantOwns(tenant, sb.Tenant) {
 		return ErrUnknownSandbox
@@ -90,6 +93,7 @@ func (m *Manager) writeEnv(ctx context.Context, id, tenant, verb string, next fu
 			return fmt.Errorf("%s env %s: persist claims: %w", verb, id, err)
 		}
 	}
+	unlock()
 	if rowed {
 		if err := m.rewriteArchiveRow(ctx, sb, locked); err != nil {
 			return fmt.Errorf("%s env %s: %w", verb, id, err)

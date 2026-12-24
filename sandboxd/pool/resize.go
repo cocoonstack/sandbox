@@ -96,6 +96,7 @@ func (m *Manager) Resize(ctx context.Context, id string, size types.Size) error 
 
 // reshape replaces sb with a locked record of the same claim under key, awake and without its hibernate snapshot, which it also takes from sb; a published sandbox's key never changes.
 func (m *Manager) reshape(ctx context.Context, sb *types.Sandbox, key types.PoolKey) (*types.Sandbox, string, error) {
+	defer m.recs.lockRec(sb.ID)()
 	next := &types.Sandbox{}
 	next.Transition.Lock()
 	m.mu.Lock()
