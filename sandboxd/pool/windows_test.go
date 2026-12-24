@@ -154,15 +154,24 @@ func TestRefillWaitsForDHCPOnlyForAWindowsCloneOfADirectLane(t *testing.T) {
 			eng.dhcpErr = tt.dhcpErr
 			m := windowsManager(t, eng, config.PoolSpec{PoolKey: tt.key, Warm: 1})
 			withOutbound(t, m, func(o *outbound.Options) { o.LockNIC = tt.locked })
+			warmAtWait := 0
+			eng.dhcpHook = func() {
+				m.mu.Lock()
+				warmAtWait += len(m.pools[tt.key].warm)
+				m.mu.Unlock()
+			}
 			m.mu.Lock()
 			m.pools[tt.key].goldenDir = "/goldens/x"
 			m.mu.Unlock()
 			m.refillOnce(t.Context())
 			waitWarm(t, m, 1)
+			m.mu.Lock()
+			joined := warmAtWait
+			m.mu.Unlock()
 			eng.mu.Lock()
 			defer eng.mu.Unlock()
-			if len(eng.dhcpWaits) != tt.waits {
-				t.Errorf("DHCP waits = %q, want %d before the clone joins the pool", eng.dhcpWaits, tt.waits)
+			if len(eng.dhcpWaits) != tt.waits || joined != 0 {
+				t.Errorf("DHCP waits = %q with %d clones in the pool, want %d before the clone joins the pool", eng.dhcpWaits, joined, tt.waits)
 			}
 		})
 	}
@@ -275,7 +284,7 @@ func TestWindowsClaimsRefuseAResizeBelowTheMemoryFloor(t *testing.T) {
 	if got.Key != winKey || !got.Hibernated || len(eng.starts) != 0 {
 		t.Errorf("summary %+v, starts %v; want the hibernated claim untouched and no cold boot", got, eng.starts)
 	}
-	if err := m.Resize(t.Context(), sb.ID, types.SizeXLarge); errors.Is(err, ErrWindowsUnsupported) {
+	if err := m.Resize(t.Context(), sb.ID, types.SizeXLarge); err != nil {
 		t.Errorf("Resize to xlarge = %v, want accepted at the floor", err)
 	}
 }

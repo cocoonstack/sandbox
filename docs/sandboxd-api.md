@@ -315,7 +315,9 @@ an attach-only entry with a nonempty `mount`,
 against a non-writable entry, or a volume that is unknown or forbidden (the
 latter two are deliberately indistinguishable), or
 bad body; 401 bad api token; 409 egress requested on a node without an egress
-attachment, a writable name already claimed in a conflicting mode (volume
+attachment, a [Windows template](#windows-templates) claim that carries
+`volumes` or, cold, a size under 4 GiB of memory, a writable name already
+claimed in a conflicting mode (volume
 busy — a live writer excludes every other claim for that name, live readers
 exclude a writer), or a `ro` claim against a writable image left dirty by an
 unclean `rw` release (needs recovery — one `rw` claim must replay and cleanly
@@ -463,7 +465,8 @@ or sandbox bearer tokens return 401. Another tenant's sandbox and an unknown id
 return 404. Invalid, inaccessible, or non-local entries return 400. Removed
 tenant tokens are rejected at authentication. Root can still repair or remove
 held entries, but admitting a new name for a removed tenant returns 403. A conflicting
-writer or dirty image returns 409. A change returns 503
+writer or dirty image returns 409, and so does a change that adds a volume to
+a claim of a [Windows template](#windows-templates). A change returns 503
 `sandbox changed while the call waited; retry` when a
 [resize](#post-v1sandboxesidresize) replaced the sandbox while the call was in flight.
 
