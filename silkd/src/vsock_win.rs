@@ -114,8 +114,7 @@ impl Sock {
 
     fn open() -> io::Result<Self> {
         let started = *WINSOCK.get_or_init(|| {
-            // SAFETY: WSADATA is plain data and all-zero is a valid value.
-            let mut data: WSADATA = unsafe { std::mem::zeroed() };
+            let mut data = WSADATA::default();
             // SAFETY: data is a live WSADATA the call fills.
             unsafe { WSAStartup(WINSOCK_2_2, &mut data) }
         });
@@ -150,8 +149,7 @@ impl Sock {
     }
 
     fn accept(&self) -> io::Result<(Self, u32)> {
-        // SAFETY: SockaddrVm is plain data and all-zero is a valid value.
-        let mut addr: SockaddrVm = unsafe { std::mem::zeroed() };
+        let mut addr = SockaddrVm::new(0, 0);
         let mut len = size_of::<SockaddrVm>() as i32;
         // SAFETY: addr and len are live locals sized for a sockaddr_vm.
         let raw = unsafe { accept(self.0, (&raw mut addr).cast::<SOCKADDR>(), &raw mut len) };
