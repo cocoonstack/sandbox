@@ -1585,7 +1585,6 @@ type fakeEngine struct {
 	warmupAfterSnap   bool
 	warmupErr         error
 	warmupHook        func()
-	settles           int
 	settleWindows     []bool
 	settleAfterSnap   bool
 	settleAfterWarmup bool
@@ -2041,7 +2040,6 @@ func (f *fakeEngine) TunDown(_ context.Context, sock string) error {
 func (f *fakeEngine) SettleGuest(_ context.Context, _ string, windows bool) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.settles++
 	f.settleWindows = append(f.settleWindows, windows)
 	f.settleAfterSnap = f.settleAfterSnap || len(f.snapSaves) > 0
 	f.settleAfterWarmup = len(f.warmups) > 0
