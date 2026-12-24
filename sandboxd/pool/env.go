@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 
 	"golang.org/x/sync/errgroup"
 
@@ -35,6 +36,8 @@ func (m *Manager) Env(id, tenant string) (types.Env, error) {
 }
 
 func (m *Manager) writeEnv(ctx context.Context, id, tenant, verb string, next func(types.Env) types.Env) error {
+	unlock := sync.OnceFunc(m.recs.lockRec(id))
+	defer unlock()
 	sb, ok := m.byID(id)
 	if !ok || !tenantOwns(tenant, sb.Tenant) {
 		return ErrUnknownSandbox
@@ -70,35 +73,51 @@ func (m *Manager) writeEnv(ctx context.Context, id, tenant, verb string, next fu
 	}
 	changed := !env.SameGuest(prev)
 	paused := !locked || !runningShaped(sb)
+	refusal := ErrPaused
+	if failed {
+		refusal = ErrFailed
+	}
 	if changed && paused {
 		m.mu.Unlock()
-		if failed {
-			return ErrFailed
-		}
-		return ErrPaused
+		return refusal
 	}
-	rowed, deliver := m.rowRewriteDue(sb), !paused
-	if env.Equal(prev) {
+	was := sb.GuestEnvStale
+	same, stale := env.Equal(prev), was || changed
+	rowed, deliver := m.rowRewriteDue(sb), !paused && (same || stale)
+	if same {
 		m.mu.Unlock()
 	} else {
-		deliver = changed
 		sb.SetEnv(env)
+		sb.GuestEnvStale = stale
 		js := m.store.set(sb)
 		m.mu.Unlock()
 		if err := m.store.commit(js); err != nil {
-			m.undoCommit(ctx, sb, func() bool { return sb.Env.Equal(env) }, func() { sb.SetEnv(prev) })
+			m.undoCommit(ctx, sb, func() bool { return sb.Env.Equal(env) }, func() {
+				sb.SetEnv(prev)
+				if changed {
+					sb.GuestEnvStale = was
+				}
+			})
 			return fmt.Errorf("%s env %s: persist claims: %w", verb, id, err)
 		}
 	}
+	unlock()
 	if rowed {
 		if err := m.rewriteArchiveRow(ctx, sb, locked); err != nil {
 			return fmt.Errorf("%s env %s: %w", verb, id, err)
 		}
 	}
 	if !deliver {
+		if same && stale {
+			return refusal
+		}
 		return nil
 	}
-	if err := m.eng.WriteGuestEnv(ctx, sock, env.GuestFile()); err != nil {
+	err := m.eng.WriteGuestEnv(ctx, sock, env.GuestFile())
+	m.mu.Lock()
+	sb.GuestEnvStale = err != nil
+	m.mu.Unlock()
+	if err != nil {
 		return fmt.Errorf("%s env %s: write to the guest: %w", verb, id, err)
 	}
 	return nil
@@ -148,5 +167,5 @@ func (m *Manager) checkInjects(v *configView, sbs []*types.Sandbox) error {
 func (m *Manager) heldGuestEnv(sb *types.Sandbox) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return sb.Env.HasGuest()
+	return sb.Env.HasGuest() || sb.GuestEnvStale
 }

@@ -123,8 +123,8 @@ keeps the file as it was when the session started: a later change reaches new
 execs, ptys and sessions only. A long-running unit
 reads it with `EnvironmentFile=-/run/silkd.env` at start. The host writes the
 file when a claim with guest entries is made, when its guest entries change,
-and when the same env is sent again; a change to host-only entries never
-touches it. A unit that must follow a change restarts on it, for example from
+and when the same env is sent again; a change to host-only entries does not
+touch it, unless the last guest write failed. A unit that must follow a change restarts on it, for example from
 a `.path` unit. The file is in the guest's memory, so it survives hibernate
 and archive, and a reboot inside the guest loses it until the host writes it
 again on the [boot notice](#boot-notice); a branch, fork child or

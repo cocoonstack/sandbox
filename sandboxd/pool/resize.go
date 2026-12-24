@@ -96,6 +96,7 @@ func (m *Manager) Resize(ctx context.Context, id string, size types.Size) error 
 
 // reshape replaces sb with a locked record of the same claim under key, awake and without its hibernate snapshot, which it also takes from sb; a published sandbox's key never changes.
 func (m *Manager) reshape(ctx context.Context, sb *types.Sandbox, key types.PoolKey) (*types.Sandbox, string, error) {
+	defer m.recs.lockRec(sb.ID)()
 	next := &types.Sandbox{}
 	next.Transition.Lock()
 	m.mu.Lock()
@@ -125,7 +126,7 @@ func (m *Manager) reshape(ctx context.Context, sb *types.Sandbox, key types.Pool
 	if next.VolumesWant == nil {
 		next.VolumesWant = next.Volumes
 	}
-	next.StaleSnap, next.ReplicaDue = sb.StaleSnap, next.HasReplica()
+	next.StaleSnap, next.ReplicaDue, next.GuestEnvStale = sb.StaleSnap, next.HasReplica(), sb.GuestEnvStale
 	next.SetEnv(next.Env)
 	takePoolLayer(next)
 	next.Touch()
@@ -142,6 +143,9 @@ func (m *Manager) reshape(ctx context.Context, sb *types.Sandbox, key types.Pool
 		m.mu.Lock()
 		var rb claimSnapshot
 		if m.holdsLocked(next) {
+			if !next.Deadline.Equal(ev.Deadline) {
+				deadline, sb.LeaseSeconds, sb.OnExpire = next.Deadline, next.LeaseSeconds, next.OnExpire
+			}
 			sb.HibernateSnap, sb.ReaderSafe, sb.Deadline = snap, readerSafe, deadline
 			m.dropClaimLocked(next)
 			m.addClaimLocked(sb)

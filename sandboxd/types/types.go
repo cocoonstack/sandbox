@@ -382,6 +382,7 @@ type Sandbox struct {
 
 	ArchiveRetryAt time.Time `json:"-"`
 	ReplicaDue     bool      `json:"-"`
+	GuestEnvStale  bool      `json:"-"`
 
 	// lastActivity is unix-nanos of the last data-plane connection, stamped lock-free.
 	lastActivity atomic.Int64

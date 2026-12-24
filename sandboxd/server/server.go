@@ -75,7 +75,6 @@ var poolErrHTTP = []struct {
 	{pool.ErrVolumeNeedsRecovery, http.StatusConflict, ""},
 	{pool.ErrArchived, http.StatusConflict, ""},
 	{pool.ErrPaused, http.StatusConflict, ""},
-	{pool.ErrTunRaced, http.StatusConflict, ""},
 	{pool.ErrFailed, http.StatusConflict, ""},
 	{pool.ErrNotResizable, http.StatusConflict, ""},
 	{pool.ErrReplaced, http.StatusServiceUnavailable, pool.ErrReplaced.Error()},

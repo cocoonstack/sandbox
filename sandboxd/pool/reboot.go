@@ -148,17 +148,20 @@ func (m *Manager) retryReboot(ctx context.Context, sb *types.Sandbox, probeErr e
 
 func (m *Manager) restoreRebootedGuest(ctx context.Context, sb *types.Sandbox, run *volumeRun) (int, error) {
 	m.mu.Lock()
-	env, sock := sb.Env, sb.VsockSocket
+	env, sock, stale := sb.Env, sb.VsockSocket, sb.GuestEnvStale
 	mounts := slices.DeleteFunc(slices.Clone(sb.Volumes), func(v types.Volume) bool {
 		return v.AttachOnly || volumeIndex(sb.VolumesWant, v.Name) < 0
 	})
 	m.mu.Unlock()
 	var errs []error
-	if env.HasGuest() {
+	if env.HasGuest() || stale {
 		if err := m.eng.WriteGuestEnv(ctx, sock, env.GuestFile()); err != nil {
 			errs = append(errs, fmt.Errorf("write env: %w", err))
 		}
 	}
+	m.mu.Lock()
+	sb.GuestEnvStale = len(errs) > 0
+	m.mu.Unlock()
 	for _, v := range mounts {
 		if err := m.checkVolumeRun(ctx, sb); err != nil {
 			return len(mounts), errors.Join(append(errs, err)...)

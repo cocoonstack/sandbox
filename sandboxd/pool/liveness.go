@@ -382,10 +382,10 @@ func (m *Manager) settleColdBootLocked(ctx context.Context, sb *types.Sandbox) e
 	}
 	m.mu.Lock()
 	sb.VsockSocket = sock
-	env := sb.Env
+	env, stale := sb.Env, sb.GuestEnvStale
 	m.mu.Unlock()
 	err = m.out.ArmProxy(ctx, sb)
-	if err == nil && env.HasGuest() {
+	if err == nil && (env.HasGuest() || stale) {
 		err = m.eng.WriteGuestEnv(ctx, sock, env.GuestFile())
 	}
 	if err != nil {
@@ -401,7 +401,7 @@ func (m *Manager) settleColdBootLocked(ctx context.Context, sb *types.Sandbox) e
 			m.markArchiveTakenLocked(sb.ID)
 			m.recordWake(ctx, sb)
 		}
-		sb.Failed, sb.ColdBooting, sb.RebootPending = "", false, false
+		sb.Failed, sb.ColdBooting, sb.RebootPending, sb.GuestEnvStale = "", false, false, false
 		sb.Restarts++
 		sb.RestartedAt = time.Now()
 	})

@@ -2139,7 +2139,7 @@ func abortRecord(t *testing.T, mc *moveCluster) {
 	}
 }
 
-func waitLockWaiter(t *testing.T, frame string) {
+func waitLockWaiter(t *testing.T, frame string, not ...string) {
 	t.Helper()
 	buf := make([]byte, 1<<20)
 	waitFor(t, func() bool {
@@ -2149,7 +2149,7 @@ func waitLockWaiter(t *testing.T, frame string) {
 			n = runtime.Stack(buf, true)
 		}
 		for g := range bytes.SplitSeq(buf[:n], []byte("\n\n")) {
-			if bytes.Contains(g, []byte("(*Mutex).Lock")) && bytes.Contains(g, []byte(frame)) {
+			if bytes.Contains(g, []byte("(*Mutex).Lock")) && bytes.Contains(g, []byte(frame)) && !slices.ContainsFunc(not, func(f string) bool { return bytes.Contains(g, []byte(f)) }) {
 				return true
 			}
 		}

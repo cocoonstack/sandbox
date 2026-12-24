@@ -16,27 +16,13 @@ import (
 
 // SetEgressLimit replaces a claim's bandwidth cap without waking a hibernated or archived claim; open connections move onto it at once, after at most one more splice of an uncapped direction.
 func (m *Manager) SetEgressLimit(ctx context.Context, id string, l types.EgressLimit) error {
-	m.mu.Lock()
-	sb := m.claimed[id]
-	switch {
-	case sb == nil:
-		m.mu.Unlock()
-		return ErrUnknownSandbox
-	case m.pausedForMoveLocked(sb):
-		m.mu.Unlock()
-		return ErrEvacuating
-	}
-	prev := sb.EgressLimit
-	sb.EgressLimit = l
-	rowed := m.rowRewriteDue(sb)
-	js := m.store.set(sb)
-	m.mu.Unlock()
-	if err := m.store.commit(js); err != nil {
-		m.undoCommit(ctx, sb, func() bool { return sb.EgressLimit == l }, func() { sb.EgressLimit = prev })
+	sb, rowed, err := m.persistLimit(ctx, id, "egress limit", l, func(sb *types.Sandbox) *types.EgressLimit { return &sb.EgressLimit })
+	if sb != nil {
 		m.out.SetEgressLimit(sb)
-		return fmt.Errorf("set egress limit %s: persist claims: %w", id, err)
 	}
-	m.out.SetEgressLimit(sb)
+	if err != nil {
+		return err
+	}
 	if rowed {
 		if err := m.rewriteArchiveRow(ctx, sb, false); err != nil {
 			return fmt.Errorf("set egress limit %s: %w", id, err)

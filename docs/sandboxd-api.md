@@ -1306,7 +1306,9 @@ claim hibernates again.
 The env is persisted with the claim, its `guest: false` values only without
 `host_env_memory_only`. A `guest: false` change takes effect on
 the egress proxy's next request at any time, a hibernated or archived claim
-included, and never touches the guest. A change to the guest entries is
+included, and does not touch the guest, unless the last guest write failed:
+then it also writes a running guest's file, and on a hibernated, archived,
+failed or transitioning claim its 204 does not confirm the guest entries. A change to the guest entries is
 written to the guest at once, so it needs a running guest: on a hibernated,
 archived, failed or transitioning sandbox it answers 409 (this verb never wakes one).
 A `PUT` or `PATCH` whose result equals the stored env rewrites a running
@@ -1319,11 +1321,14 @@ are already live, but the guest write failed; resend the same request to
 deliver it. The guest side is described in [silkd](silkd.md#claim-env).
 `PUT`/`PATCH` answer 204, `GET` 200; 400 a bad entry, an unknown body
 field or an `inject` outside the claim's intercepted hosts; 404 unknown id or another tenant's claim; 409 a guest change on a
-paused or failed sandbox; 503 the archive registry is down, for an archived
+paused, failed or transitioning sandbox, or an unchanged request there when the last guest write failed or a
+guest change is still being written (a due archive row is rewritten first; resend it to the running guest; the node forgets a failed write at a
+restart and when the claim moves to another node); 503 the claim is in a live move's final round or not yet
+started on its target (retry); 503 the archive registry is down, for an archived
 claim or a hibernated claim with a replica under `archive_failover`: the node
 already holds the new env, and a resend replaces the row; 503 `sandbox changed
-while the call waited; retry` when a [resize](#post-v1sandboxesidresize) replaced the sandbox
-while the call was in flight (for such a hibernated claim the node may already hold the new env).
+while the call waited; retry` for such a hibernated claim when a
+[resize](#post-v1sandboxesidresize) ran while the call waited (the node holds the new env).
 
 ## PUT /v1/sandboxes/{id}/instance-metadata
 
@@ -1372,15 +1377,14 @@ parent's switch and label, with its own address.
 204 on success; 400 an unknown field or a `profile` that does not match the
 name rule; 404 unknown id; 409 an enable or profile change while a
 transition (a capture, wake, hibernate or archive) holds the claim (retry; a
-disable never waits), or another tun request to the claim committed first
-(retry); 503 the claim is in a live move's final round or not yet
+disable is not refused); 503 the claim is in a live move's final round or not yet
 started on its target (retry); 500 the address store failed or the claims
 journal could not be written (nothing changed); 503 the archive registry is
 down for an archived claim or one with a replica under `archive_failover`:
 the node already holds the change, and a resend of the same body replaces the
-row; 503 `sandbox changed while the call waited; retry` when a [resize](#post-v1sandboxesidresize)
-replaced the sandbox while the call was in flight (for a hibernated claim with a replica the node may
-already hold the change).
+row; 503 `sandbox changed while the call waited; retry` for a hibernated claim
+with a replica when a [resize](#post-v1sandboxesidresize) ran while the call
+waited (the node holds the change).
 
 ## POST /v1/sandboxes/{id}/balloon
 
