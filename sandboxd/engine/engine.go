@@ -49,8 +49,9 @@ const (
 	liveVolumeFloor = "v0.7.2"
 	// migrateFloor adds live migration: capture rounds, receive and abort.
 	migrateFloor = "v0.7.7"
-	// resizeFloor adds vm resize for a stopped VM's vCPUs, memory and disk, and cpuWeightFloor vm cgroup for an existing VM's CPU weight.
-	resizeFloor    = "v0.8.1"
+	// resizeFloor adds vm resize for a stopped VM's vCPUs, memory and disk.
+	resizeFloor = "v0.8.1"
+	// cpuWeightFloor adds vm cgroup for an existing VM's CPU weight.
 	cpuWeightFloor = "v0.8.5"
 
 	argName        = "--name"

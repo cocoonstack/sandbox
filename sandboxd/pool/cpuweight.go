@@ -11,7 +11,7 @@ import (
 	"github.com/cocoonstack/sandbox/sandboxd/types"
 )
 
-// SetCPUWeight replaces a claim's CPU weight without waking a hibernated or archived claim; zero restores the engine's default. A journaled weight reaches the claim's row and its VM even when the caller hangs up.
+// SetCPUWeight replaces a claim's CPU weight without waking a hibernated or archived claim; zero restores the engine's default.
 func (m *Manager) SetCPUWeight(ctx context.Context, id string, weight int) error {
 	if err := m.checkCPUWeightSupport(ctx); err != nil {
 		return err
@@ -59,7 +59,7 @@ func (m *Manager) cpuWeight(sb *types.Sandbox) int {
 	return sb.CPUWeight
 }
 
-// applyCPUWeight never holds sb.Transition during the engine call, so it starts again when the record changed meanwhile; without wait a busy claim is left to the next vm list.
+// applyCPUWeight holds no lock during the engine call, so it starts again when the record changed meanwhile.
 func (m *Manager) applyCPUWeight(ctx context.Context, id string, wait bool) error {
 	for {
 		sb, ok := m.byID(id)
@@ -97,7 +97,6 @@ func (m *Manager) settleCPUWeight(ctx context.Context, id string, wait bool) {
 	}
 }
 
-// settleCPUWeights retries a weight a claim's VM never took; a claim without one is left as it is.
 func (m *Manager) settleCPUWeights(ctx context.Context, vms []types.VMRecord) *sync.WaitGroup {
 	var off []string
 	m.mu.Lock()

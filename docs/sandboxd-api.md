@@ -1214,7 +1214,8 @@ state, each field omitted when unset: `tun_addr` (the claim's overlay address),
 absent means `default`), and `egress_limit`, the claim's
 [bandwidth cap](#put-v1sandboxesidegress-limit), omitted when it has none. It
 also carries `cpu_weight`, the claim's
-[CPU weight](#put-v1sandboxesidcpu-weight), omitted at the default.
+[CPU weight](#put-v1sandboxesidcpu-weight), omitted at the default. It is the
+weight the node holds, which the VM can lack after a failure.
 404 unknown id.
 
 ## GET /v1/sandboxes/{id}/stats
@@ -1540,8 +1541,8 @@ and a checkpoint branch start at the default, whatever their source's weight; se
 theirs with this call. A new claim starts at the default unless its
 [claim](#post-v1claim) names one; no pool setting gives a default.
 
-The call journals the weight, then waits for a hibernate, wake, archive, resize,
-checkpoint, fork, promote or replica capture of the claim that is in flight. An
+The call journals the weight, then waits for any change or capture of the claim's
+VM that is in flight, such as a hibernate, wake, archive, resize or checkpoint. An
 exec or an env change on the claim does not wait while cocoon sets the weight.
 Cocoon itself makes the change wait for a round of a live move, and for a
 hibernate, checkpoint, fork, promote or replica capture of the running VM that
@@ -1550,7 +1551,9 @@ node holds the change. A caller that hangs up does not stop a journaled change.
 
 Upgrade every node before the first use. A node without this field answers a
 claim that carries it 400, after a redirect too, and drops the weight of a claim
-it receives by a live move or an adoption.
+it receives by a live move or an adoption. After a rollback to such a node and a
+new upgrade, set the weights again: the old node drops the field from its journal,
+and cocoon keeps the VM's weight.
 
 204 on success; 400 an unknown field or a weight outside the range; 404 unknown
 id, or a claim released or moved away during the call; 409 cocoon is below v0.8.5
