@@ -63,6 +63,8 @@ impl Hello {
     }
 }
 
+#[cfg(windows)]
+pub use crate::tun_win::{ask_at_boot, down, up};
 #[cfg(target_os = "linux")]
 pub use linux::*;
 
@@ -482,7 +484,7 @@ pub fn next_frame(buf: &[u8]) -> io::Result<Option<usize>> {
     Ok((buf.len() >= 4 + len).then_some(len))
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub fn up() -> io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
@@ -490,7 +492,7 @@ pub fn up() -> io::Result<()> {
     ))
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub fn down() {}
 
 /// Trims `bits` to a set `TUNSETOFFLOAD` takes: segmentation needs CSUM, ECN needs TSO, and USO comes in pairs.

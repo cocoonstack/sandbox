@@ -305,4 +305,4 @@ ip netns exec exit sysctl -w net.netfilter.nf_conntrack_max=1048576
 - IPv4 only.
 - One stream per guest; a guest kernel without io_uring, or `SILKD_TUN_IO=epoll`
   in silkd's environment, uses the epoll path.
-- Windows guests run no silkd and get no advanced network mode.
+- A Windows guest uses [Wintun](https://www.wintun.net/) instead of a Linux tun: `wintun.dll` beside `silkd.exe`, silkd running as `LocalSystem`, and `tun0` created at boot only after the host hello says `ON`, or at once by `tun_up` (it exists only while tun is on). It offers offloads 0, so the host sends plain, fully checksummed packets and silkd writes a zero 10-byte header; it never sends a packet that is not IPv4, drops any inbound frame whose header is not zero, and drops packets when the Wintun ring is full. `SILKD_TUN_IO` does not apply. The proxy variables stay in every exec, as on Linux.

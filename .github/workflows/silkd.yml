@@ -34,6 +34,31 @@ jobs:
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
 
+      - name: windows target check
+        working-directory: silkd
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-gcc-posix
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-posix
+          dpkg-query -W gcc-mingw-w64-x86-64-posix
+          rustup target add x86_64-pc-windows-gnu
+          cargo clippy --locked --target x86_64-pc-windows-gnu --lib --bins -- -D warnings
+          cargo clippy --locked --target x86_64-pc-windows-gnu --profile test --lib --bins -- -D warnings
+          cargo build --release --locked --target x86_64-pc-windows-gnu
+          cargo test --release --locked --target x86_64-pc-windows-gnu --lib --no-run --message-format=json > "$RUNNER_TEMP/windows-tests.json"
+          test_exe=$(jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable != null) | .executable' "$RUNNER_TEMP/windows-tests.json")
+          mkdir -p "$RUNNER_TEMP/silkd-windows"
+          cp target/x86_64-pc-windows-gnu/release/silkd.exe "$RUNNER_TEMP/silkd-windows/silkd.exe"
+          cp "$test_exe" "$RUNNER_TEMP/silkd-windows/silkd-unittests.exe"
+
+      - name: windows binaries
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: silkd-windows
+          path: ${{ runner.temp }}/silkd-windows
+          if-no-files-found: error
+          retention-days: 7
+
       - name: root-only tests
         working-directory: silkd
         run: |

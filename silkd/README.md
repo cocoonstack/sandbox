@@ -28,3 +28,5 @@ once (`src/boot.rs`).
 
 Protocol reference: [docs/silkd.md](../docs/silkd.md). Built into the base
 image by `make silkd-image` + `make base`.
+
+A Windows build exists with a reduced verb set: [docs/silkd.md](../docs/silkd.md#windows-build).

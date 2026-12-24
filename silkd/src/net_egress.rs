@@ -5,6 +5,9 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
+#[cfg(windows)]
+use crate::vsock_win::dial_host as dial_host_cloexec;
+
 /// Loopback port the guest reaches the proxy at.
 pub const LOOPBACK_PORT: u16 = 3128;
 /// Host vsock port the VMM maps to sandboxd's `<vsock_socket>_<PORT>` UDS.
@@ -21,14 +24,14 @@ pub const DNS_HOST_VSOCK_PORT: u32 = 2052;
 /// Host vsock port of the DNS resolver's datagram door, so the host keeps a truncated answer truncated.
 pub const DNS_DATAGRAM_HOST_VSOCK_PORT: u32 = 2053;
 /// Copy buffer per direction; tokio's 8 KiB default costs a syscall pair per 8 KiB in a one-vCPU guest.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 const RELAY_BUF: usize = 64 << 10;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 const DATAGRAM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 const DATAGRAMS_IN_FLIGHT: usize = 256;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub async fn serve(listen: SocketAddrV4, host_vsock_port: u32) -> io::Result<()> {
     use tokio::net::TcpListener;
 
@@ -61,7 +64,7 @@ pub async fn serve(listen: SocketAddrV4, host_vsock_port: u32) -> io::Result<()>
 }
 
 /// Relays each UDP datagram as one length-framed message on its own vsock connection and sends the one framed reply back; a failed or late exchange drops the datagram.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub async fn serve_datagrams(listen: SocketAddrV4, host_vsock_port: u32) -> io::Result<()> {
     use std::sync::Arc;
 
@@ -74,6 +77,8 @@ pub async fn serve_datagrams(listen: SocketAddrV4, host_vsock_port: u32) -> io::
     loop {
         let (n, from) = match sock.recv_from(&mut buf[2..]).await {
             Ok(got) => got,
+            #[cfg(windows)]
+            Err(e) if e.kind() == io::ErrorKind::ConnectionReset => continue,
             Err(e) => {
                 eprintln!("silkd egress: recv: {e}");
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -99,7 +104,7 @@ pub async fn serve_datagrams(listen: SocketAddrV4, host_vsock_port: u32) -> io::
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub async fn serve(_listen: SocketAddrV4, _host_vsock_port: u32) -> io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
@@ -107,7 +112,7 @@ pub async fn serve(_listen: SocketAddrV4, _host_vsock_port: u32) -> io::Result<(
     ))
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub async fn serve_datagrams(_listen: SocketAddrV4, _host_vsock_port: u32) -> io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,

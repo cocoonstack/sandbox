@@ -93,6 +93,7 @@ var (
 		"lsp_stop":       decodeReq[LspStop],
 		"tun_up":         decodeReq[TunUp],
 		"tun_down":       decodeReq[TunDown],
+		"resume":         decodeReq[Resume],
 		"data":           decodeReq[Data], //nolint:goconst // wire tag shared with the response type by design
 		"data_end":       decodeReq[DataEnd],
 	}
@@ -427,6 +428,13 @@ type TunDown struct{}
 
 func (TunDown) Op() string { return "tun_down" }
 
+// Resume tells the guest it was restored: Windows sets its clock to UnixMs and drops every vsock connection older than this one; other guests answer unimplemented.
+type Resume struct {
+	UnixMs uint64 `json:"unix_ms"`
+}
+
+func (Resume) Op() string { return "resume" }
+
 // Data carries one chunk of an upload stream (FsWrite/FsPush payloads).
 type Data struct {
 	Data []byte `json:"data"`
@@ -493,6 +501,7 @@ type InfoResp struct {
 	UptimeSecs uint64 `json:"uptime_secs"`
 	Procs      int    `json:"procs"`
 	Sessions   int    `json:"sessions"`
+	OS         string `json:"os,omitempty"`
 }
 
 func (InfoResp) RespType() string { return "info" }

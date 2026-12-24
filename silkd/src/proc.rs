@@ -2,7 +2,10 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
+#[cfg(unix)]
 use std::os::fd::{AsRawFd, OwnedFd};
+#[cfg(windows)]
+use std::os::windows::io::OwnedHandle;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use tokio::io::AsyncWrite;
@@ -29,19 +32,30 @@ pub struct Table {
 }
 
 impl Table {
-    pub fn register(&self, pid: u32, argv: Vec<String>, detached: bool, now: u64) -> Arc<Proc> {
+    pub fn register(
+        &self,
+        pid: u32,
+        argv: Vec<String>,
+        detached: bool,
+        now: u64,
+        #[cfg(windows)] job: OwnedHandle,
+    ) -> Arc<Proc> {
         let proc = Arc::new(Proc {
             pid,
             argv,
             detached,
             started_at_epoch_secs: now,
+            #[cfg(unix)]
             pidfd: sysutil::pidfd_open(pid),
+            #[cfg(windows)]
+            job,
             tx: OnceLock::new(),
             ring: Mutex::new(Ring {
                 buf: VecDeque::new(),
                 tags: VecDeque::new(),
             }),
             state: Mutex::new(State::Running),
+            #[cfg(unix)]
             pty_master: Mutex::new(None),
         });
         sysutil::lock(&self.inner).insert(pid, Arc::clone(&proc));
@@ -93,10 +107,14 @@ pub struct Proc {
     pub argv: Vec<String>,
     pub detached: bool,
     pub started_at_epoch_secs: u64,
+    #[cfg(unix)]
     pidfd: Option<OwnedFd>,
+    #[cfg(windows)]
+    job: OwnedHandle,
     tx: OnceLock<broadcast::Sender<Chunk>>,
     ring: Mutex<Ring>,
     state: Mutex<State>,
+    #[cfg(unix)]
     pty_master: Mutex<Option<OwnedFd>>,
 }
 
@@ -132,11 +150,13 @@ impl Proc {
     }
 
     /// Records a pty master fd so `resize` can reach it.
+    #[cfg(unix)]
     pub fn set_pty_master(&self, fd: OwnedFd) {
         *sysutil::lock(&self.pty_master) = Some(fd);
     }
 
     /// Resizes the pty's window; errors if this proc is a plain exec.
+    #[cfg(unix)]
     pub fn resize(&self, cols: u16, rows: u16) -> std::io::Result<()> {
         match &*sysutil::lock(&self.pty_master) {
             Some(fd) => sysutil::set_winsize(fd.as_raw_fd(), cols, rows),
@@ -147,6 +167,7 @@ impl Proc {
         }
     }
 
+    #[cfg(unix)]
     pub fn signal_group(&self, sig: i32) {
         match &self.pidfd {
             #[cfg(target_os = "linux")]
@@ -154,6 +175,11 @@ impl Proc {
             _ if self.exit_code().is_none() => sysutil::signal_group(self.pid, sig),
             _ => {}
         }
+    }
+
+    #[cfg(windows)]
+    pub fn signal_group(&self, _sig: i32) {
+        sysutil::terminate_job(&self.job);
     }
 
     /// The exit code if the process has already exited; None while running.
@@ -270,6 +296,7 @@ pub async fn write_chunk<W: AsyncWrite + Unpin>(
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn fan_out_is_built_by_the_first_attacher() {
         let table = Table::default();
@@ -292,6 +319,7 @@ mod tests {
         assert!(matches!(second.try_recv(), Ok(Chunk::Exit(3))));
     }
 
+    #[cfg(unix)]
     #[test]
     fn attach_after_exit_replays_the_tail_with_the_code() {
         let table = Table::default();
@@ -307,6 +335,7 @@ mod tests {
         assert!(matches!(logs.as_slice(), [Chunk::Stdout(d)] if &**d == b"tail"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn attach_before_exit_receives_the_tail_then_the_exit() {
         let table = Table::default();

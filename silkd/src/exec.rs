@@ -1,17 +1,23 @@
 //! exec handler: a detached exec returns after `started` and stays in the table for attach/logs.
 
+#[cfg(unix)]
 use std::borrow::Cow;
+#[cfg(unix)]
 use std::collections::HashMap;
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
+#[cfg(unix)]
 use nix::unistd::{AccessFlags, access};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::process::{ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
+#[cfg(windows)]
+use windows_sys::Win32::System::Threading::CREATE_SUSPENDED;
 
 use crate::proc::{Chunk, Proc, Table, write_chunk};
 use crate::proto::{self, ErrorKind, ExecReq, Request, Response};
@@ -35,24 +41,41 @@ pub async fn run<W>(
 where
     W: AsyncWrite + Unpin,
 {
+    #[cfg(unix)]
     let claim_text = sysutil::claim_env();
+    #[cfg(unix)]
     let claim = sysutil::parse_env_file(&claim_text);
+    #[cfg(unix)]
     let program = if req.user.is_none() {
         resolve_program(&req.argv[0], effective_path(&req.env, &claim))
     } else {
         None
     };
+    #[cfg(unix)]
     let mut cmd = Command::new(program.as_deref().unwrap_or(Path::new(&req.argv[0])));
-    cmd.arg0(&req.argv[0])
-        .args(&req.argv[1..])
+    #[cfg(windows)]
+    let mut cmd = Command::new(&req.argv[0]);
+    #[cfg(unix)]
+    cmd.arg0(&req.argv[0]);
+    cmd.args(&req.argv[1..])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .process_group(0)
         .kill_on_drop(!req.detach);
-    cmd.env_clear();
-    cmd.envs(sysutil::base_env().iter().copied());
-    cmd.envs(claim.iter().map(|(k, v)| (*k, &**v)));
+    #[cfg(unix)]
+    cmd.process_group(0);
+    #[cfg(unix)]
+    {
+        cmd.env_clear();
+        cmd.envs(sysutil::base_env().iter().copied());
+        cmd.envs(claim.iter().map(|(k, v)| (*k, &**v)));
+    }
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(CREATE_SUSPENDED);
+        sysutil::align_proxy_env(&mut cmd);
+        sysutil::apply_claim_env(&mut cmd);
+    }
     cmd.envs(&req.env);
     if let Err(e) = sysutil::apply_cwd_user(&mut cmd, req.cwd.as_deref(), req.user.as_deref()) {
         return proto::error_frame(out, ErrorKind::BadRequest, e).await;
@@ -66,7 +89,18 @@ where
     };
 
     let pid = child.id().unwrap_or(0);
+    #[cfg(windows)]
+    let job = match sysutil::job_start(&child) {
+        Ok(job) => job,
+        Err(e) => {
+            let _ = child.kill().await;
+            return proto::error_frame(out, ErrorKind::Internal, format!("spawn: {e}")).await;
+        }
+    };
+    #[cfg(unix)]
     let proc = table.register(pid, req.argv, req.detach, now_secs);
+    #[cfg(windows)]
+    let proc = table.register(pid, req.argv, req.detach, now_secs, job);
     if let Err(e) = proto::write_frame(out, &Response::Started { pid }).await {
         // the client never learned this pid, so nothing else will ever reap the child.
         table.remove_if(pid, &proc);
@@ -111,7 +145,7 @@ where
     }
 
     if let Err(e) = stream_to_client(&mut fg_rx, out).await {
-        proc.signal_group(libc::SIGKILL);
+        proc.signal_group(sysutil::SIGKILL);
         drop(fg_rx);
         stdin_task.abort();
         let _ = supervise.await;
@@ -123,7 +157,7 @@ where
     table.remove_if(pid, &proc);
     proto::write_frame(out, &Response::Exit { code })
         .await
-        .inspect_err(|_| proc.signal_group(libc::SIGKILL))
+        .inspect_err(|_| proc.signal_group(sysutil::SIGKILL))
 }
 
 /// A missing or unrunnable argv or cwd is the caller's mistake; anything else is the guest's.
@@ -212,6 +246,7 @@ async fn pump_stdin(stdin: Option<ChildStdin>, mut client: mpsc::Receiver<Reques
 }
 
 /// The PATH the child sees: the request's, else the claim's, else the base environment's.
+#[cfg(unix)]
 fn effective_path<'a>(
     req: &'a HashMap<String, String>,
     claim: &'a [(&str, Cow<'_, str>)],
@@ -234,6 +269,7 @@ fn effective_path<'a>(
 }
 
 /// Resolves a bare program on an all-absolute `path`, so std can posix_spawn it.
+#[cfg(unix)]
 fn resolve_program(name: &str, path: Option<&str>) -> Option<PathBuf> {
     if name.is_empty() || name.contains('/') {
         return None;
@@ -251,6 +287,7 @@ fn resolve_program(name: &str, path: Option<&str>) -> Option<PathBuf> {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use std::os::unix::fs::PermissionsExt;
 

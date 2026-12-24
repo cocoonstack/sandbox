@@ -1,7 +1,9 @@
 //! vsock listener: silkd sees a plain byte stream, the VMM muxer having answered the `CONNECT <port>` handshake.
 
+#[cfg(not(windows))]
 use std::sync::Arc;
 
+#[cfg(not(windows))]
 use crate::server::State;
 
 #[cfg(target_os = "linux")]
@@ -48,7 +50,10 @@ pub async fn serve(port: u32, state: Arc<State>) -> std::io::Result<()> {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+pub use crate::vsock_win::serve;
+
+#[cfg(all(not(target_os = "linux"), not(windows)))]
 pub async fn serve(_port: u32, _state: Arc<State>) -> std::io::Result<()> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,

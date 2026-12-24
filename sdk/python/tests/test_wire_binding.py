@@ -78,7 +78,7 @@ CASES = [
 ]
 
 UNSENT = {"req_session_create": {"id"}}
-NO_CALL_SITE = {"req_info", "req_tun_up", "req_tun_down"}
+NO_CALL_SITE = {"req_info", "req_resume", "req_tun_up", "req_tun_down"}
 
 
 class BranchActionConn(FakeConn):

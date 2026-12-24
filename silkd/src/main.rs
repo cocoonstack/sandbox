@@ -4,9 +4,13 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 use std::sync::Arc;
 
 use silkd::server::State;
-use silkd::{imds, net_egress, session, vsock};
+#[cfg(unix)]
+use silkd::session;
+use silkd::{imds, net_egress, vsock};
 
 const DEFAULT_PORT: u32 = 2048;
+#[cfg(windows)]
+const GUEST_DIRS: [&str; 2] = ["/run", "/etc"];
 
 #[tokio::main]
 async fn main() {
@@ -15,7 +19,14 @@ async fn main() {
         .and_then(|s| s.parse().ok())
         .unwrap_or(DEFAULT_PORT);
 
+    #[cfg(windows)]
+    if let Err(e) = silkd::sysutil::kill_children_on_exit() {
+        eprintln!("silkd: job: {e}");
+    }
+    #[cfg(windows)]
+    make_guest_dirs();
     let state = Arc::new(State::new());
+    #[cfg(unix)]
     tokio::spawn(session::reap_loop(
         state.sessions.clone(),
         session::IDLE_TTL,
@@ -33,18 +44,27 @@ async fn main() {
     let dns = SocketAddrV4::new(net_egress::DNS_ADDR, net_egress::DNS_PORT);
     tokio::spawn(relay(dns, net_egress::DNS_HOST_VSOCK_PORT));
     tokio::spawn(datagrams(dns, net_egress::DNS_DATAGRAM_HOST_VSOCK_PORT));
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     silkd::tun::ask_at_boot();
     tokio::spawn(async {
         if let Err(e) = imds::serve().await {
             eprintln!("silkd imds: {e}");
         }
     });
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     silkd::boot::notify_host().await;
     if let Err(e) = vsock::serve(port, state).await {
         eprintln!("silkd: fatal: {e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(windows)]
+fn make_guest_dirs() {
+    for dir in GUEST_DIRS {
+        if let Err(e) = std::fs::create_dir_all(dir) {
+            eprintln!("silkd: create {dir}: {e}");
+        }
     }
 }
 

@@ -1,6 +1,7 @@
 //! Filesystem verbs: the vsock boundary is the trust boundary, so paths are taken as-is.
 
 use std::io::{self, Read};
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -50,10 +51,17 @@ pub async fn read<W: AsyncWrite + Unpin>(w: &mut W, path: String) -> io::Result<
     // O_NONBLOCK keeps a writerless FIFO from parking the open
     // the kind check runs on the opened fd, so a path swap cannot turn the read into a device stream
     let opened = tokio::task::spawn_blocking(move || {
+        #[cfg(unix)]
         let file = std::fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NONBLOCK)
             .open(&path)?;
+        #[cfg(windows)]
+        let file = match std::fs::File::open(&path) {
+            Ok(file) => file,
+            Err(_) if std::fs::metadata(&path).is_ok_and(|m| m.is_dir()) => return Ok(None),
+            Err(e) => return Err(e),
+        };
         let meta = file.metadata()?;
         if !meta.is_file() {
             return Ok(None);
@@ -151,7 +159,14 @@ pub async fn stat<W: AsyncWrite + Unpin>(w: &mut W, path: &str) -> io::Result<()
     let info = FileInfo {
         kind: file_kind(&meta),
         size: meta.len(),
+        #[cfg(unix)]
         mode: meta.permissions().mode() & 0o7777, // strip S_IFMT; kind carries the type
+        #[cfg(windows)]
+        mode: if meta.permissions().readonly() {
+            0o444
+        } else {
+            0o666
+        },
         mtime_epoch_secs: mtime,
     };
     proto::write_frame(w, &Response::Stat { info }).await
@@ -236,6 +251,7 @@ fn tmp_name(path: &Path) -> PathBuf {
 }
 
 /// Creates the temp file exclusively under its final mode; without an explicit mode an overwrite inherits the destination's bits, and under root always its owner.
+#[cfg(unix)]
 async fn create_tmp(path: &Path, mode: Option<u32>) -> io::Result<(PathBuf, fs::File)> {
     let path = path.to_path_buf();
     let (tmp, file) = tokio::task::spawn_blocking(move || {
@@ -259,6 +275,7 @@ async fn create_tmp(path: &Path, mode: Option<u32>) -> io::Result<(PathBuf, fs::
     Ok((tmp, fs::File::from_std(file)))
 }
 
+#[cfg(unix)]
 fn apply_dest_attrs(
     file: &std::fs::File,
     dest: Option<&std::fs::Metadata>,
@@ -276,6 +293,17 @@ fn apply_dest_attrs(
         file.set_permissions(std::fs::Permissions::from_mode(m))?;
     }
     Ok(())
+}
+
+#[cfg(windows)]
+async fn create_tmp(path: &Path, _mode: Option<u32>) -> io::Result<(PathBuf, fs::File)> {
+    let tmp = tmp_name(path);
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .await?;
+    Ok((tmp, file))
 }
 
 async fn commit_tmp(tmp: &Path, path: &Path) -> io::Result<()> {
@@ -303,6 +331,7 @@ fn file_kind(meta: &std::fs::Metadata) -> FileKind {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn write_atomic_refuses_a_planted_temp_name() {
         let dir = tempfile::tempdir().unwrap();
@@ -332,6 +361,7 @@ mod tests {
         assert_eq!(std::fs::read(&target).unwrap(), b"long");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_temp_file_is_born_with_its_mode() {
         let dir = tempfile::tempdir().unwrap();
