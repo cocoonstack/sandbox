@@ -390,9 +390,10 @@ pub fn job_start(
     }
     // SAFETY: snap is the fresh handle CreateToolhelp32Snapshot just returned, owned by nothing else.
     let snap = unsafe { OwnedHandle::from_raw_handle(snap) };
-    // SAFETY: THREADENTRY32 is plain data and all-zero is a valid value.
-    let mut entry: THREADENTRY32 = unsafe { std::mem::zeroed() };
-    entry.dwSize = size_of::<THREADENTRY32>() as u32;
+    let mut entry = THREADENTRY32 {
+        dwSize: size_of::<THREADENTRY32>() as u32,
+        ..Default::default()
+    };
     let mut resumed = false;
     // SAFETY: snap is an open snapshot and entry is a live THREADENTRY32 with dwSize set.
     let mut more = unsafe { Thread32First(snap.as_raw_handle(), &mut entry) } != 0;
@@ -450,8 +451,7 @@ pub fn kill_children_on_exit() -> std::io::Result<()> {
     }
     // SAFETY: job is the fresh handle CreateJobObjectW just returned, owned by nothing else.
     let job = unsafe { OwnedHandle::from_raw_handle(job) };
-    // SAFETY: JOBOBJECT_EXTENDED_LIMIT_INFORMATION is plain data and all-zero is a valid value.
-    let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     // SAFETY: job is open and owned here, and limits is a live struct of the size passed.
     let set = unsafe {
@@ -489,16 +489,7 @@ pub fn set_system_time(unix_ms: u64) -> std::io::Result<()> {
         dwLowDateTime: ticks as u32,
         dwHighDateTime: (ticks >> 32) as u32,
     };
-    let mut time = SYSTEMTIME {
-        wYear: 0,
-        wMonth: 0,
-        wDayOfWeek: 0,
-        wDay: 0,
-        wHour: 0,
-        wMinute: 0,
-        wSecond: 0,
-        wMilliseconds: 0,
-    };
+    let mut time = SYSTEMTIME::default();
     // SAFETY: file_time and time are live locals the call reads and fills.
     if unsafe { FileTimeToSystemTime(&file_time, &mut time) } == 0 {
         return Err(std::io::Error::last_os_error());
@@ -518,10 +509,7 @@ pub fn claim_boot_id() -> std::io::Result<Option<String>> {
         REG_OPTION_VOLATILE, RegCloseKey, RegCreateKeyExW,
     };
 
-    let path: Vec<u16> = r"SOFTWARE\silkd\boot"
-        .encode_utf16()
-        .chain(Some(0))
-        .collect();
+    let path = wide(r"SOFTWARE\silkd\boot");
     let mut key: HKEY = std::ptr::null_mut();
     let mut disposition = 0;
     // SAFETY: path is NUL-terminated, the optional pointers are null and key and disposition are live locals.
@@ -538,9 +526,7 @@ pub fn claim_boot_id() -> std::io::Result<Option<String>> {
             &mut disposition,
         )
     };
-    if rc != 0 {
-        return Err(std::io::Error::from_raw_os_error(rc as i32));
-    }
+    win32(rc)?;
     // SAFETY: key was opened by the call above and is closed once.
     unsafe { RegCloseKey(key) };
     if disposition != REG_CREATED_NEW_KEY {
@@ -741,6 +727,19 @@ pub fn read_exact_fd(
 }
 
 #[cfg(windows)]
+pub(crate) fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+
+#[cfg(windows)]
+pub(crate) fn win32(rc: u32) -> std::io::Result<()> {
+    match rc {
+        0 => Ok(()),
+        rc => Err(std::io::Error::from_raw_os_error(rc as i32)),
+    }
+}
+
+#[cfg(windows)]
 fn enable_privilege(name: windows_sys::core::PCWSTR) -> std::io::Result<()> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 
@@ -765,10 +764,7 @@ fn enable_privilege(name: windows_sys::core::PCWSTR) -> std::io::Result<()> {
     }
     // SAFETY: raw is a new token handle that nothing else owns.
     let token = unsafe { OwnedHandle::from_raw_handle(raw) };
-    let mut luid = LUID {
-        LowPart: 0,
-        HighPart: 0,
-    };
+    let mut luid = LUID::default();
     // SAFETY: name is a NUL-terminated wide string and luid is a live local.
     if unsafe { LookupPrivilegeValueW(std::ptr::null(), name, &mut luid) } == 0 {
         return Err(std::io::Error::last_os_error());
@@ -825,11 +821,7 @@ fn read_winhttp_proxy() -> std::io::Result<WinHttpProxy> {
         WinHttpGetDefaultProxyConfiguration,
     };
 
-    let mut info = WINHTTP_PROXY_INFO {
-        dwAccessType: 0,
-        lpszProxy: std::ptr::null_mut(),
-        lpszProxyBypass: std::ptr::null_mut(),
-    };
+    let mut info = WINHTTP_PROXY_INFO::default();
     // SAFETY: info is a live WINHTTP_PROXY_INFO the call fills.
     if unsafe { WinHttpGetDefaultProxyConfiguration(&mut info) } == 0 {
         return Err(std::io::Error::last_os_error());
@@ -917,15 +909,7 @@ fn registry_set_system(
             data.len() as u32,
         )
     };
-    if rc != 0 {
-        return Err(std::io::Error::from_raw_os_error(rc as i32));
-    }
-    Ok(())
-}
-
-#[cfg(windows)]
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(Some(0)).collect()
+    win32(rc)
 }
 
 #[cfg(windows)]

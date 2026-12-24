@@ -28,7 +28,7 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::core::GUID;
 
-use crate::sysutil;
+use crate::sysutil::{self, wide, win32};
 use crate::tun::{
     FLAG_ON, GUEST_ADDR, HELLO_LEN, HOST_VSOCK_PORT, Hello, MAX_FRAME, PEER_ADDR, PREFIX, VERSION,
     VNET_HDR_LEN, compact, next_frame,
@@ -639,13 +639,6 @@ fn add_default_route(luid: &NET_LUID_LH) -> io::Result<()> {
     win32(unsafe { CreateIpForwardEntry2(&row) }).map_err(|e| context("add route", e))
 }
 
-fn win32(rc: u32) -> io::Result<()> {
-    match rc {
-        0 => Ok(()),
-        rc => Err(io::Error::from_raw_os_error(rc as i32)),
-    }
-}
-
 fn sockaddr(addr: Ipv4Addr) -> SOCKADDR_IN {
     SOCKADDR_IN {
         sin_family: AF_INET,
@@ -660,10 +653,6 @@ fn sockaddr(addr: Ipv4Addr) -> SOCKADDR_IN {
 
 fn context(what: &str, e: io::Error) -> io::Error {
     io::Error::new(e.kind(), format!("{what}: {e}"))
-}
-
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(Some(0)).collect()
 }
 
 unsafe fn symbol<F: Copy>(module: HMODULE, name: &CStr) -> Result<F, String> {
