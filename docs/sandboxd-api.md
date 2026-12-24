@@ -1536,8 +1536,9 @@ A running VM takes the change at once and keeps running. The weight is persisted
 with the claim, follows it through hibernate, archive, a resize, a live move, an
 archive row and an adoption, and is accepted on a hibernated or archived claim
 without waking it; its next wake applies it. A running claim's replica row under
-`archive_failover` picks the change up at its next replica capture. A fork child
-and a checkpoint branch start at the default, whatever their source's weight; set
+`archive_failover` picks the change up at its next replica capture, which for a
+claim that hibernates first comes after its next wake. A fork child and a
+checkpoint branch start at the default, whatever their source's weight; set
 theirs with this call. A new claim starts at the default unless its
 [claim](#post-v1claim) names one; no pool setting gives a default.
 
