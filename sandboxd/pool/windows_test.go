@@ -285,7 +285,7 @@ func TestWindowsClaimsRefuseAResizeBelowTheMemoryFloor(t *testing.T) {
 		t.Errorf("summary %+v, starts %v; want the hibernated claim untouched and no cold boot", got, eng.starts)
 	}
 	if err := m.Resize(t.Context(), sb.ID, types.SizeXLarge); err != nil {
-		t.Errorf("Resize to xlarge = %v, want accepted at the floor", err)
+		t.Errorf("Resize to xlarge = %v, want accepted above the floor", err)
 	}
 }
 
