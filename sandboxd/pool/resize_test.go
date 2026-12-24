@@ -522,6 +522,7 @@ func TestCallsOnARecordAResizeReplacedAnswerTheRetry(t *testing.T) {
 			_, _, err := m.commitTun(t.Context(), sb, true, tunPlan{})
 			return err
 		}},
+		{"cpu weight", func(m *Manager, sb *types.Sandbox) error { return m.applyCPUWeight(t.Context(), sb) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, _, sb := hibernatedResizable(t)

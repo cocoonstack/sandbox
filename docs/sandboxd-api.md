@@ -31,7 +31,7 @@ All bodies are JSON. Four token kinds:
   resource-creating verbs (claim, fork, promote, checkpoint create/claim,
   preview mint) and the tenant-scoped listings/deletes below; everything a
   tenant creates is stamped with its name. Root surfaces
-  (the per-id sandbox reads, `PUT /v1/sandboxes/{id}/instance-metadata`, `PUT /v1/sandboxes/{id}/tun`, `PUT /v1/sandboxes/{id}/egress-limit`, `POST /v1/sandboxes/{id}/balloon`, `POST /v1/sandboxes/{id}/resize`, `GET /v1/info`, `GET /v1/stats`,
+  (the per-id sandbox reads, `PUT /v1/sandboxes/{id}/instance-metadata`, `PUT /v1/sandboxes/{id}/tun`, `PUT /v1/sandboxes/{id}/egress-limit`, `PUT /v1/sandboxes/{id}/cpu-weight`, `POST /v1/sandboxes/{id}/balloon`, `POST /v1/sandboxes/{id}/resize`, `GET /v1/info`, `GET /v1/stats`,
   `PUT /v1/pools`, `POST /v1/config/reload`, the [tenant API](#tenants-v1tenants),
   `POST /v1/sandboxes/{id}/move` and the peer `/v1/moves/{id}` calls, `PUT/DELETE /v1/volumes/{name}`, `POST/DELETE /v1/drain`, `POST/DELETE /v1/cordon`,
   `GET /metrics`, `GET /v1/usage`, `GET /v1/checkpoints/{id}/blob`)
@@ -107,7 +107,8 @@ template and what it does not take:
 ## POST /v1/claim
 
 Auth: `Authorization: Bearer <api_token>` (when configured), a tenant token,
-or the operator token, which claims as root but never with `volumes` (403).
+or the operator token, which claims as root but never with `volumes` or
+`cpu_weight` (403).
 
 ```json
 {"template": "base:24.04", "net": "none", "size": "small",
@@ -170,6 +171,12 @@ or the operator token, which claims as root but never with `volumes` (403).
 - `egress` `false` claims with no [egress policy](egress.md), whatever the
   pool's (or, for a promoted template, its source pool's): the guest's doors are
   never bound. Omitted or `true` keeps the policy the claim would get
+- `cpu_weight` is the claim's [CPU weight](#put-v1sandboxesidcpu-weight), 1 to
+  10000. Omitted or 0 keeps the engine's default. Only the root token sets it: a
+  tenant or operator token answers 403 `cpu_weight: root token required`, a value
+  outside the range answers 400, and a node whose cocoon is below v0.8.5 answers
+  409. A claim that takes a warm VM answers first, and its VM gets the weight just
+  after the reply
 - `volumes` is an ordered list of at most eight unique catalog names. `mount`
   defaults to `/volumes/<name>`; a custom value must be absolute and clean,
   outside the guest OS tree, unique, and non-nesting within the request.
@@ -309,13 +316,15 @@ name (attributed in the usage journal and counted against the tenant's
 an unknown and a forbidden volume return the same error text.
 
 Errors: 400 unknown template axis, `claim_ref` or metadata over a bound (the
-message names it), a bad `env` entry, an unknown `on_expire`, invalid/duplicate volumes,
+message names it), a bad `env` entry, an unknown `on_expire`, a `cpu_weight`
+outside its range, invalid/duplicate volumes,
 an attach-only entry with a nonempty `mount`,
 `mode: "rw"`
 against a non-writable entry, or a volume that is unknown or forbidden (the
 latter two are deliberately indistinguishable), or
-bad body; 401 bad api token; 409 egress requested on a node without an egress
-attachment, a [Windows template](#windows-templates) claim that carries
+bad body; 401 bad api token; 403 `cpu_weight` without the root token, or `volumes`
+with the operator token; 409 egress requested on a node without an egress
+attachment, a `cpu_weight` on a node whose cocoon is below v0.8.5, a [Windows template](#windows-templates) claim that carries
 `volumes` or, cold, a size under 4 GiB of memory, a writable name already
 claimed in a conflicting mode (volume
 busy — a live writer excludes every other claim for that name, live readers
@@ -1047,7 +1056,7 @@ Auth: node API token; body `{"token": "<sandbox token>", "name": "..."}`
 (name optional); the root `api_token` with an empty body `token` acts by id as
 root. Captures the sandbox's full state without stopping it and
 answers `200 {"checkpoint": {id, name?, sandbox_id, key, tenant?, created_at,
-policy_source?, no_egress?, tun_off?, tun_profile?, egress_limit?, guest_env?}}` — `tenant` records the calling tenant, absent for root.
+policy_source?, no_egress?, tun_off?, tun_profile?, egress_limit?, cpu_weight?, guest_env?}}` — `tenant` records the calling tenant, absent for root.
 400 bad body or name, 401 bad api token, 404 unknown id or wrong sandbox
 token, 409 egress-lane sandbox, one with volumes attached (see
 [egress](egress.md)), a failed one, or an archived one (`POST /wake` or an exec
@@ -1114,7 +1123,7 @@ part of the public API; an SDK caller has no reason to call it directly.
 Auth: node API token. Lists this node's checkpoints, newest first. A tenant
 sees only its own records; root sees everything. A checkpoint backing an
 archived claim is that claim's wake image (an `ar_` id), not a listable record. Answers
-`200 {"checkpoints": [{id, name?, sandbox_id, key, tenant?, created_at, policy_source?, no_egress?, tun_off?, tun_profile?, egress_limit?, guest_env?}]}`, the
+`200 {"checkpoints": [{id, name?, sandbox_id, key, tenant?, created_at, policy_source?, no_egress?, tun_off?, tun_profile?, egress_limit?, cpu_weight?, guest_env?}]}`, the
 record shape `POST /v1/sandboxes/{id}/checkpoint` returns.
 
 ## DELETE /v1/checkpoints/{id}
@@ -1199,7 +1208,9 @@ row also carries the [advanced network mode](advanced-network.md#host-side)
 state, each field omitted when unset: `tun_addr` (the claim's overlay address),
 `tun_off` (true when the claim is disabled) and `tun_profile` (the exit label;
 absent means `default`), and `egress_limit`, the claim's
-[bandwidth cap](#put-v1sandboxesidegress-limit), omitted when it has none.
+[bandwidth cap](#put-v1sandboxesidegress-limit), omitted when it has none. It
+also carries `cpu_weight`, the claim's
+[CPU weight](#put-v1sandboxesidcpu-weight), omitted at the default.
 404 unknown id.
 
 ## GET /v1/sandboxes/{id}/stats
@@ -1500,6 +1511,51 @@ or a hibernated one with a replica under `archive_failover`: the node already
 holds the change, and a resend of the same body replaces the row; 503 `sandbox
 changed while the call waited; retry` for such a hibernated claim when a
 [resize](#post-v1sandboxesidresize) ran while the call waited (the node holds the change).
+
+## PUT /v1/sandboxes/{id}/cpu-weight
+
+Auth: root only. Sets the claim's CPU weight, its VM's share of the host's CPU
+time when the host's CPUs are contended:
+
+```json
+{"cpu_weight": 500}
+```
+
+The weight is the cgroup v2 `cpu.weight` of the VM, 1 to 10000, and needs cocoon
+v0.8.5 or newer. Zero or an absent field restores cocoon's default, the VM's vCPU
+count, so a weight compares with the small numbers of the claims that have none:
+500 on one claim against 2 on a two-vCPU neighbor. It does not change the VM's CPU
+quota.
+
+A running VM takes the change at once and keeps running. The weight is persisted
+with the claim, follows it through hibernate, archive, a resize, a live move, an
+archive row and an adoption, and is accepted on a hibernated or archived claim
+without waking it; its next wake applies it. The call waits for a hibernate, wake
+or archive of the claim in flight. A running claim's replica row under
+`archive_failover` picks the change up at its next replica capture. A fork child
+and a checkpoint branch take their source's weight. A new claim starts at the
+default unless its [claim](#post-v1claim) names one; no pool setting gives a
+default.
+
+When cocoon fails to set the weight of a warm VM after its claim, the claim stands,
+the node logs a warning, and its next periodic VM list, at most about a minute
+later, sets the weight again.
+
+Upgrade every node before the first use. A node without this field answers a
+claim that carries it 400, after a redirect too, and drops the weight of a claim
+it receives by a live move, an adoption or a checkpoint.
+
+204 on success; 400 an unknown field or a weight outside the range; 404 unknown
+id; 409 cocoon is below v0.8.5 (sandboxd reads cocoon's version once, so a cocoon
+upgraded in place takes a sandboxd restart); 503 `sandbox moving to another node;
+retry` while a live move pauses the claim for its final round; 500 the claims
+journal could not be written (nothing changed), or the claim's row could not be
+rewritten or cocoon failed (the node holds the change; resend the same body); 503
+the archive registry is down for an archived claim or a hibernated one with a
+replica under `archive_failover`: the node already holds the change, and a resend
+of the same body replaces the row; 503 `sandbox changed while the call waited;
+retry` when a [resize](#post-v1sandboxesidresize) ran while the call waited (the
+node holds the change).
 
 ## GET /metrics
 

@@ -137,6 +137,7 @@ var (
 	ErrBalloonOff          = errors.New("cocoon on this node has no vm balloon")
 	ErrNoBalloon           = errors.New("the sandbox's VM has no balloon device")
 	ErrBalloonTarget       = engine.ErrBalloonTarget
+	ErrNoCPUWeight         = errors.New("cocoon on this node cannot change a CPU weight")
 
 	errNotSleeping   = errors.New("sandbox is no longer hibernated or archived")
 	errWokeMeanwhile = errors.New("woke between sweep and hibernate")
@@ -155,13 +156,15 @@ var (
 // Engine is the slice of the cocoon driver the manager consumes.
 type Engine interface {
 	outbound.Engine
-	Clone(ctx context.Context, fromDir, name string, key types.PoolKey) (types.VMRecord, error)
-	CloneSnap(ctx context.Context, snap, name string, key types.PoolKey) (types.VMRecord, error)
-	RunCold(ctx context.Context, name string, key types.PoolKey, storage string, windows bool) (types.VMRecord, error)
+	Clone(ctx context.Context, fromDir, name string, key types.PoolKey, cpuWeight int) (types.VMRecord, error)
+	CloneSnap(ctx context.Context, snap, name string, key types.PoolKey, cpuWeight int) (types.VMRecord, error)
+	RunCold(ctx context.Context, name string, key types.PoolKey, storage string, windows bool, cpuWeight int) (types.VMRecord, error)
 	Remove(ctx context.Context, name string) error
 	Start(ctx context.Context, name string) error
 	CheckResizeSupport(ctx context.Context) error
 	Resize(ctx context.Context, name string, spec types.SizeSpec, storage string) error
+	CheckCPUWeightSupport(ctx context.Context) error
+	SetCPUWeight(ctx context.Context, name string, weight int) error
 	Stop(ctx context.Context, name string) error
 	ReconcileStaleCreate(ctx context.Context, name string) (engine.StaleCreateOutcome, error)
 	SnapshotSave(ctx context.Context, vmName, snapName string) error
@@ -197,7 +200,7 @@ type Engine interface {
 	CheckBalloonSupport(ctx context.Context) error
 	Balloon(ctx context.Context, vmName, target string) (types.VMBalloon, error)
 	MigrateCapture(ctx context.Context, vmName, series string, final bool) (types.MigrateRound, error)
-	MigrateReceive(ctx context.Context, fromDir, name string, key types.PoolKey) (types.VMRecord, error)
+	MigrateReceive(ctx context.Context, fromDir, name string, key types.PoolKey, cpuWeight int) (types.VMRecord, error)
 	MigrateAbort(ctx context.Context, vmName, series string) error
 }
 
@@ -215,8 +218,9 @@ type SandboxSummary struct {
 	TunAddr    netip.Addr `json:"tun_addr,omitzero"`
 	TunOff     bool       `json:"tun_off,omitzero"`
 	TunProfile string     `json:"tun_profile,omitempty"`
-	// EgressLimit is the claim's bandwidth cap; only the root by-id read carries it.
+	// EgressLimit is the claim's bandwidth cap and CPUWeight its CPU weight, zero for cocoon's default; only the root by-id read carries them.
 	EgressLimit types.EgressLimit `json:"egress_limit,omitzero"`
+	CPUWeight   int               `json:"cpu_weight,omitzero"`
 	// ClaimRef echoes the caller reference; empty for checkpoint branches and unprefixed forks.
 	ClaimRef       string             `json:"claim_ref,omitempty"`
 	Metadata       types.Metadata     `json:"metadata,omitempty"`

@@ -28,7 +28,7 @@ var wirePairs = []struct {
 	server any
 	allow  []string
 }{
-	{"claimRequest", true, server.ClaimRequest{}, []string{"egress"}},
+	{"claimRequest", true, server.ClaimRequest{}, []string{"egress", "cpu_weight"}},
 	{"claimResponse", false, server.ClaimResponse{}, nil},
 	{"forkRequest", true, server.ForkRequest{}, []string{"claim_ref_prefix", "on_expire"}},
 	{"forkResponse", false, server.ForkResponse{}, nil},
@@ -42,7 +42,7 @@ var wirePairs = []struct {
 	{"checkpointResponse", false, server.CheckpointResponse{}, nil},
 	{"checkpointClaimRequest", true, server.CheckpointClaimRequest{}, nil},
 	{"checkpointListResponse", false, server.CheckpointListResponse{}, nil},
-	{"checkpointRecord", false, types.Checkpoint{}, []string{"node", "key", "tenant", "policy_source", "no_egress", "guest_env", "archive", "tun_off", "tun_profile", "egress_limit"}},
+	{"checkpointRecord", false, types.Checkpoint{}, []string{"node", "key", "tenant", "policy_source", "no_egress", "guest_env", "archive", "tun_off", "tun_profile", "egress_limit", "cpu_weight"}},
 	{"volumeListResponse", false, server.VolumeListResponse{}, nil},
 	{"VolumeInfo", false, types.VolumeInfo{}, nil},
 	{"VolumeState", false, types.VolumeState{}, nil},

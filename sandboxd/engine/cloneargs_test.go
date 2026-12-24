@@ -25,8 +25,8 @@ func TestCloneAndRestoreArgsCarryTheRestoreModeOnlyWhenSet(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			e := New("cocoon", []string{"br0"}, nil, false, false, tt.mode)
 			for _, args := range [][]string{
-				e.cloneArgs("sbx-1", tt.key, "--from-dir", "/goldens/g1"),
-				e.cloneArgs("sbx-1", tt.key, "ck_1"),
+				e.cloneArgs("sbx-1", tt.key, 0, "--from-dir", "/goldens/g1"),
+				e.cloneArgs("sbx-1", tt.key, 0, "ck_1"),
 				e.restoreCmdArgs("sbx-1", "sbx-hib-1"),
 			} {
 				i := slices.Index(args, "--restore-mode")
@@ -47,11 +47,11 @@ func TestLifecycleArgsApplyDirectIOPolicy(t *testing.T) {
 		t.Run(strconv.FormatBool(noDirectIO), func(t *testing.T) {
 			e := New("cocoon", nil, nil, noDirectIO, false, "")
 			want := "--no-direct-io=" + strconv.FormatBool(noDirectIO)
-			cold := e.runColdArgs("sbx-1", key, "", false)
+			cold := e.runColdArgs("sbx-1", key, "", false, 0)
 			for _, args := range [][]string{
 				cold,
-				e.cloneArgs("sbx-1", key, "--from-dir", "/goldens/g1"),
-				e.cloneArgs("sbx-1", key, "ck_1"),
+				e.cloneArgs("sbx-1", key, 0, "--from-dir", "/goldens/g1"),
+				e.cloneArgs("sbx-1", key, 0, "ck_1"),
 			} {
 				if !slices.Contains(args, want) {
 					t.Errorf("args %v missing %q", args, want)
@@ -77,7 +77,7 @@ func TestEgressVMsSpreadOverEveryConfiguredShard(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			counts := map[string]int{}
 			for i := range 4000 {
-				args := tt.e.cloneArgs("sbx-pool1-"+strconv.Itoa(i), key, "--from-dir", "/goldens/g1")
+				args := tt.e.cloneArgs("sbx-pool1-"+strconv.Itoa(i), key, 0, "--from-dir", "/goldens/g1")
 				j := slices.Index(args, tt.flag)
 				if j < 0 {
 					t.Fatalf("args %v carry no %s", args, tt.flag)
@@ -113,10 +113,10 @@ func TestNoBalloonReachesColdBootsOnly(t *testing.T) {
 	for _, noBalloon := range []bool{false, true} {
 		t.Run(strconv.FormatBool(noBalloon), func(t *testing.T) {
 			e := New("cocoon", nil, nil, false, noBalloon, "")
-			if got := slices.Contains(e.runColdArgs("sbx-1", key, "", false), "--no-balloon"); got != noBalloon {
+			if got := slices.Contains(e.runColdArgs("sbx-1", key, "", false, 0), "--no-balloon"); got != noBalloon {
 				t.Errorf("cold args carry --no-balloon = %v, want %v", got, noBalloon)
 			}
-			if slices.Contains(e.cloneArgs("sbx-1", key, "--from-dir", "/goldens/g1"), "--no-balloon") {
+			if slices.Contains(e.cloneArgs("sbx-1", key, 0, "--from-dir", "/goldens/g1"), "--no-balloon") {
 				t.Error("clone args carry --no-balloon; clones inherit it from the golden")
 			}
 		})
@@ -127,12 +127,12 @@ func TestWindowsReachesColdBootsOnly(t *testing.T) {
 	key := types.PoolKey{Template: "win:11", Net: types.NetNone, Size: types.SizeLarge}
 	e := newTestEngine()
 	for _, windows := range []bool{false, true} {
-		if got := slices.Contains(e.runColdArgs("sbx-1", key, "", windows), "--windows"); got != windows {
+		if got := slices.Contains(e.runColdArgs("sbx-1", key, "", windows, 0), "--windows"); got != windows {
 			t.Errorf("cold args carry --windows = %v, want %v", got, windows)
 		}
 	}
 	for _, args := range [][]string{
-		e.cloneArgs("sbx-1", key, "--from-dir", "/goldens/g1"),
+		e.cloneArgs("sbx-1", key, 0, "--from-dir", "/goldens/g1"),
 		e.restoreCmdArgs("sbx-1", "sbx-hib-1"),
 	} {
 		if slices.Contains(args, "--windows") {
@@ -144,16 +144,16 @@ func TestWindowsReachesColdBootsOnly(t *testing.T) {
 func TestColdArgsSizeTheDiskOnlyWhenAsked(t *testing.T) {
 	key := types.PoolKey{Template: "rt:24.04", Net: types.NetNone, Size: types.SizeSmall}
 	e := newTestEngine()
-	if args := e.runColdArgs("sbx-1", key, "", false); slices.Contains(args, "--storage") {
+	if args := e.runColdArgs("sbx-1", key, "", false, 0); slices.Contains(args, "--storage") {
 		t.Errorf("unsized cold args %v carry --storage, want cocoon's default disk", args)
 	}
 	for _, storage := range []string{"40G", "40Gi"} {
-		args := e.runColdArgs("sbx-1", key, storage, false)
+		args := e.runColdArgs("sbx-1", key, storage, false, 0)
 		if i := slices.Index(args, "--storage"); i < 0 || args[i+1] != storage {
 			t.Errorf("sized cold args %v, want --storage %s verbatim", args, storage)
 		}
 	}
-	if slices.Contains(e.cloneArgs("sbx-1", key, "--from-dir", "/goldens/g1"), "--storage") {
+	if slices.Contains(e.cloneArgs("sbx-1", key, 0, "--from-dir", "/goldens/g1"), "--storage") {
 		t.Error("clone args carry --storage; clones inherit the golden's disk")
 	}
 }

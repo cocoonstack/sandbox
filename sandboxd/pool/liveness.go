@@ -69,6 +69,7 @@ func (m *Manager) livenessOnce(ctx context.Context) {
 		}
 		recovering := m.recoverDown(ctx, watched, up)
 		m.evictDeadWarm(ctx, up).Wait()
+		m.settleCPUWeights(ctx, vms).Wait()
 		recovering.Wait()
 	}()
 }

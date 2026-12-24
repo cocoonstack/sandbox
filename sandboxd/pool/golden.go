@@ -73,7 +73,7 @@ func (m *Manager) buildGolden(ctx context.Context, p *pool) {
 func (m *Manager) buildGoldenSteps(ctx context.Context, v *configView, p *pool, name, snap, final, imageID string) error {
 	key := p.key
 	windows := m.isWindows(key.Template)
-	rec, err := m.eng.RunCold(ctx, name, key, v.poolStorage[key], windows)
+	rec, err := m.eng.RunCold(ctx, name, key, v.poolStorage[key], windows, 0)
 	if err != nil {
 		return err
 	}

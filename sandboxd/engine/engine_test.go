@@ -251,7 +251,7 @@ func TestAMemoryCommandGetsItsLongerTermGraceAndAColdBootTheCommandOne(t *testin
 			return err
 		}, "exit status 3"},
 		{"clone", func(ctx context.Context, e *Engine) error {
-			_, err := e.Clone(ctx, "dir", "vm", types.PoolKey{})
+			_, err := e.Clone(ctx, "dir", "vm", types.PoolKey{}, 0)
 			return err
 		}, "exit status 3"},
 		{"hibernate", func(ctx context.Context, e *Engine) error {
@@ -265,11 +265,11 @@ func TestAMemoryCommandGetsItsLongerTermGraceAndAColdBootTheCommandOne(t *testin
 			return err
 		}, "exit status 3"},
 		{"migrate receive", func(ctx context.Context, e *Engine) error {
-			_, err := e.MigrateReceive(ctx, "dir", "vm", types.PoolKey{})
+			_, err := e.MigrateReceive(ctx, "dir", "vm", types.PoolKey{}, 0)
 			return err
 		}, "exit status 3"},
 		{"cold boot", func(ctx context.Context, e *Engine) error {
-			_, err := e.RunCold(ctx, "vm", types.PoolKey{}, "", false)
+			_, err := e.RunCold(ctx, "vm", types.PoolKey{}, "", false, 0)
 			return err
 		}, "signal: killed"},
 	} {

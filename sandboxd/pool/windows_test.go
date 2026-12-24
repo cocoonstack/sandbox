@@ -62,7 +62,7 @@ func TestGoldenStampStaysAdoptableForTemplatesOutsideTheWindowsList(t *testing.T
 func TestColdClaimOfAWindowsTemplateBootsWindowsAndRefusesASmallSize(t *testing.T) {
 	eng := newFakeEngine()
 	m := windowsManager(t, eng, config.PoolSpec{PoolKey: winKey, Warm: 1, Egress: interceptPolicy()})
-	sb, err := m.provisionCold(t.Context(), winKey)
+	sb, err := m.provisionCold(t.Context(), winKey, 0)
 	if err != nil {
 		t.Fatalf("cold provision: %v", err)
 	}

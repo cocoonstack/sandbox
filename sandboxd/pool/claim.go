@@ -23,11 +23,12 @@ type ClaimOptions struct {
 	Env             types.Env
 	// EgressClass is the tenant's egress class as its token resolved for this request.
 	EgressClass string
+	CPUWeight   int
 }
 
 func (o ClaimOptions) apply(sb *types.Sandbox) {
 	sb.Tenant, sb.ClaimRef, sb.Metadata, sb.OnExpire, sb.NoEgress = o.Tenant, o.ClaimRef, o.Metadata, o.OnExpire.Or(""), o.NoEgress
-	sb.EgressClass = o.EgressClass
+	sb.EgressClass, sb.CPUWeight = o.EgressClass, o.CPUWeight
 	sb.SetEnv(o.Env)
 }
 
@@ -62,6 +63,9 @@ func (m *Manager) ClaimWarm(ctx context.Context, key types.PoolKey, o ClaimOptio
 	if err == nil {
 		m.counters.claimsWarm.Add(1)
 		m.counters.claimWarmLatency.observe(time.Since(start))
+		if o.CPUWeight != 0 {
+			go m.settleCPUWeight(context.WithoutCancel(ctx), sb)
+		}
 	}
 	return out, err
 }
@@ -84,7 +88,7 @@ func (m *Manager) ClaimProvision(ctx context.Context, key types.PoolKey, o Claim
 		golden.release()
 		return nil, ErrUnknownTemplate
 	}
-	sb, err := m.provisionResolved(ctx, key, golden)
+	sb, err := m.provisionResolved(ctx, key, golden, o.CPUWeight)
 	golden.release()
 	if err != nil {
 		return nil, err
@@ -425,6 +429,11 @@ func (m *Manager) admitOptions(ctx context.Context, key types.PoolKey, o ClaimOp
 	}
 	if err := m.checkEnv(o.Env); err != nil {
 		return nil, nil, nil, err
+	}
+	if o.CPUWeight != 0 {
+		if err := m.checkCPUWeightSupport(ctx); err != nil {
+			return nil, nil, nil, err
+		}
 	}
 	volumeSpecs, err := m.resolveVolumes(ctx, o.Tenant, o.Volumes)
 	if err != nil {

@@ -47,15 +47,15 @@ func newFakeEngine(dir string) *fakeEngine {
 
 func (f *fakeEngine) CheckLiveVolumeSupport(context.Context) error { return nil }
 
-func (f *fakeEngine) Clone(_ context.Context, _, name string, _ types.PoolKey) (types.VMRecord, error) {
+func (f *fakeEngine) Clone(_ context.Context, _, name string, _ types.PoolKey, _ int) (types.VMRecord, error) {
 	return f.createRecord(name)
 }
 
-func (f *fakeEngine) CloneSnap(_ context.Context, _, name string, _ types.PoolKey) (types.VMRecord, error) {
+func (f *fakeEngine) CloneSnap(_ context.Context, _, name string, _ types.PoolKey, _ int) (types.VMRecord, error) {
 	return f.createRecord(name)
 }
 
-func (f *fakeEngine) RunCold(_ context.Context, name string, _ types.PoolKey, _ string, _ bool) (types.VMRecord, error) {
+func (f *fakeEngine) RunCold(_ context.Context, name string, _ types.PoolKey, _ string, _ bool, _ int) (types.VMRecord, error) {
 	return f.createRecord(name)
 }
 
@@ -84,6 +84,14 @@ func (f *fakeEngine) CheckResizeSupport(context.Context) error {
 
 func (f *fakeEngine) Resize(_ context.Context, name string, _ types.SizeSpec, _ string) error {
 	return fmt.Errorf("fakeEngine cannot resize %s", name)
+}
+
+func (f *fakeEngine) CheckCPUWeightSupport(context.Context) error {
+	return errors.New("the e2e engine sets no cpu weight")
+}
+
+func (f *fakeEngine) SetCPUWeight(_ context.Context, name string, _ int) error {
+	return fmt.Errorf("fakeEngine cannot set the cpu weight of %s", name)
 }
 
 func (f *fakeEngine) Stop(ctx context.Context, name string) error {
@@ -164,7 +172,7 @@ func (f *fakeEngine) MigrateCapture(context.Context, string, string, bool) (type
 	return types.MigrateRound{}, errors.New("the e2e engine does not migrate")
 }
 
-func (f *fakeEngine) MigrateReceive(context.Context, string, string, types.PoolKey) (types.VMRecord, error) {
+func (f *fakeEngine) MigrateReceive(context.Context, string, string, types.PoolKey, int) (types.VMRecord, error) {
 	return types.VMRecord{}, errors.New("the e2e engine does not migrate")
 }
 

@@ -2462,6 +2462,80 @@ func TestEgressLimitVerbIsRootOnlyAndPassesTheDecodedLimit(t *testing.T) {
 	}
 }
 
+func TestCPUWeightVerbIsRootOnlyAndPassesTheWeight(t *testing.T) {
+	var calls, gotWeight int
+	var gotID string
+	var failWith error
+	mgr := &fakeManager{setCPUWeight: func(id string, weight int) error {
+		calls++
+		gotID, gotWeight = id, weight
+		return failWith
+	}}
+	ts := newTenantTestServer(t, "sekret", []tenants.TenantSpec{{Name: "acme", Token: "acme-tok"}}, mgr, nil)
+	for _, tt := range []struct {
+		name, token, body string
+		failWith          error
+		want              int
+		wantCalls         int
+		wantWeight        int
+	}{
+		{"root sets a weight", "sekret", `{"cpu_weight": 500}`, nil, http.StatusNoContent, 1, 500},
+		{"root sets the highest weight", "sekret", `{"cpu_weight": 10000}`, nil, http.StatusNoContent, 1, 10000},
+		{"root restores the default", "sekret", `{}`, nil, http.StatusNoContent, 1, 0},
+		{"tenant token", "acme-tok", `{"cpu_weight": 500}`, nil, http.StatusForbidden, 0, 0},
+		{"sandbox token", "tok", `{"cpu_weight": 500}`, nil, http.StatusUnauthorized, 0, 0},
+		{"no token", "", `{"cpu_weight": 500}`, nil, http.StatusUnauthorized, 0, 0},
+		{"unknown field", "sekret", `{"weight": 500}`, nil, http.StatusBadRequest, 0, 0},
+		{"negative", "sekret", `{"cpu_weight": -1}`, nil, http.StatusBadRequest, 0, 0},
+		{"above the range", "sekret", `{"cpu_weight": 10001}`, nil, http.StatusBadRequest, 0, 0},
+		{"unknown sandbox", "sekret", `{"cpu_weight": 500}`, pool.ErrUnknownSandbox, http.StatusNotFound, 1, 500},
+		{"older cocoon", "sekret", `{"cpu_weight": 500}`, pool.ErrNoCPUWeight, http.StatusConflict, 1, 500},
+		{"evacuating sandbox", "sekret", `{"cpu_weight": 500}`, pool.ErrEvacuating, http.StatusServiceUnavailable, 1, 500},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			calls, gotID, gotWeight, failWith = 0, "", 0, tt.failWith
+			code := statusOf(t, http.MethodPut, ts.URL+"/v1/sandboxes/sb_1/cpu-weight", tt.token, tt.body)
+			if code != tt.want || calls != tt.wantCalls {
+				t.Fatalf("status %d with %d manager calls, want %d with %d", code, calls, tt.want, tt.wantCalls)
+			}
+			if tt.wantCalls > 0 && (gotID != "sb_1" || gotWeight != tt.wantWeight) {
+				t.Errorf("manager got %q %d, want sb_1 %d", gotID, gotWeight, tt.wantWeight)
+			}
+		})
+	}
+}
+
+func TestClaimTakesACPUWeightFromTheRootAlone(t *testing.T) {
+	for _, tt := range []struct {
+		name, root, token, weight string
+		want                      int
+		wantWeight                int
+	}{
+		{"root", rootToken, rootToken, "500", http.StatusOK, 500},
+		{"open server", "", "", "500", http.StatusOK, 500},
+		{"operator", rootToken, operatorToken, "500", http.StatusForbidden, 0},
+		{"tenant", rootToken, tenantToken, "500", http.StatusForbidden, 0},
+		{"tenant without a weight", rootToken, tenantToken, "0", http.StatusOK, 0},
+		{"negative", rootToken, rootToken, "-1", http.StatusBadRequest, 0},
+		{"above the range", rootToken, rootToken, "10001", http.StatusBadRequest, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			mgr := &fakeManager{tenants: []tenants.TenantSpec{{Name: "acme", Token: tenantToken}}}
+			srv := New(tt.root, "node:7777", mgr, &fakeDialer{}, nil, nil, nil, nil)
+			srv.SetTokens(operatorToken, "", "")
+			ts := httptest.NewServer(srv.Handler())
+			defer ts.Close()
+			code := statusOf(t, http.MethodPost, ts.URL+"/v1/claim", tt.token, `{"template":"rt:24.04","cpu_weight":`+tt.weight+`}`)
+			if code != tt.want || mgr.gotCPUWeight != tt.wantWeight {
+				t.Errorf("status %d with weight %d, want %d with %d", code, mgr.gotCPUWeight, tt.want, tt.wantWeight)
+			}
+			if claims := mgr.warmCalls + mgr.provisionCalls; (claims > 0) != (tt.want == http.StatusOK) {
+				t.Errorf("manager calls %d at status %d", claims, code)
+			}
+		})
+	}
+}
+
 func TestAllStatsAnswersUnavailableWhenTheListingFails(t *testing.T) {
 	mgr := &fakeManager{allStats: func(context.Context) ([]pool.SandboxStats, error) {
 		return nil, errors.New("cocoon vm list: exit 1")
@@ -2600,6 +2674,7 @@ type fakeManager struct {
 	setInstanceMetadata func(id string, doc []byte) error
 	setTun              func(id string, enabled *bool, profile *string) error
 	setEgressLimit      func(id string, l types.EgressLimit) error
+	setCPUWeight        func(id string, weight int) error
 	setBalloon          func(id, target string) (types.VMBalloon, error)
 	infoPools           []pool.PoolInfo
 	infoTemplates       []pool.TemplateInfo
@@ -2622,6 +2697,7 @@ type fakeManager struct {
 	gotWarmVolumes     []types.Volume
 	gotRequirePromoted bool
 	gotNoEgress        bool
+	gotCPUWeight       int
 	netRoute           types.NetRoute
 	warmCalls          int
 	provisionCalls     int
@@ -2944,6 +3020,13 @@ func (f *fakeManager) SetEgressLimit(_ context.Context, id string, l types.Egres
 	return f.setEgressLimit(id, l)
 }
 
+func (f *fakeManager) SetCPUWeight(_ context.Context, id string, weight int) error {
+	if f.setCPUWeight == nil {
+		return nil
+	}
+	return f.setCPUWeight(id, weight)
+}
+
 func (f *fakeManager) Resize(context.Context, string, types.Size) error { return nil }
 
 func (f *fakeManager) SetBalloon(_ context.Context, id, target string) (types.VMBalloon, error) {
@@ -3110,6 +3193,7 @@ func (f *fakeManager) record(o pool.ClaimOptions) {
 	f.gotEnv = o.Env
 	f.gotOnExpire = o.OnExpire
 	f.gotNoEgress = o.NoEgress
+	f.gotCPUWeight = o.CPUWeight
 }
 
 type fakeDialer struct {

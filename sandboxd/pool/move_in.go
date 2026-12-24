@@ -95,7 +95,7 @@ func (m *Manager) CommitMove(ctx context.Context, id string, claim []byte, epoch
 		return fmt.Errorf("%w: the claim record does not decode as %s", ErrNotMovable, id)
 	}
 	name := vmName(sb.Key)
-	rec, err := m.eng.MigrateReceive(ctx, m.moveDir(id), name, sb.Key)
+	rec, err := m.eng.MigrateReceive(ctx, m.moveDir(id), name, sb.Key, sb.CPUWeight)
 	if err != nil {
 		m.removeStaleVM(ctx, name, types.VMRecord{State: vmStateCreating})
 		return fmt.Errorf("move %s: receive: %w", id, err)

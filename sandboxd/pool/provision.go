@@ -13,25 +13,25 @@ import (
 
 type vmProvisioner func(name string) (types.VMRecord, error)
 
-func (m *Manager) provisionResolved(ctx context.Context, key types.PoolKey, g goldenResolution) (*types.Sandbox, error) {
+func (m *Manager) provisionResolved(ctx context.Context, key types.PoolKey, g goldenResolution, cpuWeight int) (*types.Sandbox, error) {
 	switch {
 	case g.held == nil && g.dir == "":
-		return m.provisionCold(ctx, key)
+		return m.provisionCold(ctx, key, cpuWeight)
 	case g.held == nil:
-		return m.provisionAged(ctx, key, g.dir)
+		return m.provisionAged(ctx, key, g.dir, cpuWeight)
 	}
 	return m.provisionVM(ctx, key, claimProbeTimeout, func(name string) (types.VMRecord, error) {
 		g.held.goldenUse.RLock()
-		rec, err := m.eng.Clone(ctx, g.dir, name, key)
+		rec, err := m.eng.Clone(ctx, g.dir, name, key, cpuWeight)
 		g.held.goldenUse.RUnlock()
 		m.noteClaimClone(ctx, g, err)
 		return rec, err
 	})
 }
 
-func (m *Manager) provisionAged(ctx context.Context, key types.PoolKey, dir string) (*types.Sandbox, error) {
+func (m *Manager) provisionAged(ctx context.Context, key types.PoolKey, dir string, cpuWeight int) (*types.Sandbox, error) {
 	return m.provisionVM(ctx, key, wakeProbeTimeout, func(name string) (types.VMRecord, error) {
-		return m.eng.Clone(ctx, dir, name, key)
+		return m.eng.Clone(ctx, dir, name, key, cpuWeight)
 	})
 }
 
@@ -46,13 +46,13 @@ func (m *Manager) noteClaimClone(ctx context.Context, g goldenResolution, err er
 	}
 }
 
-func (m *Manager) provisionCold(ctx context.Context, key types.PoolKey) (*types.Sandbox, error) {
+func (m *Manager) provisionCold(ctx context.Context, key types.PoolKey, cpuWeight int) (*types.Sandbox, error) {
 	if err := m.windowsSizeErr(key); err != nil {
 		return nil, err
 	}
 	windows := m.isWindows(key.Template)
 	sb, err := m.provisionVM(ctx, key, coldProbeTimeout, func(name string) (types.VMRecord, error) {
-		return m.eng.RunCold(ctx, name, key, m.view.Load().poolStorage[key], windows)
+		return m.eng.RunCold(ctx, name, key, m.view.Load().poolStorage[key], windows, cpuWeight)
 	})
 	if err != nil {
 		return nil, err

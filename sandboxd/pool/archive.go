@@ -320,7 +320,8 @@ func (m *Manager) handOffForRoom(ctx context.Context, sb *types.Sandbox) bool {
 }
 
 func (m *Manager) cloneArchive(ctx context.Context, sb *types.Sandbox, dir string) (built *types.Sandbox, coldBoot bool, err error) {
-	clone := func(name string) (types.VMRecord, error) { return m.eng.Clone(ctx, dir, name, sb.Key) }
+	weight := m.cpuWeight(sb)
+	clone := func(name string) (types.VMRecord, error) { return m.eng.Clone(ctx, dir, name, sb.Key, weight) }
 	var sock string
 	for range wakeRestoreTries {
 		if built != nil {

@@ -35,7 +35,7 @@ func TestMigrateCallsBuildCocoonsArgsAndParseItsJSON(t *testing.T) {
 		t.Errorf("round = %+v, want %+v", round, want)
 	}
 	for _, key := range []types.PoolKey{none, egress} {
-		rec, receiveErr := e.MigrateReceive(t.Context(), "/xfer/s1", "sbx-1", key)
+		rec, receiveErr := e.MigrateReceive(t.Context(), "/xfer/s1", "sbx-1", key, 0)
 		if receiveErr != nil || rec.VsockSocket != "/run/sbx-1/vsock.sock" || rec.Config.Name != "sbx-1" {
 			t.Fatalf("receive on %s = %+v, %v", key.Net, rec, receiveErr)
 		}
@@ -61,7 +61,7 @@ func TestMigrateCallsSurfaceCocoonsStderr(t *testing.T) {
 	fakeCocoon(t, "#!/bin/sh\necho 'Error: capture refused: run dir has no reflink' >&2\nexit 1\n")
 	e := newTestEngine()
 	_, captureErr := e.MigrateCapture(t.Context(), "sbx-1", "", false)
-	_, receiveErr := e.MigrateReceive(t.Context(), "/xfer/s1", "sbx-1", types.PoolKey{Net: types.NetNone})
+	_, receiveErr := e.MigrateReceive(t.Context(), "/xfer/s1", "sbx-1", types.PoolKey{Net: types.NetNone}, 0)
 	abortErr := e.MigrateAbort(t.Context(), "sbx-1", "s1")
 	for name, err := range map[string]error{"capture": captureErr, "receive": receiveErr, "abort": abortErr} {
 		if err == nil || !strings.Contains(err.Error(), "cocoon vm migrate") || !strings.Contains(err.Error(), "run dir has no reflink") {
@@ -82,10 +82,10 @@ func TestMigrateReceiveLeavesTheOndemandRestoreModeToCocoon(t *testing.T) {
 	key := types.PoolKey{Template: "rt:24.04", Net: types.NetNone, Size: types.SizeSmall}
 	for _, mode := range []types.RestoreMode{types.RestoreOnDemand, types.RestoreCopy} {
 		e := New("cocoon", nil, nil, false, false, mode)
-		if _, err := e.MigrateReceive(t.Context(), "/xfer/s1", "sbx-1", key); err != nil {
+		if _, err := e.MigrateReceive(t.Context(), "/xfer/s1", "sbx-1", key, 0); err != nil {
 			t.Fatalf("receive under %s: %v", mode, err)
 		}
-		_, _ = e.Clone(t.Context(), "/golden", "sbx-2", key)
+		_, _ = e.Clone(t.Context(), "/golden", "sbx-2", key, 0)
 	}
 	calls := cocoonCalls()
 	receive := "vm migrate receive --from-dir /xfer/s1 --name sbx-1 --pull --output json --no-direct-io=false"

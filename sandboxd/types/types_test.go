@@ -47,6 +47,14 @@ func TestValidateSizes(t *testing.T) {
 	}
 }
 
+func TestValidateCPUWeightKeepsTheKernelsRangeAndZero(t *testing.T) {
+	for weight, ok := range map[int]bool{-1: false, 0: true, 1: true, 10000: true, 10001: false} {
+		if err := ValidateCPUWeight(weight); (err == nil) != ok {
+			t.Errorf("ValidateCPUWeight(%d) = %v, want ok=%v", weight, err, ok)
+		}
+	}
+}
+
 func TestXLargeSpecIsFourCPUsAndEightGiB(t *testing.T) {
 	spec, ok := SizeXLarge.Spec()
 	if !ok || spec.CPU != 4 || spec.Memory != "8G" {

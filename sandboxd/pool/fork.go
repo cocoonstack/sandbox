@@ -35,7 +35,8 @@ func (m *Manager) Fork(ctx context.Context, id string, cred Cred, count int, ttl
 	// A started fork must finish even if the caller hangs up.
 	ctx = context.WithoutCancel(ctx)
 
-	children, inherited, err := m.forkClones(ctx, sb, count)
+	weight := m.cpuWeight(sb)
+	children, inherited, err := m.forkClones(ctx, sb, count, weight)
 	if err != nil {
 		return nil, fmt.Errorf("fork %s: %w", sb.ID, err)
 	}
@@ -46,7 +47,7 @@ func (m *Manager) Fork(ctx context.Context, id string, cred Cred, count int, ttl
 		c.Tenant, c.EgressClass = sb.Tenant, sb.EgressClass
 		c.PolicySource = sb.PolicySource
 		c.NoEgress = sb.NoEgress
-		c.TunOff, c.TunProfile, c.EgressLimit = tunOff, tunProfile, limit
+		c.TunOff, c.TunProfile, c.EgressLimit, c.CPUWeight = tunOff, tunProfile, limit, weight
 		c.Metadata = sb.Metadata
 		c.OnExpire = onExpire.Or(parentExpire)
 	}
@@ -64,8 +65,8 @@ func (m *Manager) Fork(ctx context.Context, id string, cred Cred, count int, ttl
 }
 
 // forkClones clones a running source from a fresh snapshot, a hibernated one from an export; inherited reports a captured guest env file.
-func (m *Manager) forkClones(ctx context.Context, sb *types.Sandbox, count int) (children []*types.Sandbox, inherited bool, err error) {
-	create, cleanup, probe, inherited, err := m.forkSource(ctx, sb)
+func (m *Manager) forkClones(ctx context.Context, sb *types.Sandbox, count, cpuWeight int) (children []*types.Sandbox, inherited bool, err error) {
+	create, cleanup, probe, inherited, err := m.forkSource(ctx, sb, cpuWeight)
 	if err != nil {
 		return nil, false, err
 	}
@@ -75,7 +76,7 @@ func (m *Manager) forkClones(ctx context.Context, sb *types.Sandbox, count int) 
 }
 
 // forkSource captures the fork source under the transition lock, against a racing hibernate.
-func (m *Manager) forkSource(ctx context.Context, sb *types.Sandbox) (create vmProvisioner, cleanup func(), probe time.Duration, inherited bool, err error) {
+func (m *Manager) forkSource(ctx context.Context, sb *types.Sandbox, cpuWeight int) (create vmProvisioner, cleanup func(), probe time.Duration, inherited bool, err error) {
 	if err = m.lockTransition(sb); err != nil {
 		return nil, nil, 0, false, err
 	}
@@ -92,7 +93,7 @@ func (m *Manager) forkSource(ctx context.Context, sb *types.Sandbox) (create vmP
 		if snapErr != nil {
 			return nil, nil, 0, false, snapErr
 		}
-		return func(name string) (types.VMRecord, error) { return m.eng.CloneSnap(ctx, snap, name, sb.Key) },
+		return func(name string) (types.VMRecord, error) { return m.eng.CloneSnap(ctx, snap, name, sb.Key, cpuWeight) },
 			drop, claimProbeTimeout, inherited, nil
 	}
 	dir, err := os.MkdirTemp(m.dataDir, "fork-")
@@ -103,6 +104,6 @@ func (m *Manager) forkSource(ctx context.Context, sb *types.Sandbox) (create vmP
 		_ = os.RemoveAll(dir)
 		return nil, nil, 0, false, err
 	}
-	return func(name string) (types.VMRecord, error) { return m.eng.Clone(ctx, dir, name, sb.Key) },
+	return func(name string) (types.VMRecord, error) { return m.eng.Clone(ctx, dir, name, sb.Key, cpuWeight) },
 		func() { _ = os.RemoveAll(dir) }, wakeProbeTimeout, inherited, nil
 }
