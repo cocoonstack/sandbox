@@ -1549,26 +1549,29 @@ hibernate, checkpoint, fork, promote or replica capture of the running VM that
 starts at that moment. After 2 minutes of that wait the call answers 500, and the
 node holds the change. A caller that hangs up does not stop a journaled change.
 
+At its periodic VM list the node sets a running claim's VM back to the claim's
+weight, the default included, so a weight set on the VM outside this API does not
+stay.
+
 Upgrade every node before the first use. A node without this field answers a
 claim that carries it 400, after a redirect too, and drops the weight of a claim
 it receives by a live move or an adoption. After a rollback to such a node and a
-new upgrade, set the weights again: the old node drops the field from its journal,
-and cocoon keeps the VM's weight.
+new upgrade the VMs return to the default at the first VM list, because the old node
+dropped the field from its journal; set the weights again.
 
 204 on success; 400 an unknown field or a weight outside the range; 404 unknown
 id, or a claim released or moved away during the call; 409 cocoon is below v0.8.5
 (sandboxd reads cocoon's version once, so a cocoon upgraded in place takes a
 sandboxd restart); 503 `sandbox moving to another node; retry` while a live move
 pauses the claim for its final round; 500 the claims journal could not be written
-(nothing changed), or the claim's row could not be rewritten or cocoon failed or
-took over 2 minutes (the node holds the change; resend the same body. A weight
-other than 0 also reaches the VM at a later periodic VM list of the node; a failed
-return to 0 needs the resend); 503 the archive registry is down for an archived
-claim or a hibernated one with a replica under `archive_failover`: the node already
-holds the change, and a resend of the same body replaces the row; 503 `sandbox
-changed while the call waited; retry` for such a hibernated claim when a
-[resize](#post-v1sandboxesidresize) ran while the call waited (the node holds the
-change).
+(the claim keeps its old weight), or the claim's row could not be rewritten or cocoon
+failed or took over 2 minutes (the node holds the change; resend the same body. A
+running claim's VM also takes the weight at a later periodic VM list of the node);
+503 the archive registry is down for an archived claim or a hibernated one with a
+replica under `archive_failover`: the node already holds the change, and a resend of
+the same body replaces the row; 503 `sandbox changed while the call waited; retry`
+for such a hibernated claim when a [resize](#post-v1sandboxesidresize) ran while the
+call waited (the node holds the change).
 
 ## GET /metrics
 

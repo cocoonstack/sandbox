@@ -2509,27 +2509,29 @@ func TestCPUWeightVerbIsRootOnlyAndPassesTheWeight(t *testing.T) {
 
 func TestClaimTakesACPUWeightFromTheRootAlone(t *testing.T) {
 	for _, tt := range []struct {
-		name, root, token, weight string
-		want                      int
-		wantWeight                int
+		name, token, weight string
+		want                int
+		wantWeight          int
 	}{
-		{"root", rootToken, rootToken, "500", http.StatusOK, 500},
-		{"lowest", rootToken, rootToken, "1", http.StatusOK, 1},
-		{"highest", rootToken, rootToken, "10000", http.StatusOK, 10000},
-		{"zero", rootToken, rootToken, "0", http.StatusOK, 0},
-		{"open server", "", "", "500", http.StatusOK, 500},
-		{"operator", rootToken, operatorToken, "500", http.StatusForbidden, 0},
-		{"tenant", rootToken, tenantToken, "500", http.StatusForbidden, 0},
-		{"tenant without a weight", rootToken, tenantToken, "0", http.StatusOK, 0},
-		{"negative", rootToken, rootToken, "-1", http.StatusBadRequest, 0},
-		{"above the range", rootToken, rootToken, "10001", http.StatusBadRequest, 0},
+		{"root", rootToken, "500", http.StatusOK, 500},
+		{"lowest", rootToken, "1", http.StatusOK, 1},
+		{"highest", rootToken, "10000", http.StatusOK, 10000},
+		{"zero", rootToken, "0", http.StatusOK, 0},
+		{"open server", "", "500", http.StatusOK, 500},
+		{"operator", operatorToken, "500", http.StatusForbidden, 0},
+		{"tenant", tenantToken, "500", http.StatusForbidden, 0},
+		{"tenant without a weight", tenantToken, "0", http.StatusOK, 0},
+		{"negative", rootToken, "-1", http.StatusBadRequest, 0},
+		{"above the range", rootToken, "10001", http.StatusBadRequest, 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			mgr := &fakeManager{tenants: []tenants.TenantSpec{{Name: "acme", Token: tenantToken}}}
-			srv := New(tt.root, "node:7777", mgr, &fakeDialer{}, nil, nil, nil, nil)
-			srv.SetTokens(operatorToken, "", "")
-			ts := httptest.NewServer(srv.Handler())
-			defer ts.Close()
+			mgr := &fakeManager{}
+			var ts *httptest.Server
+			if tt.token == "" {
+				ts = newTestServer(t, "", mgr, nil)
+			} else {
+				ts = newOperatorTestServer(t, operatorToken, mgr, nil)
+			}
 			code := statusOf(t, http.MethodPost, ts.URL+"/v1/claim", tt.token, `{"template":"rt:24.04","cpu_weight":`+tt.weight+`}`)
 			if code != tt.want || mgr.gotCPUWeight != tt.wantWeight {
 				t.Errorf("status %d with weight %d, want %d with %d", code, mgr.gotCPUWeight, tt.want, tt.wantWeight)

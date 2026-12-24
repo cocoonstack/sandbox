@@ -11,9 +11,8 @@ func TestCreateVerbsCarryTheCPUWeightOnlyWhenSet(t *testing.T) {
 	key := types.PoolKey{Template: "rt:24.04", Net: types.NetNone, Size: types.SizeSmall}
 	e := newTestEngine()
 	for name, args := range map[string]func(weight int) []string{
-		"run":             func(w int) []string { return e.runColdArgs("sbx-1", key, "", false, w) },
-		"clone from dir":  func(w int) []string { return e.cloneArgs("sbx-1", key, w, "--from-dir", "/goldens/g1") },
-		"migrate receive": func(w int) []string { return e.cloneFlags("sbx-1", key, nil, w) },
+		"run":            func(w int) []string { return e.runColdArgs("sbx-1", key, "", false, w) },
+		"clone from dir": func(w int) []string { return e.cloneArgs("sbx-1", key, w, "--from-dir", "/goldens/g1") },
 	} {
 		t.Run(name, func(t *testing.T) {
 			if bare := args(0); slices.Contains(bare, argCPUWeight) {

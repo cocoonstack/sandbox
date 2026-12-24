@@ -102,7 +102,7 @@ func (m *Manager) settleCPUWeights(ctx context.Context, vms []types.VMRecord) *s
 	m.mu.Lock()
 	for _, vm := range vms {
 		sb := m.claimedVMs[vm.Config.Name]
-		if sb != nil && sb.CPUWeight != 0 && sb.CPUWeight != vm.Config.CPUWeight && m.vmSettledLocked(sb) {
+		if sb != nil && sb.CPUWeight != vm.Config.CPUWeight && m.vmSettledLocked(sb) {
 			off = append(off, sb.ID)
 		}
 	}

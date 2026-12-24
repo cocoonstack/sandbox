@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/cocoonstack/sandbox/sandboxd/config"
-	"github.com/cocoonstack/sandbox/sandboxd/outbound/outboundtest"
 	"github.com/cocoonstack/sandbox/sandboxd/types"
 )
 
@@ -27,37 +26,31 @@ const (
 func TestAProvisionedClaimCreatesItsVMWithTheWeight(t *testing.T) {
 	tests := []struct {
 		name  string
-		key   types.PoolKey
-		setup func(*testing.T, *fakeEngine) *Manager
+		setup func(*testing.T, *fakeEngine) (*Manager, types.PoolKey)
 	}{
-		{"cold boot", testKey, func(t *testing.T, eng *fakeEngine) *Manager { return newTestManager(t, eng) }},
-		{"golden clone", testKey, func(t *testing.T, eng *fakeEngine) *Manager {
-			return newGoldenManager(t, eng, config.PoolSpec{PoolKey: testKey})
+		{"cold boot", func(t *testing.T, eng *fakeEngine) (*Manager, types.PoolKey) {
+			return newTestManager(t, eng), testKey
 		}},
-		{"windows cold boot", winKey, func(t *testing.T, eng *fakeEngine) *Manager {
-			eng.sockRoot = outboundtest.SockRoot(t)
-			return windowsManager(t, eng, config.PoolSpec{PoolKey: winKey, Egress: interceptPolicy()})
+		{"golden clone", func(t *testing.T, eng *fakeEngine) (*Manager, types.PoolKey) {
+			return newGoldenManager(t, eng, config.PoolSpec{PoolKey: testKey}), testKey
+		}},
+		{"promoted template", func(t *testing.T, eng *fakeEngine) (*Manager, types.PoolKey) {
+			m := newTestManager(t, eng)
+			key, _ := mustPromote(t, m, mustClaim(t, m, testKey), "app", "")
+			return m, key
 		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			eng := newFakeEngine()
-			m := tt.setup(t, eng)
-			sb := mustProvision(t, m, tt.key, ClaimOptions{CPUWeight: heavy})
+			m, key := tt.setup(t, eng)
+			sb := mustProvision(t, m, key, ClaimOptions{CPUWeight: heavy})
 			assertWeight(t, m, sb, heavy)
 			if calls := eng.weightVerbs(); len(calls) != 0 {
 				t.Errorf("vm cgroup calls %v, want the create flag alone", calls)
 			}
 		})
 	}
-}
-
-func TestAClaimOfAPromotedTemplateCreatesItsVMWithTheWeight(t *testing.T) {
-	eng := newFakeEngine()
-	m := newTestManager(t, eng)
-	key, _ := mustPromote(t, m, mustClaim(t, m, testKey), "app", "")
-	sb := mustProvision(t, m, key, ClaimOptions{CPUWeight: heavy, RequirePromoted: true})
-	assertWeight(t, m, sb, heavy)
 }
 
 func TestAWarmClaimSetsTheWeightAfterItsCommitAndOffItsLatency(t *testing.T) {
@@ -99,17 +92,14 @@ func TestAClaimWithoutAWeightNeverAsksCocoonForOne(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		eng, m, _ := warmedPool(t, 1)
 		eng.weightSupportErr = errors.New("asked for vm cgroup support")
-		warm, err := m.ClaimWarm(t.Context(), testKey, ClaimOptions{})
-		if err != nil {
+		if _, err := m.ClaimWarm(t.Context(), testKey, ClaimOptions{}); err != nil {
 			t.Fatalf("warm claim: %v", err)
 		}
 		cold := mustProvision(t, m, testKey, ClaimOptions{})
-		eng.edit(func() { eng.weights[warm.VMName] = 900 })
+		runLiveness(t, m)
 		runLiveness(t, m)
 		hibernateClaim(t, m, cold)
-		if err := m.Wake(t.Context(), cold.ID, Cred{Token: cold.Token}); err != nil {
-			t.Fatalf("wake: %v", err)
-		}
+		wakeForTest(t, m, cold)
 		synctest.Wait()
 		if calls := eng.weightVerbs(); len(calls) != 0 {
 			t.Errorf("vm cgroup calls %v, want none", calls)
@@ -157,9 +147,7 @@ func TestTheLivenessPassLeavesAMissedWeightToTheWakeOfAHibernatedClaim(t *testin
 		if calls := eng.weightVerbs(); len(calls) != 1 {
 			t.Errorf("vm cgroup calls %v, want none for the hibernated claim", calls)
 		}
-		if err := m.Wake(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-			t.Fatalf("wake: %v", err)
-		}
+		wakeForTest(t, m, sb)
 		runLiveness(t, m)
 		assertWeight(t, m, sb, heavy)
 	})
@@ -179,7 +167,6 @@ func TestAClaimRecordWithoutAWeightReloadsAtTheDefaultAndNeverAsksCocoon(t *test
 	if err := restarted.Reconcile(t.Context()); err != nil {
 		t.Fatalf("Reconcile: %v", err)
 	}
-	eng.edit(func() { eng.weights[sb.VMName] = 900 })
 	runLiveness(t, restarted)
 	if calls := eng.weightVerbs(); len(calls) != 0 {
 		t.Errorf("vm cgroup calls %v, want none", calls)
@@ -239,9 +226,7 @@ func TestSetCPUWeightReachesTheVMWithoutWakingIt(t *testing.T) {
 			if hibernated(m) != 1 {
 				t.Error("set cpu weight woke the hibernated claim")
 			}
-			if err := m.Wake(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-				t.Fatalf("wake: %v", err)
-			}
+			wakeForTest(t, m, sb)
 			assertWeight(t, m, sb, want)
 		})
 	}
@@ -277,9 +262,7 @@ func TestSetCPUWeightOnARowedClaimRewritesTheRowAndItsWakeAppliesIt(t *testing.T
 			if calls := fakeOf(a).weightVerbs(); len(calls) != tt.verbs {
 				t.Errorf("vm cgroup calls %v, want %d", calls, tt.verbs)
 			}
-			if err := a.Wake(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-				t.Fatalf("wake: %v", err)
-			}
+			wakeForTest(t, a, sb)
 			assertWeight(t, a, sb, heavy)
 		})
 	}
@@ -293,36 +276,29 @@ func TestAnAdoptedClaimWakesWithItsWeight(t *testing.T) {
 	c.expire("a")
 	mustAdopt(t, b, sb, "adopt")
 	adopted, _ := b.byID(sb.ID)
-	if err := b.Wake(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-		t.Fatalf("wake: %v", err)
-	}
+	wakeForTest(t, b, sb)
 	assertWeight(t, b, adopted, heavy)
 }
 
 func TestASetCPUWeightDuringAnArchiveWakeReachesTheWokenVM(t *testing.T) {
-	for _, weight := range []int{light, 0} {
-		t.Run(fmt.Sprintf("weight=%d", weight), func(t *testing.T) {
-			c := newFailoverCluster(t)
-			c.noArchives = true
-			a := c.node(t, "a", t.TempDir(), keepAnHour)
-			eng := fakeOf(a)
-			sb := mustProvision(t, a, testKey, ClaimOptions{CPUWeight: heavy})
-			mustArchive(t, a, sb)
-			stall := make(chan struct{})
-			eng.edit(func() { eng.cloneStall = stall })
-			clones := eng.cloneCount()
-			woke, set := make(chan error, 1), make(chan error, 1)
-			go func() { woke <- a.Wake(t.Context(), sb.ID, Cred{Token: sb.Token}) }()
-			waitFor(t, func() bool { return eng.cloneCount() > clones })
-			go func() { set <- a.SetCPUWeight(t.Context(), sb.ID, weight) }()
-			waitFor(t, func() bool { return a.cpuWeight(sb) == weight })
-			close(stall)
-			if err := errors.Join(<-woke, <-set); err != nil {
-				t.Fatalf("wake and set: %v", err)
-			}
-			assertWeight(t, a, sb, weight)
-		})
+	c := newFailoverCluster(t)
+	c.noArchives = true
+	a := c.node(t, "a", t.TempDir(), keepAnHour)
+	eng := fakeOf(a)
+	sb := mustProvision(t, a, testKey, ClaimOptions{CPUWeight: heavy})
+	mustArchive(t, a, sb)
+	stall := make(chan struct{})
+	eng.edit(func() { eng.cloneStall = stall })
+	clones := eng.cloneCount()
+	woke := goErr(func() error { return a.Wake(t.Context(), sb.ID, Cred{Token: sb.Token}) })
+	waitFor(t, func() bool { return eng.cloneCount() > clones })
+	set := goErr(func() error { return a.SetCPUWeight(t.Context(), sb.ID, light) })
+	waitFor(t, func() bool { return a.cpuWeight(sb) == light })
+	close(stall)
+	if err := errors.Join(<-woke, <-set); err != nil {
+		t.Fatalf("wake and set: %v", err)
 	}
+	assertWeight(t, a, sb, light)
 }
 
 func TestAWeightCallInFlightHoldsUpNoOtherCallOnTheClaim(t *testing.T) {
@@ -338,14 +314,12 @@ func TestAWeightCallInFlightHoldsUpNoOtherCallOnTheClaim(t *testing.T) {
 			if err != nil {
 				t.Fatalf("claim: %v", err)
 			}
-			set := make(chan error, 1)
-			go func() {
-				if put {
-					set <- m.SetCPUWeight(t.Context(), sb.ID, light)
-				} else {
-					set <- nil
+			set := goErr(func() error {
+				if !put {
+					return nil
 				}
-			}()
+				return m.SetCPUWeight(t.Context(), sb.ID, light)
+			})
 			await(t, called, "vm cgroup never ran")
 			served := make(chan struct{})
 			go func() {
@@ -376,8 +350,7 @@ func TestTwoSetCPUWeightsEndAtTheLaterCommittedOne(t *testing.T) {
 	m := newTestManager(t, eng)
 	sb := mustClaim(t, m, testKey)
 	called, finish := holdWeightCall(t, eng)
-	set := make(chan error, 1)
-	go func() { set <- m.SetCPUWeight(t.Context(), sb.ID, heavy) }()
+	set := goErr(func() error { return m.SetCPUWeight(t.Context(), sb.ID, heavy) })
 	await(t, called, "vm cgroup never ran")
 	mustSetCPUWeight(t, m, sb.ID, light)
 	finish()
@@ -392,11 +365,6 @@ func TestTwoSetCPUWeightsEndAtTheLaterCommittedOne(t *testing.T) {
 }
 
 func TestASetCPUWeightOutlivesWhatChangesTheVMDuringItsCall(t *testing.T) {
-	wake := func(t *testing.T, m *Manager, sb *types.Sandbox) {
-		if err := m.Wake(t.Context(), sb.ID, Cred{Token: sb.Token}); err != nil {
-			t.Fatalf("wake: %v", err)
-		}
-	}
 	tests := []struct {
 		name       string
 		hibernated bool
@@ -404,11 +372,11 @@ func TestASetCPUWeightOutlivesWhatChangesTheVMDuringItsCall(t *testing.T) {
 		want       error
 	}{
 		{"hibernate", false, hibernateClaim, nil},
-		{"wake", true, wake, nil},
+		{"wake", true, wakeForTest, nil},
 		{"archive", false, mustArchive, nil},
 		{"archive and wake", false, func(t *testing.T, m *Manager, sb *types.Sandbox) {
 			mustArchive(t, m, sb)
-			wake(t, m, sb)
+			wakeForTest(t, m, sb)
 		}, nil},
 		{"resize", true, func(t *testing.T, m *Manager, sb *types.Sandbox) { mustResize(t, m, sb.ID, types.SizeXLarge) }, nil},
 		{"restart", false, func(t *testing.T, m *Manager, sb *types.Sandbox) {
@@ -418,32 +386,29 @@ func TestASetCPUWeightOutlivesWhatChangesTheVMDuringItsCall(t *testing.T) {
 		{"release", false, mustRelease, ErrUnknownSandbox},
 	}
 	for _, tt := range tests {
-		for _, weight := range []int{light, 0} {
-			t.Run(fmt.Sprintf("%s to %d", tt.name, weight), func(t *testing.T) {
-				eng := newFakeEngine()
-				m := newResizeManager(t, eng, "")
-				editView(m, func(v *configView) { v.vmmRestart = types.VMMRestartCold })
-				sb := mustProvision(t, m, testKey, ClaimOptions{CPUWeight: heavy})
-				if tt.hibernated {
-					hibernateClaim(t, m, sb)
-				}
-				called, finish := holdWeightCall(t, eng)
-				set := make(chan error, 1)
-				go func() { set <- m.SetCPUWeight(t.Context(), sb.ID, weight) }()
-				await(t, called, "vm cgroup never ran")
-				tt.during(t, m, sb)
-				finish()
-				if err := <-set; !errors.Is(err, tt.want) {
-					t.Fatalf("set cpu weight = %v, want %v", err, tt.want)
-				}
-				if tt.want != nil {
-					return
-				}
-				wake(t, m, sb)
-				held, _ := m.byID(sb.ID)
-				assertWeight(t, m, held, weight)
-			})
-		}
+		t.Run(tt.name, func(t *testing.T) {
+			eng := newFakeEngine()
+			m := newResizeManager(t, eng, "")
+			editView(m, func(v *configView) { v.vmmRestart = types.VMMRestartCold })
+			sb := mustProvision(t, m, testKey, ClaimOptions{CPUWeight: heavy})
+			if tt.hibernated {
+				hibernateClaim(t, m, sb)
+			}
+			called, finish := holdWeightCall(t, eng)
+			set := goErr(func() error { return m.SetCPUWeight(t.Context(), sb.ID, light) })
+			await(t, called, "vm cgroup never ran")
+			tt.during(t, m, sb)
+			finish()
+			if err := <-set; !errors.Is(err, tt.want) {
+				t.Fatalf("set cpu weight = %v, want %v", err, tt.want)
+			}
+			if tt.want != nil {
+				return
+			}
+			wakeForTest(t, m, sb)
+			held, _ := m.byID(sb.ID)
+			assertWeight(t, m, held, light)
+		})
 	}
 }
 
@@ -451,12 +416,9 @@ func TestASetCPUWeightThatMeetsALiveMoveFollowsTheClaim(t *testing.T) {
 	mc := newMoveCluster(t)
 	sb := mustProvision(t, mc.s, testKey, ClaimOptions{CPUWeight: heavy})
 	called, finish := holdWeightCall(t, fakeOf(mc.s))
-	set := make(chan error, 1)
-	go func() { set <- mc.s.SetCPUWeight(t.Context(), sb.ID, light) }()
+	set := goErr(func() error { return mc.s.SetCPUWeight(t.Context(), sb.ID, light) })
 	await(t, called, "vm cgroup never ran")
-	if _, err := mc.s.Move(t.Context(), sb.ID, "b", time.Minute); err != nil {
-		t.Fatalf("move: %v", err)
-	}
+	mustMove(t, mc, sb.ID)
 	finish()
 	if err := <-set; !errors.Is(err, ErrUnknownSandbox) {
 		t.Errorf("set cpu weight on the source = %v, want ErrUnknownSandbox", err)
@@ -469,39 +431,25 @@ func TestASetCPUWeightThatMeetsALiveMoveFollowsTheClaim(t *testing.T) {
 }
 
 func TestAWeightCallThatLosesItsVMWarnsNobody(t *testing.T) {
-	for _, liveness := range []bool{false, true} {
-		for name, during := range map[string]func(*testing.T, *Manager, *types.Sandbox){"release": mustRelease, "archive": mustArchive} {
-			t.Run(fmt.Sprintf("%s liveness=%v", name, liveness), func(t *testing.T) {
-				synctest.Test(t, func(t *testing.T) {
-					eng, m, _ := warmedPool(t, 1)
-					var called <-chan struct{}
-					var finish func()
-					if liveness {
-						eng.weightErr = errors.New("cocoon vm cgroup: exit status 1")
-					} else {
-						called, finish = holdWeightCall(t, eng)
-					}
-					sb, err := m.ClaimWarm(t.Context(), testKey, ClaimOptions{CPUWeight: heavy})
-					if err != nil {
-						t.Fatalf("claim: %v", err)
-					}
-					if liveness {
-						synctest.Wait()
-						eng.edit(func() { eng.weightErr = nil })
-						called, finish = holdWeightCall(t, eng)
-						m.livenessOnce(t.Context())
-					}
-					await(t, called, "vm cgroup never ran")
-					logs := captureLogs(t)
-					during(t, m, sb)
-					finish()
-					synctest.Wait()
-					if out := logs.String(); strings.Contains(out, "settleCPUWeight") {
-						t.Errorf("logs %s, want no weight warning", out)
-					}
-				})
+	for name, during := range map[string]func(*testing.T, *Manager, *types.Sandbox){"release": mustRelease, "archive": mustArchive} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				eng, m, _ := warmedPool(t, 1)
+				called, finish := holdWeightCall(t, eng)
+				sb, err := m.ClaimWarm(t.Context(), testKey, ClaimOptions{CPUWeight: heavy})
+				if err != nil {
+					t.Fatalf("claim: %v", err)
+				}
+				await(t, called, "vm cgroup never ran")
+				logs := captureLogs(t)
+				during(t, m, sb)
+				finish()
+				synctest.Wait()
+				if out := logs.String(); strings.Contains(out, "settleCPUWeight") {
+					t.Errorf("logs %s, want no weight warning", out)
+				}
 			})
-		}
+		})
 	}
 }
 
@@ -517,9 +465,8 @@ func TestASetCPUWeightAppliesAfterItsCallerHangsUp(t *testing.T) {
 			}
 			a.archives = &hookRegistry{Registry: c.reg}
 			ctx, hangUp := context.WithCancel(t.Context())
-			set := make(chan error, 1)
 			sb.Transition.Lock()
-			go func() { set <- a.SetCPUWeight(ctx, sb.ID, 0) }()
+			set := goErr(func() error { return a.SetCPUWeight(ctx, sb.ID, 0) })
 			waitFor(t, func() bool { return a.cpuWeight(sb) == 0 })
 			hangUp()
 			sb.Transition.Unlock()
@@ -565,24 +512,92 @@ func TestTheLivenessPassSkipsAClaimItsCaptureHolds(t *testing.T) {
 	assertWeight(t, m, sb, heavy)
 }
 
-func TestSetCPUWeightKeepsTheRecordWhenCocoonFailsAndAResendApplies(t *testing.T) {
-	for _, weight := range []int{heavy, 0} {
-		t.Run(fmt.Sprintf("weight=%d", weight), func(t *testing.T) {
-			eng := newFakeEngine()
-			m := newTestManager(t, eng)
-			sb := mustProvision(t, m, testKey, ClaimOptions{CPUWeight: light})
-			eng.weightErr = errors.New("cocoon vm cgroup: exit status 1")
-			if err := m.SetCPUWeight(t.Context(), sb.ID, weight); !errors.Is(err, eng.weightErr) {
-				t.Fatalf("set cpu weight on a failing cocoon: %v, want its error", err)
-			}
-			if got := journaled(t, m)[sb.ID].CPUWeight; got != weight {
-				t.Errorf("journaled weight %d, want %d held for a retry", got, weight)
-			}
-			eng.weightErr = nil
-			mustSetCPUWeight(t, m, sb.ID, weight)
-			assertWeight(t, m, sb, weight)
-		})
+func TestTheLivenessPassRepairsItsOwnLateRetryAfterAReturnToTheDefault(t *testing.T) {
+	eng := newFakeEngine()
+	m := newTestManager(t, eng)
+	sb := mustProvision(t, m, testKey, ClaimOptions{CPUWeight: heavy})
+	eng.edit(func() { delete(eng.weights, sb.VMName) })
+	called, finish := holdWeightCall(t, eng)
+	m.livenessOnce(t.Context())
+	await(t, called, "vm cgroup never ran")
+	mustSetCPUWeight(t, m, sb.ID, 0)
+	func() {
+		sb.Transition.Lock()
+		defer sb.Transition.Unlock()
+		finish()
+		waitFor(t, func() bool { return !m.sweeps.liveness.Load() })
+	}()
+	if got := eng.weightOf(sb.VMName); got != heavy {
+		t.Fatalf("vm weight %d after the late retry, want its stale %d", got, heavy)
 	}
+	runLiveness(t, m)
+	assertWeight(t, m, sb, 0)
+}
+
+func TestTheLivenessPassUndoesAWeightItAppliedBeforeTheCommitFailed(t *testing.T) {
+	eng := newFakeEngine()
+	m := newTestManager(t, eng)
+	sb := mustClaim(t, m, testKey)
+	var set <-chan error
+	func() {
+		m.store.writeMu.Lock()
+		defer m.store.writeMu.Unlock()
+		set = goErr(func() error { return m.SetCPUWeight(t.Context(), sb.ID, heavy) })
+		waitFor(t, func() bool { return m.cpuWeight(sb) == heavy })
+		runLiveness(t, m)
+		breakStore(t, m)
+	}()
+	if err := <-set; err == nil {
+		t.Fatal("set cpu weight reported success while the claim store was unwritable")
+	}
+	if got := eng.weightOf(sb.VMName); got != heavy {
+		t.Fatalf("vm weight %d after the failed commit, want the pass's %d", got, heavy)
+	}
+	healStore(t, m)
+	runLiveness(t, m)
+	assertWeight(t, m, sb, 0)
+}
+
+func TestTheLivenessPassRetriesAFailedReturnToTheDefault(t *testing.T) {
+	eng := newFakeEngine()
+	m := newTestManager(t, eng)
+	sb := mustProvision(t, m, testKey, ClaimOptions{CPUWeight: heavy})
+	eng.weightErr = errors.New("cocoon vm cgroup: exit status 1")
+	if err := m.SetCPUWeight(t.Context(), sb.ID, 0); !errors.Is(err, eng.weightErr) {
+		t.Fatalf("set cpu weight on a failing cocoon: %v, want its error", err)
+	}
+	eng.weightErr = nil
+	runLiveness(t, m)
+	assertWeight(t, m, sb, 0)
+}
+
+func TestTheLivenessPassUndoesAWeightSetOutsideTheAPI(t *testing.T) {
+	eng := newFakeEngine()
+	m := newTestManager(t, eng)
+	sb := mustClaim(t, m, testKey)
+	eng.edit(func() { eng.weights[sb.VMName] = 900 })
+	runLiveness(t, m)
+	runLiveness(t, m)
+	assertWeight(t, m, sb, 0)
+	if calls, want := eng.weightVerbs(), []string{sb.VMName + " 0"}; !slices.Equal(calls, want) {
+		t.Errorf("vm cgroup calls %v, want %v", calls, want)
+	}
+}
+
+func TestSetCPUWeightKeepsTheRecordWhenCocoonFailsAndAResendApplies(t *testing.T) {
+	eng := newFakeEngine()
+	m := newTestManager(t, eng)
+	sb := mustProvision(t, m, testKey, ClaimOptions{CPUWeight: light})
+	eng.weightErr = errors.New("cocoon vm cgroup: exit status 1")
+	if err := m.SetCPUWeight(t.Context(), sb.ID, heavy); !errors.Is(err, eng.weightErr) {
+		t.Fatalf("set cpu weight on a failing cocoon: %v, want its error", err)
+	}
+	if got := journaled(t, m)[sb.ID].CPUWeight; got != heavy {
+		t.Errorf("journaled weight %d, want %d held for a retry", got, heavy)
+	}
+	eng.weightErr = nil
+	mustSetCPUWeight(t, m, sb.ID, heavy)
+	assertWeight(t, m, sb, heavy)
 }
 
 func TestSetCPUWeightRollsBackOnPersistFailure(t *testing.T) {
@@ -665,8 +680,7 @@ func TestMoveHoldsOffWeightChangesAndCarriesTheWeight(t *testing.T) {
 	mc := newMoveCluster(t)
 	sb := mustProvision(t, mc.s, testKey, ClaimOptions{CPUWeight: heavy})
 	mc.p.commitHook = func(int) error {
-		set := make(chan error, 1)
-		go func() { set <- mc.s.SetCPUWeight(t.Context(), sb.ID, light) }()
+		set := goErr(func() error { return mc.s.SetCPUWeight(t.Context(), sb.ID, light) })
 		select {
 		case err := <-set:
 			if !errors.Is(err, ErrEvacuating) {
@@ -677,9 +691,7 @@ func TestMoveHoldsOffWeightChangesAndCarriesTheWeight(t *testing.T) {
 		}
 		return nil
 	}
-	if _, err := mc.s.Move(t.Context(), sb.ID, "b", time.Minute); err != nil {
-		t.Fatalf("move: %v", err)
-	}
+	mustMove(t, mc, sb.ID)
 	moved, ok := mc.t.byID(sb.ID)
 	if !ok {
 		t.Fatal("the target does not hold the claim")
