@@ -1591,6 +1591,7 @@ type fakeEngine struct {
 	settleErr         error
 	dhcpWaits         []string
 	dhcpErr           error
+	dhcpHook          func()
 
 	imageIDs   map[string]string
 	imageErr   error
@@ -2047,6 +2048,9 @@ func (f *fakeEngine) SettleGuest(_ context.Context, _ string, windows bool) erro
 }
 
 func (f *fakeEngine) WaitDHCP(_ context.Context, sock string) error {
+	if f.dhcpHook != nil {
+		f.dhcpHook()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.dhcpWaits = append(f.dhcpWaits, sock)
