@@ -158,7 +158,7 @@ struct Tun {
     open: RwLock<bool>,
 }
 
-// SAFETY: wintun session calls are thread-safe and run under `open`; the read event is only waited on.
+// SAFETY: wintun session calls are thread-safe; packet calls and the close run under `open`, and the read event is only waited on.
 unsafe impl Send for Tun {}
 // SAFETY: see the Send impl.
 unsafe impl Sync for Tun {}
