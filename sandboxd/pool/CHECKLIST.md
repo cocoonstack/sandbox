@@ -116,7 +116,7 @@ A claim with `PolicySource` set keeps its policy key across a key change, so its
 | `memory_limit` | `memoryErr` in `capacityErr` | Yes, when the claim grows. | Not run: `beginWake` passes `false`. |
 | `max_claims`, tenant `max_claims`, cordon | `quotaErr` | No: the claim is the same; `tenantLive` nets zero. | Not run. |
 | tenant removal | Not at claim; `Renew`, `Fork`, an archive wake, a volume change, `AdmitMove` and `readerSource` call `tenantRemoved`. | No: the tenant does not change. | Not run; a hibernate wake does not run it either. |
-| Windows memory floor | `windowsSizeErr` in `provisionCold` for a cold claim, in `desiredPools` for a pool entry from `PUT /v1/pools` or the cell's pool set, and in `config`'s `validateWindows` for one in the config file | Yes: it depends on the key's template and size. | `windowsSizeErr` at the start of `Resize`. |
+| Windows memory floor | `windowsSizeErr` in `provisionCold` for a cold claim and in `desiredPools` for a pool entry from `PUT /v1/pools` or the cell's pool set; `validateWindows` in `config` for one in the config file | Yes: it depends on the key's template and size. | `windowsSizeErr` at the start of `Resize`. |
 | volumes | `resolveVolumes`, `admitVolumes` | Yes, when the claim carries volumes. | Refuses a claim with volume holds. |
 | `on_expire` archivable | `archivable` in `admitOptions` | On a `Net` change, or with volumes. | `Net` does not change; no volumes. |
 | fenced replicating | `fencedReplicating` in `admitOptions` (`Key`) and `finalizeBatch` (`PolicyKey`) | Yes, for the key the claim's policy follows after the change. | `fencedFor` in `Resize` before the cocoon call, and in `reshape`. |
