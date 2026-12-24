@@ -51,6 +51,8 @@ const (
 
 	windowsMemoryFloor = 4 << 30
 
+	maxCPUWeight = 10000
+
 	maxMetadataPairs      = 16
 	maxMetadataKeyBytes   = 128
 	maxMetadataValueBytes = 512
@@ -321,8 +323,9 @@ type ClaimRecord struct {
 	TunProfile string `json:"tun_profile,omitempty"`
 	// TunBytes counts the claim's tun bytes both ways against its quota.
 	TunBytes int64 `json:"tun_bytes,omitzero"`
-	// EgressLimit is the claim's proxy and tun bandwidth cap; only the root sets it.
+	// EgressLimit is the claim's proxy and tun bandwidth cap and CPUWeight its VM's cpu.weight, zero for cocoon's default; only the root sets them.
 	EgressLimit EgressLimit `json:"egress_limit,omitzero"`
+	CPUWeight   int         `json:"cpu_weight,omitzero"`
 	// HibernateSnap names the memory snapshot while the VM is hibernated; empty means running.
 	HibernateSnap string `json:"hibernate_snap,omitempty"`
 	// PendingSnap is the journaled intent of a hibernate in flight, cleared by its commit.
@@ -493,6 +496,7 @@ type VMConfig struct {
 	Name        string `json:"name"`
 	ImageDigest string `json:"image_digest,omitempty"`
 	Storage     int64  `json:"storage,omitzero"`
+	CPUWeight   int    `json:"cpu_weight,omitzero"`
 }
 
 // VMDisk is one hot-attached disk that `cocoon vm inspect` reports.
@@ -554,6 +558,13 @@ func TemplateGossipHash(keyHash, tenant string) string {
 func ValidateClaimRef(field, ref string) error {
 	if len(ref) > maxMetadataValueBytes || !validMetadataValue(ref) {
 		return fmt.Errorf("%s must be at most %d bytes of printable UTF-8", field, maxMetadataValueBytes)
+	}
+	return nil
+}
+
+func ValidateCPUWeight(weight int) error {
+	if weight < 0 || weight > maxCPUWeight {
+		return fmt.Errorf("cpu_weight must be 1..%d, or 0 for the default, got %d", maxCPUWeight, weight)
 	}
 	return nil
 }

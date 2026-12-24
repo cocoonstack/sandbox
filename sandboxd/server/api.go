@@ -31,8 +31,9 @@ type ClaimRequest struct {
 	Metadata types.Metadata     `json:"metadata,omitempty"`
 	OnExpire types.ExpireAction `json:"on_expire,omitempty"`
 	// Egress false claims with no egress policy, whatever the pool's; unset keeps the policy.
-	Egress *bool     `json:"egress,omitzero"`
-	Env    types.Env `json:"env,omitempty"`
+	Egress    *bool     `json:"egress,omitzero"`
+	Env       types.Env `json:"env,omitempty"`
+	CPUWeight int       `json:"cpu_weight,omitzero"`
 }
 
 // Key resolves the requested pool key with the wire defaults filled.
@@ -142,6 +143,10 @@ type BalloonRequest struct {
 // ResizeRequest is the wire body of POST /v1/sandboxes/{id}/resize.
 type ResizeRequest struct {
 	Size types.Size `json:"size"`
+}
+
+type CPUWeightRequest struct {
+	CPUWeight int `json:"cpu_weight,omitzero"`
 }
 
 // PreviewRequest is the wire body of POST /v1/sandboxes/{id}/preview.

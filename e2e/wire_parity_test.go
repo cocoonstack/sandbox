@@ -28,7 +28,7 @@ var wirePairs = []struct {
 	server any
 	allow  []string
 }{
-	{"claimRequest", true, server.ClaimRequest{}, []string{"egress"}},
+	{"claimRequest", true, server.ClaimRequest{}, []string{"egress", "cpu_weight"}},
 	{"claimResponse", false, server.ClaimResponse{}, nil},
 	{"forkRequest", true, server.ForkRequest{}, []string{"claim_ref_prefix", "on_expire"}},
 	{"forkResponse", false, server.ForkResponse{}, nil},

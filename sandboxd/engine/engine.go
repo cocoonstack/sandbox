@@ -51,6 +51,8 @@ const (
 	migrateFloor = "v0.7.7"
 	// resizeFloor adds vm resize for a stopped VM's vCPUs, memory and disk.
 	resizeFloor = "v0.8.1"
+	// cpuWeightFloor adds vm cgroup for an existing VM's CPU weight.
+	cpuWeightFloor = "v0.8.5"
 
 	argName        = "--name"
 	argOutput      = "--output"
@@ -132,18 +134,18 @@ func (e *Engine) VersionWarning(ctx context.Context) (version, warning string) {
 }
 
 // Clone restores a VM from an exported golden directory.
-func (e *Engine) Clone(ctx context.Context, fromDir, name string, key types.PoolKey) (types.VMRecord, error) {
-	return e.runRecord(ctx, dumpTimeout, dumpTermGrace, e.cloneArgs(name, key, "--from-dir", fromDir)...)
+func (e *Engine) Clone(ctx context.Context, fromDir, name string, key types.PoolKey, cpuWeight int) (types.VMRecord, error) {
+	return e.runRecord(ctx, dumpTimeout, dumpTermGrace, e.cloneArgs(name, key, cpuWeight, "--from-dir", fromDir)...)
 }
 
 // CloneSnap clones from a local-store snapshot by name — fork's fast path.
 func (e *Engine) CloneSnap(ctx context.Context, snap, name string, key types.PoolKey) (types.VMRecord, error) {
-	return e.runRecord(ctx, dumpTimeout, dumpTermGrace, e.cloneArgs(name, key, snap)...)
+	return e.runRecord(ctx, dumpTimeout, dumpTermGrace, e.cloneArgs(name, key, 0, snap)...)
 }
 
 // RunCold boots a VM from the template image with a storage-sized disk (empty = cocoon's default), returning its lifecycle record.
-func (e *Engine) RunCold(ctx context.Context, name string, key types.PoolKey, storage string, windows bool) (types.VMRecord, error) {
-	return e.runRecord(ctx, cmdTimeout, cmdTermGrace, e.runColdArgs(name, key, storage, windows)...)
+func (e *Engine) RunCold(ctx context.Context, name string, key types.PoolKey, storage string, windows bool, cpuWeight int) (types.VMRecord, error) {
+	return e.runRecord(ctx, cmdTimeout, cmdTermGrace, e.runColdArgs(name, key, storage, windows, cpuWeight)...)
 }
 
 // Remove force-deletes a VM; a refused delete gets a force stop and one more delete.
@@ -348,14 +350,15 @@ func (e *Engine) probe(ctx context.Context, vsockSocket string, port int, timeou
 	}
 }
 
-func (e *Engine) cloneArgs(name string, key types.PoolKey, source ...string) []string {
-	return slices.Concat([]string{"vm", "clone"}, source, e.cloneFlags(name, key, e.restoreArgs()))
+func (e *Engine) cloneArgs(name string, key types.PoolKey, cpuWeight int, source ...string) []string {
+	return slices.Concat([]string{"vm", "clone"}, source, e.cloneFlags(name, key, e.restoreArgs(), cpuWeight))
 }
 
-func (e *Engine) cloneFlags(name string, key types.PoolKey, restore []string) []string {
+func (e *Engine) cloneFlags(name string, key types.PoolKey, restore []string, cpuWeight int) []string {
 	// --pull: a checkpoint/template export carries only COW + memory, not the base image.
 	args := []string{argName, name, "--pull", argOutput, formatJSON, e.directIOArg()}
 	args = append(args, restore...)
+	args = append(args, cpuWeightArgs(cpuWeight)...)
 	return append(args, e.netArgs(name, key, false)...)
 }
 
@@ -374,7 +377,7 @@ func (e *Engine) restoreArgs() []string {
 	return []string{"--restore-mode", string(e.restoreMode)}
 }
 
-func (e *Engine) runColdArgs(name string, key types.PoolKey, storage string, windows bool) []string {
+func (e *Engine) runColdArgs(name string, key types.PoolKey, storage string, windows bool, cpuWeight int) []string {
 	spec, _ := key.Size.Spec()
 	args := []string{"vm", "run", argName, name, argOutput, formatJSON, "--cpu", strconv.Itoa(spec.CPU), "--memory", spec.Memory, e.directIOArg()}
 	if storage != "" {
@@ -386,6 +389,7 @@ func (e *Engine) runColdArgs(name string, key types.PoolKey, storage string, win
 	if windows {
 		args = append(args, "--windows")
 	}
+	args = append(args, cpuWeightArgs(cpuWeight)...)
 	args = append(args, e.netArgs(name, key, true)...)
 	return append(args, key.Template)
 }

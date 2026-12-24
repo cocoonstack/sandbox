@@ -2333,6 +2333,9 @@ func (r *hookRegistry) Put(ctx context.Context, rec archives.Record) (int64, err
 
 func (r *hookRegistry) Replace(ctx context.Context, rec archives.Record, expect int64) (int64, error) {
 	r.replaces++
+	if ctx.Err() != nil {
+		return 0, archives.ErrUnavailable
+	}
 	return r.write(func() (int64, error) { return r.Registry.Replace(ctx, rec, expect) })
 }
 

@@ -15,7 +15,8 @@ An id that another record holds answers `ErrReplaced` (503, retry); `Release` fo
 |---|---|---|
 | `lockTransition` (`move_out.go`): `Hibernate`, `Resize`, `exportSource` (checkpoint, archive, replica, `Promote`), `forkSource`, `releaseRowed` | `ErrReplaced`. It returns nil when nothing holds the id, so the caller checks liveness. `Release` (`release.go`) takes the `ErrReplaced` of `releaseRowed`, resolves the id again and releases the record that holds it. | Take the old record's lock through `lockTransition`. Refuse a record that left `m.claimed`. |
 | `lockServing` after a wait (`move_out.go`): `wakeOrRead` (`agentSocket`, `dialPort`, `Wake`), `dialRunning`; also `restartFailed` (`liveness.go`), `markMoving` | `ErrReplaced` through `heldErrLocked`. | Hold the old record's `Transition` until the new record is published. |
-| `rewriteArchiveRow` (`archive_row.go`), from `Renew`, `writeEnv`, `setTun`, `SetEgressLimit` | `ErrReplaced`, also after the caller's own journal write committed. A write that landed before the copy lives on in the new record. The API documents this 503 for each of the four calls. | Copy the record in the same `m.mu` section that publishes it, as `reshape` does. |
+| `rewriteArchiveRow` (`archive_row.go`), from `Renew`, `writeEnv`, `setTun`, `SetEgressLimit`, `SetCPUWeight` | `ErrReplaced`, also after the caller's own journal write committed. A write that landed before the copy lives on in the new record. The API documents this 503 for each of the five calls. | Copy the record in the same `m.mu` section that publishes it, as `reshape` does. |
+| `applyCPUWeight` (`cpuweight.go`), from `SetCPUWeight` and `settleCPUWeight` | It follows the id to the record that holds it, and answers `ErrUnknownSandbox` when nothing does. `settleCPUWeight` keeps that silent. | Hold no lock during the engine call. After it, check the record, `VMName` and the weight again. |
 | `Renew` (`claim.go`), `releaseResolved` (`release.go`), `writeEnv` (`env.go`), `planTun` and `commitTun` (`tun.go`) | `ErrReplaced` through `heldErrLocked` when the swap lands between the lookup and the `m.mu` check. `Release` takes the `ErrReplaced` of `releaseResolved`, resolves the id again and releases the record that holds it. | Publish in one `m.mu` section. |
 | `idleHibernate` (`hibernate.go`) | `hibernateLocked` stops at `setIfLive` with `ErrUnknownSandbox`, before any engine call. `benignSweepErr` keeps it silent. | Leave no capture intent on the old record, so `settleCapture` does nothing. |
 | `archive` (`archive.go`), `pauseArchive` (`reap.go`), `stageReader` and `attachReaderDisk` (`reader.go`) | `errWokeMeanwhile`, or `errNotSleeping`: the old record names no sleep. `archive` can also answer `ErrReplaced` from `exportSource`. | Clear `HibernateSnap` and `ReaderSafe` on the old record under `m.mu`. |
@@ -122,13 +123,14 @@ A claim with `PolicySource` set keeps its policy key across a key change, so its
 | fenced replicating | `fencedReplicating` in `admitOptions` (`Key`) and `finalizeBatch` (`PolicyKey`) | Yes, for the key the claim's policy follows after the change. | `fencedFor` in `Resize` before the cocoon call, and in `reshape`. |
 | evacuation | `capacityErr` refuses while draining | Yes. | `beginWake` and `reshape` refuse `evacuatingLocked`. |
 | lease fence | `fenceWatch` on each served call | Yes. | `fenceWatch` at the start; `reshape` checks again. |
-| cocoon version floor | None per claim. | Each verb checks its own floor. | `CheckResizeSupport`. |
+| cocoon version floor | `checkCPUWeightSupport` in `admitOptions`, for a claim with a CPU weight. | Each verb checks its own floor. | `CheckResizeSupport`. |
 
 ## 5. Stores that must agree, and their order
 
 | pair | written first | what a failure between them leaves | who repairs it, and how soon | resize |
 |---|---|---|---|---|
 | cocoon's VM record vs the claims journal | cocoon (`eng.Resize`) | The VM holds the new size; the journal holds the old key and the hibernate snapshot. | Nobody needs to: a wake restores the snapshot's config and disk. | A failed commit in `reshape` restores the old record. |
+| journal vs the VM's CPU weight | The journal. | The VM runs at its old weight, or at one whose commit failed after a liveness pass applied it. | The liveness pass, at its next `vm list`, for a running claim, any weight including the default; it skips a hibernated, archiving, moving or failed claim, and one whose `Transition` is held waits for a later list. | Not needed: `vm resize` keeps the VM's weight. |
 | journal commit vs hibernate snapshot | The journal drops the snapshot reference. | An unreferenced snapshot. | `sweepOrphanSnaps` at the next `Reconcile`. | `dropSnap` after the commit and the boot. |
 | journal commit vs the VM boot | The journal: running-shaped, no snapshot. | A running-shaped record with a stopped VM. | `Reconcile` adopts it; the liveness pass restarts or fails it. | Same. |
 | journal vs usage event | The journal. | A change with no event. | Nobody. | Same order as the `claim` event. |

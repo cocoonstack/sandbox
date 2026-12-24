@@ -135,7 +135,7 @@ func TestClaimRowOmitsUnsetFlags(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode: %v", err)
 	}
-	for _, flag := range []string{"reader_safe", "no_egress", "tun_addr", "tun_off", "tun_profile", "tun_bytes"} {
+	for _, flag := range []string{"reader_safe", "no_egress", "tun_addr", "tun_off", "tun_profile", "tun_bytes", "cpu_weight"} {
 		if strings.Contains(string(raw), flag) {
 			t.Errorf("row %s carries the unset flag %s", raw, flag)
 		}
@@ -304,7 +304,7 @@ func goldenClaim() (*types.Sandbox, time.Time) {
 			Hosts: []string{"api.example.com"}, Header: "Authorization", Query: "key", Body: true, Placeholder: "PH",
 		}, Missing: true}},
 		VsockSocket: "/run/vsock", TAP: "tap0", TunAddr: netip.MustParseAddr("100.64.0.2"), TunOff: true, TunProfile: "eu",
-		TunBytes: 42, EgressLimit: types.EgressLimit{TxBytesPerSecond: 1, RxBytesPerSecond: 2},
+		TunBytes: 42, EgressLimit: types.EgressLimit{TxBytesPerSecond: 1, RxBytesPerSecond: 2}, CPUWeight: 500,
 		HibernateSnap: "hib", PendingSnap: "pend", SaveSnap: "save", ReaderSafe: true,
 		ArchiveCk: "ck-a", ArchiveEpoch: 7, ArchivePending: "ck-p", ReplicaCk: "ck-r", ReplicaPending: "ck-rp", ReplicaAt: at.Add(time.Minute),
 		FromCheckpoint: "ck-from", ImageID: "img", Restarts: 3, RestartedAt: at.Add(2 * time.Minute), BootID: "boot",

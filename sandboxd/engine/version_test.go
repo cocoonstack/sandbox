@@ -36,7 +36,7 @@ func TestBelowFloorComparesReleasesAndLeavesOthersUnknown(t *testing.T) {
 }
 
 func TestFeatureSupportFollowsTheCocoonVersion(t *testing.T) {
-	liveVolume, migrate, resize := (*Engine).CheckLiveVolumeSupport, (*Engine).CheckMigrateSupport, (*Engine).CheckResizeSupport
+	liveVolume, migrate, resize, cpuWeight := (*Engine).CheckLiveVolumeSupport, (*Engine).CheckMigrateSupport, (*Engine).CheckResizeSupport, (*Engine).CheckCPUWeightSupport
 	for _, tt := range []struct {
 		check         func(*Engine, context.Context) error
 		floor         string
@@ -56,6 +56,9 @@ func TestFeatureSupportFollowsTheCocoonVersion(t *testing.T) {
 		{resize, resizeFloor, "v0.8.0", false, false},
 		{resize, resizeFloor, "v0.8.1", false, true},
 		{resize, resizeFloor, "v0.8.1", true, false},
+		{cpuWeight, cpuWeightFloor, "v0.8.4", false, false},
+		{cpuWeight, cpuWeightFloor, "v0.8.5", false, true},
+		{cpuWeight, cpuWeightFloor, "v0.8.5", true, false},
 	} {
 		t.Run(fmt.Sprintf("floor=%s/%s/fail=%v", tt.floor, tt.version, tt.fail), func(t *testing.T) {
 			t.Setenv("COCOON_TEST_VERSION", tt.version)

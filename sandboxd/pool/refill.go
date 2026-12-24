@@ -85,7 +85,7 @@ func (m *Manager) refillOne(ctx context.Context, p *pool, golden string, gen uin
 	sb, err := m.startVM(ctx, p.key, func(name string) (types.VMRecord, error) {
 		p.goldenUse.RLock()
 		defer p.goldenUse.RUnlock()
-		return m.eng.Clone(ctx, golden, name, p.key)
+		return m.eng.Clone(ctx, golden, name, p.key, 0)
 	})
 	cloneErr := err
 	<-m.refillSem

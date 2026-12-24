@@ -220,7 +220,7 @@ func (m *Manager) claimLoaded(ctx context.Context, ckpt types.Checkpoint, o Clai
 	if err != nil {
 		return nil, storeErr(err, ErrUnknownCheckpoint, "fetch checkpoint")
 	}
-	sb, err := m.provisionAged(ctx, ckpt.Key, dir)
+	sb, err := m.provisionAged(ctx, ckpt.Key, dir, 0)
 	if err != nil {
 		return nil, err
 	}

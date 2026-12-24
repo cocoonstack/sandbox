@@ -84,6 +84,7 @@ var poolErrHTTP = []struct {
 	{pool.ErrNoBalloon, http.StatusConflict, ""},
 	{pool.ErrWindowsUnsupported, http.StatusConflict, ""},
 	{pool.ErrBalloonTarget, http.StatusBadRequest, ""},
+	{pool.ErrNoCPUWeight, http.StatusConflict, ""},
 	{pool.ErrQuota, http.StatusTooManyRequests, ""},
 	{pool.ErrHealBusy, http.StatusServiceUnavailable, ""},
 	{pool.ErrPooledTemplate, http.StatusConflict, ""},
@@ -128,6 +129,7 @@ type Manager interface {
 	Env(id, tenant string) (types.Env, error)
 	SetTun(ctx context.Context, id string, enabled *bool, profile *string) error
 	SetEgressLimit(ctx context.Context, id string, l types.EgressLimit) error
+	SetCPUWeight(ctx context.Context, id string, weight int) error
 	SetBalloon(ctx context.Context, id, target string) (types.VMBalloon, error)
 	Resize(ctx context.Context, id string, size types.Size) error
 	TunStats() (tunnet.Stats, bool)
@@ -366,6 +368,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /v1/sandboxes/{id}/instance-metadata", s.requireRoot(s.handleInstanceMetadata))
 	mux.HandleFunc("PUT /v1/sandboxes/{id}/tun", s.requireRoot(s.handleSetTun))
 	mux.HandleFunc("PUT /v1/sandboxes/{id}/egress-limit", s.requireRoot(handleBodyVerb("egress limit", "set egress limit failed", types.EgressLimit.Validate, s.mgr.SetEgressLimit)))
+	mux.HandleFunc("PUT /v1/sandboxes/{id}/cpu-weight", s.requireRoot(handleBodyVerb("cpu weight", "set cpu weight failed", validCPUWeight, s.setCPUWeight)))
 	mux.HandleFunc("POST /v1/sandboxes/{id}/balloon", s.requireRoot(s.handleSetBalloon))
 	mux.HandleFunc("POST /v1/sandboxes/{id}/resize", s.requireRoot(handleBodyVerb("resize", "resize failed", nil, s.resize)))
 	mux.HandleFunc("GET /v1/sandboxes/{id}/env", s.requireToken(s.handleGetEnv))
@@ -415,11 +418,15 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) handleClaim(w http.ResponseWriter, r *http.Request) {
 	req, ok := decodeBodyStrict[ClaimRequest](w, r)
-	if !ok || !validRequest(w, types.ValidateClaimRef("claim_ref", req.ClaimRef), req.Metadata.Validate(), req.OnExpire.Validate(), req.Env.Validate()) {
+	if !ok || !validRequest(w, types.ValidateClaimRef("claim_ref", req.ClaimRef), req.Metadata.Validate(), req.OnExpire.Validate(), req.Env.Validate(), types.ValidateCPUWeight(req.CPUWeight)) {
 		return
 	}
 	key := req.Key()
 	tenant := tenantFrom(r.Context())
+	if req.CPUWeight != 0 && (tenant != "" || s.rootCaller(r) == callerOperator) {
+		writeErr(w, http.StatusForbidden, "cpu_weight: root token required")
+		return
+	}
 	if len(req.Volumes) > 0 {
 		if s.rootCaller(r) == callerOperator {
 			writeErr(w, http.StatusForbidden, "operator token cannot claim volumes")
@@ -697,6 +704,10 @@ func (s *Server) handleSetBalloon(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) resize(ctx context.Context, id string, req ResizeRequest) error {
 	return s.mgr.Resize(ctx, id, req.Size)
+}
+
+func (s *Server) setCPUWeight(ctx context.Context, id string, req CPUWeightRequest) error {
+	return s.mgr.SetCPUWeight(ctx, id, req.CPUWeight)
 }
 
 func (s *Server) handleSandboxVerb(verb string, do func(ctx context.Context, id string, cred pool.Cred) error) http.HandlerFunc {
@@ -1066,7 +1077,7 @@ func (s *Server) claimResponse(sb *types.Sandbox) ClaimResponse {
 func claimOptions(req ClaimRequest, tenant *tenants.TenantRecord) pool.ClaimOptions {
 	return forTenant(pool.ClaimOptions{
 		TTL: req.TTL(), OnExpire: req.OnExpire, ClaimRef: req.ClaimRef, Metadata: req.Metadata, Volumes: req.Volumes,
-		NoEgress: req.Egress != nil && !*req.Egress, RequirePromoted: req.RequirePromoted, Env: req.Env,
+		NoEgress: req.Egress != nil && !*req.Egress, RequirePromoted: req.RequirePromoted, Env: req.Env, CPUWeight: req.CPUWeight,
 	}, tenant)
 }
 
@@ -1091,4 +1102,8 @@ func validEnv(req SandboxEnv) error {
 
 func validEnvPatch(req SandboxEnvPatch) error {
 	return req.Env.Validate()
+}
+
+func validCPUWeight(req CPUWeightRequest) error {
+	return types.ValidateCPUWeight(req.CPUWeight)
 }

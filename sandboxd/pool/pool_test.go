@@ -1477,6 +1477,11 @@ type fakeEngine struct {
 	resizeErr        error
 	resizeHook       func()
 	resizeSupportErr error
+	weights          map[string]int
+	weightCalls      []string
+	weightErr        error
+	weightHook       func()
+	weightSupportErr error
 	vmStorage        map[string]int64
 	stops            []string
 	removes          []string
@@ -1630,18 +1635,19 @@ func newFakeEngine() *fakeEngine {
 		attachDirty: map[string]bool{}, removeSeenOps: map[string][]string{}, removeSeenDirty: map[string][]string{},
 		metadataDocs: map[string]string{}, guestEnvs: map[string]string{}, sockRoot: "/vsock",
 		migrateSeries: map[string]string{}, migrateRound: map[string]int{}, paused: map[string]bool{}, digests: map[string]string{},
+		weights: map[string]int{},
 	}
 }
 
-func (f *fakeEngine) Clone(_ context.Context, fromDir, name string, _ types.PoolKey) (types.VMRecord, error) {
-	return f.clone(fromDir, name)
+func (f *fakeEngine) Clone(_ context.Context, fromDir, name string, _ types.PoolKey, cpuWeight int) (types.VMRecord, error) {
+	return f.clone(fromDir, name, cpuWeight)
 }
 
 func (f *fakeEngine) CloneSnap(_ context.Context, snap, name string, _ types.PoolKey) (types.VMRecord, error) {
-	return f.clone(snap, name)
+	return f.clone(snap, name, 0)
 }
 
-func (f *fakeEngine) RunCold(_ context.Context, name string, key types.PoolKey, storage string, windows bool) (types.VMRecord, error) {
+func (f *fakeEngine) RunCold(_ context.Context, name string, key types.PoolKey, storage string, windows bool, cpuWeight int) (types.VMRecord, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.colds = append(f.colds, name)
@@ -1652,6 +1658,7 @@ func (f *fakeEngine) RunCold(_ context.Context, name string, key types.PoolKey, 
 		return types.VMRecord{}, f.runColdErr
 	}
 	f.vms[name] = f.sockRoot + "/" + name
+	f.weights[name] = cpuWeight
 	f.digests[name] = f.imageIDs[key.Template]
 	f.maxVMs = max(f.maxVMs, len(f.vms))
 	return f.record(name), nil
@@ -1715,6 +1722,31 @@ func (f *fakeEngine) Resize(_ context.Context, name string, spec types.SizeSpec,
 	defer f.mu.Unlock()
 	f.resizes = append(f.resizes, strings.TrimSpace(fmt.Sprintf("%s %d/%s %s", name, spec.CPU, spec.Memory, storage)))
 	return f.resizeErr
+}
+
+func (f *fakeEngine) CheckCPUWeightSupport(context.Context) error { return f.weightSupportErr }
+
+func (f *fakeEngine) SetCPUWeight(ctx context.Context, name string, weight int) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if f.weightHook != nil {
+		f.weightHook()
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.weightCalls = append(f.weightCalls, fmt.Sprintf("%s %d", name, weight))
+	_, found := f.vms[name]
+	switch {
+	case f.weightErr != nil:
+		return f.weightErr
+	case !found:
+		return errors.New("vm not found")
+	case f.creating[name]:
+		return fmt.Errorf("vm %s is still being created", name)
+	}
+	f.weights[name] = weight
+	return nil
 }
 
 func (f *fakeEngine) Stop(_ context.Context, name string) error {
@@ -2297,7 +2329,7 @@ func (f *fakeEngine) MigrateCapture(_ context.Context, vmName, series string, fi
 	return types.MigrateRound{Series: series, Dir: dir, Files: []types.MigrateFile{{Name: "state.json", Size: size}}}, nil
 }
 
-func (f *fakeEngine) MigrateReceive(_ context.Context, fromDir, name string, _ types.PoolKey) (types.VMRecord, error) {
+func (f *fakeEngine) MigrateReceive(_ context.Context, fromDir, name string, _ types.PoolKey, cpuWeight int) (types.VMRecord, error) {
 	if f.receiveEntered != nil {
 		close(f.receiveEntered)
 		<-f.receiveStall
@@ -2312,7 +2344,7 @@ func (f *fakeEngine) MigrateReceive(_ context.Context, fromDir, name string, _ t
 	if _, err := os.Stat(filepath.Join(fromDir, "state.json")); err != nil {
 		return types.VMRecord{}, err
 	}
-	f.vms[name], f.paused[name], f.digests[name] = f.sockRoot+"/"+name, true, f.receiveDigest
+	f.vms[name], f.paused[name], f.digests[name], f.weights[name] = f.sockRoot+"/"+name, true, f.receiveDigest, cpuWeight
 	return f.record(name), nil
 }
 
@@ -2352,7 +2384,7 @@ func (f *fakeEngine) list(_ context.Context) ([]types.VMRecord, error) {
 		case f.stopped[name]:
 			state = "stopped"
 		}
-		rec := types.VMRecord{State: state, PID: f.pids[name], VsockSocket: sock, Config: types.VMConfig{Name: name, Storage: f.vmStorage[name]}}
+		rec := types.VMRecord{State: state, PID: f.pids[name], VsockSocket: sock, Config: types.VMConfig{Name: name, Storage: f.vmStorage[name], CPUWeight: f.weights[name]}}
 		if f.tap != "" {
 			rec.NetworkConfigs = []types.VMNetConfig{{TAP: f.tap}}
 		}
@@ -2361,7 +2393,7 @@ func (f *fakeEngine) list(_ context.Context) ([]types.VMRecord, error) {
 	return vms, nil
 }
 
-func (f *fakeEngine) clone(from, name string) (types.VMRecord, error) {
+func (f *fakeEngine) clone(from, name string, cpuWeight int) (types.VMRecord, error) {
 	f.mu.Lock()
 	f.clones = append(f.clones, name)
 	f.cloneFroms = append(f.cloneFroms, from)
@@ -2382,13 +2414,14 @@ func (f *fakeEngine) clone(from, name string) (types.VMRecord, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.vms[name] = f.sockRoot + "/" + name
+	f.weights[name] = cpuWeight
 	f.digests[name] = cmp.Or(string(digest), f.digests[from])
 	f.maxVMs = max(f.maxVMs, len(f.vms))
 	return f.record(name), nil
 }
 
 func (f *fakeEngine) record(name string) types.VMRecord {
-	rec := types.VMRecord{VsockSocket: f.lateVsock(f.vms[name]), Config: types.VMConfig{Name: name, ImageDigest: f.digests[name]}}
+	rec := types.VMRecord{VsockSocket: f.lateVsock(f.vms[name]), Config: types.VMConfig{Name: name, ImageDigest: f.digests[name], CPUWeight: f.weights[name]}}
 	if f.tap != "" {
 		rec.NetworkConfigs = []types.VMNetConfig{{TAP: f.tap}}
 	}
@@ -2401,6 +2434,18 @@ func (f *fakeEngine) lateVsock(sock string) string {
 		return ""
 	}
 	return sock
+}
+
+func (f *fakeEngine) weightOf(name string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.weights[name]
+}
+
+func (f *fakeEngine) weightVerbs() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.weightCalls)
 }
 
 func (f *fakeEngine) removed(name string) bool {

@@ -103,6 +103,6 @@ func (m *Manager) forkSource(ctx context.Context, sb *types.Sandbox) (create vmP
 		_ = os.RemoveAll(dir)
 		return nil, nil, 0, false, err
 	}
-	return func(name string) (types.VMRecord, error) { return m.eng.Clone(ctx, dir, name, sb.Key) },
+	return func(name string) (types.VMRecord, error) { return m.eng.Clone(ctx, dir, name, sb.Key, 0) },
 		func() { _ = os.RemoveAll(dir) }, wakeProbeTimeout, inherited, nil
 }
