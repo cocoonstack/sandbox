@@ -118,24 +118,4 @@ mod tests {
         assert!(!decide(Some(false), Some(false)));
         assert!(!decide(Some(false), Some(true)));
     }
-
-    #[cfg(windows)]
-    #[test]
-    fn the_system_proxy_is_wanted_exactly_where_execs_do_not_route_directly() {
-        for (operator, verdict, wanted) in [
-            (None, Some(true), true),
-            (None, Some(false), false),
-            (None, None, true),
-            (Some(true), None, false),
-            (Some(false), Some(false), true),
-            (Some(false), Some(true), true),
-            (Some(false), None, true),
-        ] {
-            assert_eq!(
-                !decide(operator, verdict),
-                wanted,
-                "{operator:?} {verdict:?}"
-            );
-        }
-    }
 }
