@@ -616,14 +616,14 @@ After the readiness probe of a listed template's VM that follows a clone, a rest
 Two mismatches between the list and the image fail loudly:
 
 - An unlisted template whose image is a Windows guest never becomes ready: cocoon boots it without the Windows settings, every attempt of its golden build fails with `silkd probe: context deadline exceeded`, and the golden is not installed. Listing the template is the fix.
-- A listed template whose image does not boot a Windows guest fails in one of two places. An OCI image, which boots its kernel directly, fails at the cold boot: cocoon refuses the VM before it exists. The error is `cocoon vm run: exit status 1: Error: --windows requires cloudimg (UEFI boot), got OCI direct boot image`, and the golden build logs it on every retry. A cloud image whose guest is not a Windows silkd boots and then fails every readiness probe at the `resume` step, because only a Windows silkd answers it with `done`. The error is `template "win:11" is in windows_templates: resume: silkd unimplemented: ...`, and the golden build, claim or wake fails as for a guest that does not answer.
+- A listed template whose image does not boot a Windows guest fails in one of two places. An OCI image, which boots its kernel directly, fails at the cold boot: cocoon refuses the VM before it exists. The error is `cocoon vm run: exit status 1: Error: --windows requires cloudimg (UEFI boot), got OCI direct boot image`, and the golden build logs it on every retry. A cloud image whose guest is not a Windows silkd boots and then fails every readiness probe at the `resume` step, because only a Windows silkd answers it with `done`. The error is `template "win:11" is in windows_templates: resume: silkd unimplemented: ...` (`silkd bad_request: parse: ...` from a silkd older than v0.1.41), and the golden build, claim or wake fails as for a guest that does not answer.
 
 What changes for a listed template:
 
 | | Windows template |
 |---|---|
 | golden stamp | gains a `windows` field; listing or unlisting a template rebuilds its golden, and the goldens of unlisted templates keep their stamp |
-| `warmup` and host-run commands | run with the guest's own `PATH`. On the lab host the first exec of a claim took about 318 ms from a pool without a warmup and 40 to 60 ms with a no-op one such as `["cmd.exe","/c","exit 0"]` |
+| `warmup` and host-run commands | run with the guest's own `PATH`. On the lab host the first exec of a claim took about 0.3 s from a pool without a warmup and 50 to 80 ms with a no-op one such as `["cmd.exe","/c","exit 0"]` |
 | golden settle | a fixed 35 s wait before the capture; there is no `systemctl` to wait on. It covers the start-up work a guest still runs after its first probe, about 22 s on the lab host. A slower host or work that starts later is not covered. The cost is 35 s per golden build and nothing per claim |
 | lanes `none`, `egress` on `bridges`, `egress` on `networks`, and `tun` | accepted |
 | live move | accepted; the last round of a Windows guest can be a few hundred MB, so a move at the default `max_downtime_ms` can answer 503: pass a larger one |

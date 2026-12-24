@@ -3,6 +3,8 @@
 use std::io::{self, Read};
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+#[cfg(windows)]
+use std::os::windows::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -191,9 +193,13 @@ pub async fn rm<W: AsyncWrite + Unpin>(w: &mut W, path: &str, recursive: bool) -
         Ok(m) => m,
         Err(e) => return err_frame(w, &e, "rm").await,
     };
+    #[cfg(unix)]
+    let dir_link = false;
+    #[cfg(windows)]
+    let dir_link = meta.file_type().is_symlink_dir();
     let res = if meta.is_dir() && recursive {
         fs::remove_dir_all(path).await
-    } else if meta.is_dir() {
+    } else if meta.is_dir() || dir_link {
         fs::remove_dir(path).await
     } else {
         fs::remove_file(path).await
@@ -370,5 +376,36 @@ mod tests {
             .unwrap();
         let mode = std::fs::metadata(&tmp).unwrap().permissions().mode() & 0o7777;
         assert_eq!(mode, 0o600);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn rm_of_a_junction_removes_the_link_and_keeps_its_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("kept"), "kept").unwrap();
+        let link = dir.path().join("link");
+        for recursive in [false, true] {
+            let made = std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .args([&link, &target])
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "{made:?}");
+            let mut frames = Vec::new();
+            rm(&mut frames, link.to_str().unwrap(), recursive)
+                .await
+                .unwrap();
+            assert!(
+                std::fs::symlink_metadata(&link).is_err(),
+                "recursive {recursive}: {}",
+                String::from_utf8_lossy(&frames)
+            );
+            assert_eq!(
+                std::fs::read_to_string(target.join("kept")).unwrap(),
+                "kept"
+            );
+        }
     }
 }
