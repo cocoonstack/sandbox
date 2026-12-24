@@ -125,7 +125,7 @@ func (m *Manager) reshape(ctx context.Context, sb *types.Sandbox, key types.Pool
 	if next.VolumesWant == nil {
 		next.VolumesWant = next.Volumes
 	}
-	next.StaleSnap, next.ReplicaDue, next.CPUWeightPending = sb.StaleSnap, next.HasReplica(), sb.CPUWeightPending
+	next.StaleSnap, next.ReplicaDue = sb.StaleSnap, next.HasReplica()
 	next.SetEnv(next.Env)
 	takePoolLayer(next)
 	next.Touch()

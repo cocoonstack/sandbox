@@ -218,10 +218,9 @@ type SandboxSummary struct {
 	TunAddr    netip.Addr `json:"tun_addr,omitzero"`
 	TunOff     bool       `json:"tun_off,omitzero"`
 	TunProfile string     `json:"tun_profile,omitempty"`
-	// EgressLimit is the claim's bandwidth cap, CPUWeight its CPU weight, zero for cocoon's default, and CPUWeightPending a weight its VM has not taken yet; only the root by-id read carries them.
-	EgressLimit      types.EgressLimit `json:"egress_limit,omitzero"`
-	CPUWeight        int               `json:"cpu_weight,omitzero"`
-	CPUWeightPending bool              `json:"cpu_weight_pending,omitzero"`
+	// EgressLimit is the claim's bandwidth cap and CPUWeight its CPU weight, zero for cocoon's default; only the root by-id read carries them.
+	EgressLimit types.EgressLimit `json:"egress_limit,omitzero"`
+	CPUWeight   int               `json:"cpu_weight,omitzero"`
 	// ClaimRef echoes the caller reference; empty for checkpoint branches and unprefixed forks.
 	ClaimRef       string             `json:"claim_ref,omitempty"`
 	Metadata       types.Metadata     `json:"metadata,omitempty"`

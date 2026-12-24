@@ -175,10 +175,9 @@ or the operator token, which claims as root but never with `volumes` or
   10000. Omitted or 0 keeps the engine's default. Only the root token sets it: a
   tenant or operator token answers 403 `cpu_weight: root token required`, a value
   outside the range answers 400, and a node whose cocoon is below v0.8.5 answers
-  409 with both versions in the error. A claim that takes a warm VM answers first,
-  and its VM gets the weight just after the reply: a 200 does not say that the VM
-  has it. Until it does, the root's [read by id](#get-v1sandboxesid) carries
-  `cpu_weight_pending: true`
+  409 with both versions in the error. The 200 of a claim that takes a warm VM does
+  not say that the VM has the weight yet: cocoon sets it right after, and when that
+  fails the node logs it and tries again at its next periodic VM list
 - `volumes` is an ordered list of at most eight unique catalog names. `mount`
   defaults to `/volumes/<name>`; a custom value must be absolute and clean,
   outside the guest OS tree, unique, and non-nesting within the request.
@@ -1212,8 +1211,7 @@ state, each field omitted when unset: `tun_addr` (the claim's overlay address),
 absent means `default`), and `egress_limit`, the claim's
 [bandwidth cap](#put-v1sandboxesidegress-limit), omitted when it has none. It
 also carries `cpu_weight`, the claim's
-[CPU weight](#put-v1sandboxesidcpu-weight), omitted at the default, and
-`cpu_weight_pending`, true while the VM has not taken that weight yet.
+[CPU weight](#put-v1sandboxesidcpu-weight), omitted at the default.
 404 unknown id.
 
 ## GET /v1/sandboxes/{id}/stats
@@ -1547,13 +1545,6 @@ hibernate, checkpoint, fork, promote or replica capture of the running VM that
 starts at that moment. After 2 minutes of that wait the call answers 500, and the
 node holds the change. A caller that hangs up does not stop a journaled change.
 
-When cocoon fails to set the weight, after a warm claim or in this call, the claim
-stands and the root's [read by id](#get-v1sandboxesid) carries
-`cpu_weight_pending: true`. The node sets the weight again at its next periodic VM
-list, at most about a minute later, a busy claim's at a later list, and a
-hibernated claim's after its wake. The field goes away once the VM has the weight.
-When it stays, cocoon keeps failing and the node's log says why.
-
 Upgrade every node before the first use. A node without this field answers a
 claim that carries it 400, after a redirect too, and drops the weight of a claim
 it receives by a live move, an adoption or a checkpoint.
@@ -1564,12 +1555,14 @@ id, or a claim released or moved away during the call; 409 cocoon is below v0.8.
 sandboxd restart); 503 `sandbox moving to another node; retry` while a live move
 pauses the claim for its final round; 500 the claims journal could not be written
 (nothing changed), or the claim's row could not be rewritten or cocoon failed or
-took over 2 minutes (the node holds the change and retries cocoon; a resend of the
-same body applies it at once); 503 the archive registry is down for an archived
+took over 2 minutes (the node holds the change; resend the same body. A weight
+other than 0 also reaches the VM at a later periodic VM list of the node; a failed
+return to 0 needs the resend); 503 the archive registry is down for an archived
 claim or a hibernated one with a replica under `archive_failover`: the node already
-holds the change, and a resend of the same body replaces the row; 503 `sandbox changed while the call waited;
-retry` for such a hibernated claim when a [resize](#post-v1sandboxesidresize) ran
-while the call waited (the node holds the change).
+holds the change, and a resend of the same body replaces the row; 503 `sandbox
+changed while the call waited; retry` for such a hibernated claim when a
+[resize](#post-v1sandboxesidresize) ran while the call waited (the node holds the
+change).
 
 ## GET /metrics
 

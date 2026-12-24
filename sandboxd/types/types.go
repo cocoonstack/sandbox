@@ -375,9 +375,8 @@ type Sandbox struct {
 	// StaleSnap names a consumed wake snapshot a lagging journal references; guarded by Transition.
 	StaleSnap string `json:"-"`
 
-	// Waking marks a wake in flight, which counts as running, and CPUWeightPending a CPUWeight the VM has not taken yet; guarded by the manager mutex.
-	Waking           bool `json:"-"`
-	CPUWeightPending bool `json:"-"`
+	// Waking marks a wake in flight, which counts as running; guarded by the manager mutex.
+	Waking bool `json:"-"`
 	// Replicated marks a claim of a replicating pool; it is set before the claim is published, written only on a change, and read without a lock.
 	Replicated bool `json:"-"`
 
