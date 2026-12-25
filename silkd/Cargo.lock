@@ -479,7 +479,7 @@ dependencies = [
 
 [[package]]
 name = "silkd"
-version = "0.1.41"
+version = "0.1.42"
 dependencies = [
  "base64",
  "io-uring",
