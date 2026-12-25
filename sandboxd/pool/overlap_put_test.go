@@ -99,10 +99,7 @@ func TestARenewThatMeetsAResizeWhoseJournalWriteFailsLandsOnTheRestoredRecord(t 
 			sb := mustClaim(t, a, testKey)
 			replicateNow(t, a, sb)
 			hibernateClaim(t, a, sb)
-			lease, expire := sb.LeaseSeconds, sb.OnExpire
-			if tt.healed {
-				lease, expire = 7200, types.ExpireArchive
-			}
+			deadline, lease, expire := sb.Deadline, sb.LeaseSeconds, sb.OnExpire
 			restore := func() {
 				if err := os.MkdirAll(filepath.Dir(a.store.path), 0o750); err != nil {
 					t.Fatalf("restore the journal: %v", err)
@@ -110,25 +107,33 @@ func TestARenewThatMeetsAResizeWhoseJournalWriteFailsLandsOnTheRestoredRecord(t 
 			}
 			breakStore(t, a)
 			a.store.writeMu.Lock()
+			commit := sync.OnceFunc(a.store.writeMu.Unlock)
+			defer commit()
 			resized := goErr(func() error { return a.Resize(t.Context(), sb.ID, types.SizeXLarge) })
 			waitLockWaiter(t, "pool.(*Manager).reshape")
-			renewed := goErr(func() error {
-				_, err := a.Renew(t.Context(), sb.ID, Cred{Token: sb.Token}, 2*time.Hour, types.ExpireArchive)
+			var granted time.Time
+			renewed := goErr(func() (err error) {
+				granted, err = a.Renew(t.Context(), sb.ID, Cred{Token: sb.Token}, 2*time.Hour, types.ExpireArchive)
 				return err
 			})
 			waitLockWaiter(t, "pool.(*Manager).Renew")
 			a.mu.Lock()
-			a.store.writeMu.Unlock()
+			resume := sync.OnceFunc(a.mu.Unlock)
+			defer resume()
+			commit()
 			waitLockWaiter(t, "pool.(*Manager).reshape", "pool.(*claimStore).commit")
 			if tt.healed {
 				restore()
 			}
-			a.mu.Unlock()
+			resume()
 			if err := <-resized; err == nil {
 				t.Fatal("the resize succeeded with an unwritable journal")
 			}
 			if err := <-renewed; (err == nil) != tt.healed {
 				t.Fatalf("the renew that met it: %v, want granted %v", err, tt.healed)
+			}
+			if tt.healed {
+				deadline, lease, expire = granted, 7200, types.ExpireArchive
 			}
 			restore()
 			waitFor(t, func() bool { return !a.store.recommitting.Load() })
@@ -137,8 +142,8 @@ func TestARenewThatMeetsAResizeWhoseJournalWriteFailsLandsOnTheRestoredRecord(t 
 				t.Error("the claim is not held by the restored record")
 			}
 			for name, got := range map[string]*types.Sandbox{"held": cur, "journaled": journaled(t, a)[sb.ID], "row": rowClaim(t, c, sb)} {
-				if got.Key != testKey || got.LeaseSeconds != lease || got.OnExpire != expire {
-					t.Errorf("%s record: key %v, lease %d, on_expire %q, want the old size with lease %d and on_expire %q", name, got.Key, got.LeaseSeconds, got.OnExpire, lease, expire)
+				if got.Key != testKey || got.LeaseSeconds != lease || got.OnExpire != expire || name != "row" && !got.Deadline.Equal(deadline) {
+					t.Errorf("%s record: key %v, deadline %v, lease %d, on_expire %q, want the old size with deadline %v, lease %d and on_expire %q", name, got.Key, got.Deadline, got.LeaseSeconds, got.OnExpire, deadline, lease, expire)
 				}
 			}
 		})

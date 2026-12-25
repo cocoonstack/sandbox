@@ -673,8 +673,7 @@ token; 409 archived, or being archived right now; 503 the archive registry is
 down, for a hibernated claim with a replica under `archive_failover`: the node
 already holds the new lease, and a resend replaces the row; 503 `sandbox changed while
 the call waited; retry` when a [resize](#post-v1sandboxesidresize) replaced such a claim before its row was replaced (the
-node holds the new lease; any other renew that meets a resize waits for the swap of the record and is granted on the record that
-holds the claim); 503 `tenant store
+node holds the new lease; any other renew that meets a resize is granted on the record that holds the claim); 503 `tenant store
 down; retry` for a tenant the node has not cached while the meta store is down.
 
 ## POST /v1/sandboxes/{id}/fork
