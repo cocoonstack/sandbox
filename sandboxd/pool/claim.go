@@ -154,7 +154,7 @@ func (m *Manager) Renew(ctx context.Context, id string, cred Cred, ttl time.Dura
 		m.mu.Unlock()
 		return time.Time{}, ErrArchived
 	}
-	prev, prevLease, prevExpire := sb.Deadline, sb.LeaseSeconds, sb.OnExpire
+	prev, prevLease, prevExpire, asleep := sb.Deadline, sb.LeaseSeconds, sb.OnExpire, sb.HibernateSnap != ""
 	renewedAt := time.Now()
 	sb.Deadline, sb.LeaseSeconds, sb.OnExpire = renewedAt.Add(lease), int(lease/time.Second), onExpire.Or(sb.OnExpire)
 	deadline, js, rowed := sb.Deadline, m.store.set(sb), m.rowFollows(sb)
@@ -162,6 +162,9 @@ func (m *Manager) Renew(ctx context.Context, id string, cred Cred, ttl time.Dura
 	if err := m.store.commit(js); err != nil {
 		m.undoCommit(ctx, sb, func() bool { return sb.Deadline.Equal(deadline) }, func() {
 			sb.Deadline, sb.LeaseSeconds, sb.OnExpire = prev, prevLease, prevExpire
+			if asleep && sb.HibernateSnap == "" {
+				m.renewWokenLeaseLocked(sb)
+			}
 		})
 		return time.Time{}, fmt.Errorf("renew %s: persist claims: %w", id, err)
 	}

@@ -344,6 +344,7 @@ func (m *Manager) cloneArchive(ctx context.Context, sb *types.Sandbox, dir strin
 }
 
 func (m *Manager) commitWake(ctx context.Context, sb, built *types.Sandbox) error {
+	defer m.recs.lockRec(sb.ID)()
 	m.mu.Lock()
 	if err := m.heldErrLocked(sb); err != nil {
 		m.mu.Unlock()
