@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cocoonstack/sandbox/sandboxd/config"
 	"github.com/cocoonstack/sandbox/sandboxd/types"
 )
 
@@ -81,50 +82,102 @@ func TestAResizeWhoseJournalWriteFailsKeepsAPUTThatMeetsIt(t *testing.T) {
 	}
 }
 
-func TestARenewThatMeetsAResizeWhoseJournalWriteFailsIsCarriedToTheRestoredRecord(t *testing.T) {
-	m := newResizeManager(t, newFakeEngine(), "")
-	setTenantCaps(t, m, map[string]int{"acme": 0})
-	sb := mustProvision(t, m, testKey, ClaimOptions{Tenant: "acme"})
-	hibernateClaim(t, m, sb)
-	breakStore(t, m)
-	m.store.writeMu.Lock()
-	resized := goErr(func() error { return m.Resize(t.Context(), sb.ID, types.SizeXLarge) })
-	waitLockWaiter(t, "pool.(*Manager).reshape")
-	looked, held := make(chan struct{}), make(chan struct{})
-	m.tenants = &resizingTenants{Source: m.tenants, resize: func() {
-		close(looked)
-		<-held
-	}}
-	var granted time.Time
-	renewed := goErr(func() (err error) {
-		granted, err = m.Renew(t.Context(), sb.ID, Cred{Token: sb.Token}, 2*time.Hour, types.ExpireArchive)
+func TestARenewThatMeetsAResizeWhoseJournalWriteFailsLandsOnTheRestoredRecord(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		healed bool
+	}{
+		{"its own journal write fails too", false},
+		{"the journal is back for it", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newReplicaCluster(t)
+			a := c.node(t, "a", t.TempDir(), keepAnHour)
+			if err := a.SetPools(t.Context(), []config.PoolSpec{{PoolKey: xlargeKey}}); err != nil {
+				t.Fatalf("add the xlarge pool: %v", err)
+			}
+			sb := mustClaim(t, a, testKey)
+			replicateNow(t, a, sb)
+			hibernateClaim(t, a, sb)
+			deadline, lease, expire := sb.Deadline, sb.LeaseSeconds, sb.OnExpire
+			restore := func() {
+				if err := os.MkdirAll(filepath.Dir(a.store.path), 0o750); err != nil {
+					t.Fatalf("restore the journal: %v", err)
+				}
+			}
+			breakStore(t, a)
+			a.store.writeMu.Lock()
+			commit := sync.OnceFunc(a.store.writeMu.Unlock)
+			defer commit()
+			resized := goErr(func() error { return a.Resize(t.Context(), sb.ID, types.SizeXLarge) })
+			waitLockWaiter(t, "pool.(*Manager).reshape")
+			var granted time.Time
+			renewed := goErr(func() (err error) {
+				granted, err = a.Renew(t.Context(), sb.ID, Cred{Token: sb.Token}, 2*time.Hour, types.ExpireArchive)
+				return err
+			})
+			waitLockWaiter(t, "pool.(*Manager).Renew")
+			a.mu.Lock()
+			resume := sync.OnceFunc(a.mu.Unlock)
+			defer resume()
+			commit()
+			waitLockWaiter(t, "pool.(*Manager).reshape", "pool.(*claimStore).commit")
+			if tt.healed {
+				restore()
+			}
+			resume()
+			if err := <-resized; err == nil {
+				t.Fatal("the resize succeeded with an unwritable journal")
+			}
+			if err := <-renewed; (err == nil) != tt.healed {
+				t.Fatalf("the renew that met it: %v, want granted %v", err, tt.healed)
+			}
+			if tt.healed {
+				deadline, lease, expire = granted, 7200, types.ExpireArchive
+			}
+			restore()
+			waitFor(t, func() bool { return !a.store.recommitting.Load() })
+			cur, _ := a.byID(sb.ID)
+			if cur != sb {
+				t.Error("the claim is not held by the restored record")
+			}
+			for name, got := range map[string]*types.Sandbox{"held": cur, "journaled": journaled(t, a)[sb.ID], "row": rowClaim(t, c, sb)} {
+				if got.Key != testKey || got.LeaseSeconds != lease || got.OnExpire != expire || name != "row" && !got.Deadline.Equal(deadline) {
+					t.Errorf("%s record: key %v, deadline %v, lease %d, on_expire %q, want the old size with deadline %v, lease %d and on_expire %q", name, got.Key, got.Deadline, got.LeaseSeconds, got.OnExpire, deadline, lease, expire)
+				}
+			}
+		})
+	}
+}
+
+func TestARenewThatWaitsForATransitionToReplaceItsRowHoldsNoRecordLock(t *testing.T) {
+	c := newReplicaCluster(t)
+	a := c.node(t, "a", t.TempDir(), keepAnHour)
+	sb := mustClaim(t, a, testKey)
+	replicateNow(t, a, sb)
+	hibernateClaim(t, a, sb)
+	sb.Transition.Lock()
+	renewed := goErr(func() error {
+		_, err := a.Renew(t.Context(), sb.ID, Cred{Token: sb.Token}, 2*time.Hour, "")
 		return err
 	})
-	<-looked
-	m.mu.Lock()
-	close(held)
-	waitLockWaiter(t, "pool.(*Manager).Renew")
-	m.store.writeMu.Unlock()
-	waitLockWaiter(t, "pool.(*Manager).reshape", "pool.(*claimStore).commit")
-	if err := os.MkdirAll(filepath.Dir(m.store.path), 0o750); err != nil {
-		t.Fatalf("restore the journal: %v", err)
+	waitLockWaiter(t, "pool.(*Manager).rewriteArchiveRow")
+	free := make(chan struct{})
+	go func() {
+		a.recs.lockRec(sb.ID)()
+		close(free)
+	}()
+	select {
+	case <-free:
+	case <-time.After(3 * time.Second):
+		t.Error("the renew holds the claim's record lock while it waits for the transition")
 	}
-	m.mu.Unlock()
-	if err := <-resized; err == nil {
-		t.Fatal("the resize succeeded with an unwritable journal")
-	}
+	sb.Transition.Unlock()
 	if err := <-renewed; err != nil {
-		t.Fatalf("the renew that met it: %v", err)
+		t.Fatalf("renew: %v", err)
 	}
-	waitFor(t, func() bool { return !m.store.recommitting.Load() })
-	cur, _ := m.byID(sb.ID)
-	for name, got := range map[string]*types.Sandbox{"held": cur, "journaled": journaled(t, m)[sb.ID]} {
-		if got.Key != testKey || !got.Deadline.Equal(granted) || got.LeaseSeconds != 7200 || got.OnExpire != types.ExpireArchive {
-			t.Errorf("%s record: key %v, deadline %v, lease %d, on_expire %q, want the old size with the renew granted until %v", name, got.Key, got.Deadline, got.LeaseSeconds, got.OnExpire, granted)
-		}
-	}
-	if cur != sb {
-		t.Error("the claim is not held by the restored record")
+	if got := rowClaim(t, c, sb).LeaseSeconds; got != 7200 {
+		t.Errorf("row lease %d, want 7200", got)
 	}
 }
 

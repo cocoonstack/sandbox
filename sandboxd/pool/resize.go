@@ -143,9 +143,6 @@ func (m *Manager) reshape(ctx context.Context, sb *types.Sandbox, key types.Pool
 		m.mu.Lock()
 		var rb claimSnapshot
 		if m.holdsLocked(next) {
-			if !next.Deadline.Equal(ev.Deadline) {
-				deadline, sb.LeaseSeconds, sb.OnExpire = next.Deadline, next.LeaseSeconds, next.OnExpire
-			}
 			sb.HibernateSnap, sb.ReaderSafe, sb.Deadline = snap, readerSafe, deadline
 			m.dropClaimLocked(next)
 			m.addClaimLocked(sb)

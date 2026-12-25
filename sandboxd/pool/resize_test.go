@@ -564,25 +564,27 @@ func TestAReleaseThatMeetsAResizeReleasesTheResizedClaim(t *testing.T) {
 	}
 }
 
-func TestARenewThatMeetsAResizeAnswersTheRetry(t *testing.T) {
-	eng := newFakeEngine()
-	m := newResizeManager(t, eng, "")
+func TestARenewThatMeetsAResizeIsGrantedOnTheResizedRecord(t *testing.T) {
+	m := newResizeManager(t, newFakeEngine(), "")
 	setTenantCaps(t, m, map[string]int{"acme": 0})
 	sb := mustProvision(t, m, testKey, ClaimOptions{Tenant: "acme"})
 	hibernateClaim(t, m, sb)
-	var resizeErr error
-	m.tenants = &resizingTenants{Source: m.tenants, resize: func() { resizeErr = m.Resize(t.Context(), sb.ID, types.SizeXLarge) }}
+	var resized <-chan error
+	m.tenants = &resizingTenants{Source: m.tenants, resize: func() {
+		resized = goErr(func() error { return m.Resize(t.Context(), sb.ID, types.SizeXLarge) })
+		waitLockWaiter(t, "pool.(*Manager).reshape")
+	}}
 
-	_, err := m.Renew(t.Context(), sb.ID, Cred{Token: sb.Token}, time.Hour, "")
+	granted, err := m.Renew(t.Context(), sb.ID, Cred{Token: sb.Token}, 2*time.Hour, "")
+	if err != nil {
+		t.Fatalf("renew that met the resize: %v", err)
+	}
 
-	if resizeErr != nil {
-		t.Fatalf("resize during the tenant lookup: %v", resizeErr)
+	if err := <-resized; err != nil {
+		t.Fatalf("resize during the tenant lookup: %v", err)
 	}
-	if !errors.Is(err, ErrReplaced) {
-		t.Errorf("renew that met the resize = %v, want ErrReplaced", err)
-	}
-	if next, _ := m.byID(sb.ID); next == sb || next.Key != xlargeKey {
-		t.Errorf("claim after the renew is the old record %v at key %v, want the resized record", next == sb, next.Key)
+	if next, _ := m.byID(sb.ID); next == sb || next.Key != xlargeKey || !next.Deadline.Equal(granted) || next.LeaseSeconds != 7200 {
+		t.Errorf("claim after the renew is the old record %v at key %v with deadline %v and lease %d, want the resized record with the deadline %v the renew granted and its lease", next == sb, next.Key, next.Deadline, next.LeaseSeconds, granted)
 	}
 }
 
