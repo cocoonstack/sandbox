@@ -1,6 +1,7 @@
 package pool
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
@@ -178,6 +179,84 @@ func TestARenewThatWaitsForATransitionToReplaceItsRowHoldsNoRecordLock(t *testin
 	}
 	if got := rowClaim(t, c, sb).LeaseSeconds; got != 7200 {
 		t.Errorf("row lease %d, want 7200", got)
+	}
+}
+
+func TestARenewThatMeetsAnArchiveWakeWhoseJournalWriteFailsIsRefused(t *testing.T) {
+	m := newTestManager(t, newFakeEngine())
+	sb := archivedClaim(t, m, testKey)
+	deadline := m.deadlineOf(sb)
+	breakStore(t, m)
+	m.store.writeMu.Lock()
+	commit := sync.OnceFunc(m.store.writeMu.Unlock)
+	defer commit()
+	woken := goErr(func() error { return m.Wake(t.Context(), sb.ID, Cred{Token: sb.Token}) })
+	waitLockWaiter(t, "pool.(*Manager).commitWake")
+	m.mu.Lock()
+	resume := sync.OnceFunc(m.mu.Unlock)
+	defer resume()
+	renewed := goErr(func() error {
+		_, err := m.Renew(t.Context(), sb.ID, Cred{Token: sb.Token}, 20*time.Hour, "")
+		return err
+	})
+	waitLockWaiter(t, "pool.(*recordLocks).rlockRec")
+	commit()
+	waitLockWaiter(t, "pool.(*Manager).commitWake", "pool.(*claimStore).commit")
+	if err := os.MkdirAll(filepath.Dir(m.store.path), 0o750); err != nil {
+		t.Fatalf("restore the journal: %v", err)
+	}
+	resume()
+	if err := <-woken; err == nil {
+		t.Fatal("the wake succeeded with an unwritable journal")
+	}
+	if err := <-renewed; !errors.Is(err, ErrArchived) {
+		t.Fatalf("the renew that met it: %v, want %v", err, ErrArchived)
+	}
+	waitFor(t, func() bool { return !m.store.recommitting.Load() })
+	cur, _ := m.byID(sb.ID)
+	for name, got := range map[string]*types.Sandbox{"held": cur, "journaled": journaled(t, m)[sb.ID]} {
+		if got.ArchiveCk == "" || !got.Deadline.Equal(deadline) {
+			t.Errorf("%s record: archived %v, deadline %v, want the archived claim with deadline %v", name, got.ArchiveCk != "", got.Deadline, deadline)
+		}
+	}
+}
+
+func TestARenewWhoseJournalWriteFailsLeavesAWakeThatMeetsItItsFreshLease(t *testing.T) {
+	m := newTestManager(t, newFakeEngine(), config.PoolSpec{PoolKey: testKey, ArchiveAfterSeconds: 3600})
+	sb := mustProvision(t, m, testKey, ClaimOptions{TTL: time.Hour})
+	hibernateClaim(t, m, sb)
+	expire(m, sb)
+	breakStore(t, m)
+	m.store.writeMu.Lock()
+	commit := sync.OnceFunc(m.store.writeMu.Unlock)
+	defer commit()
+	renewed := goErr(func() error {
+		_, err := m.Renew(t.Context(), sb.ID, Cred{Token: sb.Token}, 2*time.Hour, "")
+		return err
+	})
+	waitFor(t, func() bool { return !m.store.synced() })
+	woken := goErr(func() error { return m.Wake(t.Context(), sb.ID, Cred{Token: sb.Token}) })
+	waitLockWaiter(t, "pool.(*Manager).commitTransition")
+	m.mu.Lock()
+	resume := sync.OnceFunc(m.mu.Unlock)
+	defer resume()
+	commit()
+	waitLockWaiter(t, "pool.(*Manager).undoCommit")
+	waitLockWaiter(t, "pool.(*Manager).wakeOrRead", "pool.(*claimStore).commit")
+	if err := os.MkdirAll(filepath.Dir(m.store.path), 0o750); err != nil {
+		t.Fatalf("restore the journal: %v", err)
+	}
+	resume()
+	if err := <-renewed; err == nil {
+		t.Fatal("the renew succeeded with an unwritable journal")
+	}
+	<-woken
+	waitFor(t, func() bool { return !m.store.recommitting.Load() })
+	cur, _ := m.byID(sb.ID)
+	for name, got := range map[string]*types.Sandbox{"held": cur, "journaled": journaled(t, m)[sb.ID]} {
+		if lease := time.Until(got.Deadline); got.HibernateSnap != "" || got.LeaseSeconds != 3600 || lease < 59*time.Minute || lease > time.Hour {
+			t.Errorf("%s record: asleep %v, lease %v of %d s, want the woken claim with its hour again", name, got.HibernateSnap != "", lease, got.LeaseSeconds)
+		}
 	}
 }
 
