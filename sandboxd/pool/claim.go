@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/cocoonstack/sandbox/sandboxd/types"
@@ -127,6 +128,8 @@ func (m *Manager) ClaimDeadline(id, token string) (time.Time, error) {
 
 // Renew resets a claim's lease to ttl from now after authorizing cred, and reports the granted deadline.
 func (m *Manager) Renew(ctx context.Context, id string, cred Cred, ttl time.Duration, onExpire types.ExpireAction) (time.Time, error) {
+	unlock := sync.OnceFunc(m.recs.rlockRec(id))
+	defer unlock()
 	sb, ok := m.resolve(id, cred)
 	if !ok {
 		return time.Time{}, ErrUnknownSandbox
@@ -162,6 +165,7 @@ func (m *Manager) Renew(ctx context.Context, id string, cred Cred, ttl time.Dura
 		})
 		return time.Time{}, fmt.Errorf("renew %s: persist claims: %w", id, err)
 	}
+	unlock()
 	m.recordUsage(ctx, usage.Event{Time: renewedAt, Event: "renew", ID: id, Tenant: sb.Tenant, Deadline: deadline})
 	if rowed {
 		if err := m.rewriteArchiveRow(ctx, sb, false); err != nil {

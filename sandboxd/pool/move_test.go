@@ -2149,7 +2149,7 @@ func waitLockWaiter(t *testing.T, frame string, not ...string) {
 			n = runtime.Stack(buf, true)
 		}
 		for g := range bytes.SplitSeq(buf[:n], []byte("\n\n")) {
-			if bytes.Contains(g, []byte("(*Mutex).Lock")) && bytes.Contains(g, []byte(frame)) && !slices.ContainsFunc(not, func(f string) bool { return bytes.Contains(g, []byte(f)) }) {
+			if (bytes.Contains(g, []byte("(*Mutex).Lock")) || bytes.Contains(g, []byte("(*RWMutex).RLock"))) && bytes.Contains(g, []byte(frame)) && !slices.ContainsFunc(not, func(f string) bool { return bytes.Contains(g, []byte(f)) }) {
 				return true
 			}
 		}

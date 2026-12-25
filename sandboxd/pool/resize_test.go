@@ -1,7 +1,6 @@
 package pool
 
 import (
-	"context"
 	"errors"
 	"maps"
 	"slices"
@@ -12,7 +11,6 @@ import (
 	"github.com/cocoonstack/sandbox/sandboxd/config"
 	"github.com/cocoonstack/sandbox/sandboxd/egress"
 	"github.com/cocoonstack/sandbox/sandboxd/outbound/outboundtest"
-	"github.com/cocoonstack/sandbox/sandboxd/tenants"
 	"github.com/cocoonstack/sandbox/sandboxd/types"
 	"github.com/cocoonstack/sandbox/sandboxd/usage"
 )
@@ -564,25 +562,29 @@ func TestAReleaseThatMeetsAResizeReleasesTheResizedClaim(t *testing.T) {
 	}
 }
 
-func TestARenewThatMeetsAResizeAnswersTheRetry(t *testing.T) {
-	eng := newFakeEngine()
-	m := newResizeManager(t, eng, "")
-	setTenantCaps(t, m, map[string]int{"acme": 0})
-	sb := mustProvision(t, m, testKey, ClaimOptions{Tenant: "acme"})
+func TestARenewThatMeetsAResizeIsGrantedOnTheResizedRecord(t *testing.T) {
+	m := newResizeManager(t, newFakeEngine(), "")
+	sb := mustClaim(t, m, testKey)
 	hibernateClaim(t, m, sb)
-	var resizeErr error
-	m.tenants = &resizingTenants{Source: m.tenants, resize: func() { resizeErr = m.Resize(t.Context(), sb.ID, types.SizeXLarge) }}
-
-	_, err := m.Renew(t.Context(), sb.ID, Cred{Token: sb.Token}, time.Hour, "")
-
-	if resizeErr != nil {
-		t.Fatalf("resize during the tenant lookup: %v", resizeErr)
+	m.store.writeMu.Lock()
+	resized := goErr(func() error { return m.Resize(t.Context(), sb.ID, types.SizeXLarge) })
+	waitLockWaiter(t, "pool.(*Manager).reshape")
+	var granted time.Time
+	renewed := goErr(func() (err error) {
+		granted, err = m.Renew(t.Context(), sb.ID, Cred{Token: sb.Token}, 2*time.Hour, "")
+		return err
+	})
+	waitLockWaiter(t, "pool.(*Manager).Renew")
+	m.store.writeMu.Unlock()
+	if err := <-resized; err != nil {
+		t.Fatalf("resize: %v", err)
 	}
-	if !errors.Is(err, ErrReplaced) {
-		t.Errorf("renew that met the resize = %v, want ErrReplaced", err)
+	if err := <-renewed; err != nil {
+		t.Fatalf("renew that met the resize: %v", err)
 	}
-	if next, _ := m.byID(sb.ID); next == sb || next.Key != xlargeKey {
-		t.Errorf("claim after the renew is the old record %v at key %v, want the resized record", next == sb, next.Key)
+	next, _ := m.byID(sb.ID)
+	if next == sb || next.Key != xlargeKey || !next.Deadline.Equal(granted) || next.LeaseSeconds != 7200 {
+		t.Errorf("claim after the renew: old record %v, key %v, deadline %v, lease %d, want the resized record renewed until %v", next == sb, next.Key, next.Deadline, next.LeaseSeconds, granted)
 	}
 }
 
@@ -643,17 +645,4 @@ func assertUnresized(t *testing.T, m *Manager, eng *fakeEngine, sb *types.Sandbo
 	if events := usageEventsOf(t, m, sb.ID); strings.Contains(events, "resize") {
 		t.Errorf("events %s, want no resize event for a resize that did not happen", events)
 	}
-}
-
-type resizingTenants struct {
-	tenants.Source
-	resize func()
-}
-
-func (r *resizingTenants) Lookup(ctx context.Context, name string) (tenants.TenantRecord, bool, error) {
-	if resize := r.resize; resize != nil {
-		r.resize = nil
-		resize()
-	}
-	return r.Source.Lookup(ctx, name)
 }
