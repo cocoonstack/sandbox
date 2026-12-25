@@ -583,7 +583,8 @@ Destroys the VM. 204 on success, 404 for an unknown id or wrong token, 500 when
 the VM survives removal (the claim is already gone and the node retries the
 removal) or when the claims journal or the delete marker of an archived claim's
 checkpoint could not be written (the claim is still there; send the release
-again), or 503 `archive registry down; retry` for a claim that holds a registry
+again), 503 `sandbox moving to another node; retry` during a
+[live move](#post-v1sandboxesidmove) of the claim, or 503 `archive registry down; retry` for a claim that holds a registry
 row while the meta store is down. A release that meets a
 [resize](#post-v1sandboxesidresize) of the sandbox releases the resized sandbox.
 Releasing an already-gone sandbox is 404 — the SDK treats it as success.
@@ -1329,7 +1330,9 @@ deliver it. The guest side is described in [silkd](silkd.md#claim-env).
 field or an `inject` outside the claim's intercepted hosts; 404 unknown id or another tenant's claim; 409 a guest change on a
 paused, failed or transitioning sandbox, or an unchanged request there when the last guest write failed or a
 guest change is still being written (a due archive row is rewritten first; resend it to the running guest; the node forgets a failed write at a
-restart and when the claim moves to another node); 503 the claim is in a live move's final round or not yet
+restart and when the claim moves to another node); 500 the claims journal could not be written (nothing
+changed), the claim's row could not be rewritten (the node holds the new env; resend the same request) or the
+guest write failed (the env is stored; resend); 503 the claim is in a live move's final round or not yet
 started on its target (retry); 503 the archive registry is down, for an archived
 claim or a hibernated claim with a replica under `archive_failover`: the node
 already holds the new env, and a resend replaces the row; 503 `sandbox changed
@@ -1385,7 +1388,8 @@ name rule; 404 unknown id; 409 an enable or profile change while a
 transition (a capture, wake, hibernate, archive or resize) holds the claim (retry; a
 disable is not refused); 503 the claim is in a live move's final round or not yet
 started on its target (retry); 500 the address store failed or the claims
-journal could not be written (nothing changed); 503 the archive registry is
+journal could not be written (nothing changed), or the claim's row could not be
+rewritten (the node holds the change; resend the same body); 503 the archive registry is
 down for an archived claim or one with a replica under `archive_failover`:
 the node already holds the change, and a resend of the same body replaces the
 row; 503 `sandbox changed while the call waited; retry` for a hibernated claim
@@ -1569,8 +1573,9 @@ stay.
 Upgrade every node before the first use. A node without this field answers a
 claim that carries it 400, after a redirect too, and drops the weight of a claim
 it receives by a live move or an adoption. After a rollback to such a node and a
-new upgrade the VMs return to the default at the first VM list, because the old node
-dropped the field from its journal; set the weights again.
+new upgrade the VMs return to the default at the first VM list, once cocoon is
+v0.8.5 there, because the old node dropped the field from its journal; set the
+weights again.
 
 204 on success; 400 an unknown field or a weight outside the range; 404 unknown
 id, or a claim released or moved away during the call; 409 cocoon is below v0.8.5
