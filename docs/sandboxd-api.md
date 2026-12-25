@@ -580,8 +580,10 @@ independent guest processes and sessions continue. See the
 
 Auth: the sandbox's own token, or the root or operator token for cleanup by id.
 Destroys the VM. 204 on success, 404 for an unknown id or wrong token, 500 when
-the VM survives removal: the claim is already gone and the node retries the
-removal, or 503 `archive registry down; retry` for a claim that holds a registry
+the VM survives removal (the claim is already gone and the node retries the
+removal) or when the claims journal or the delete marker of an archived claim's
+checkpoint could not be written (the claim is still there; send the release
+again), or 503 `archive registry down; retry` for a claim that holds a registry
 row while the meta store is down. A release that meets a
 [resize](#post-v1sandboxesidresize) of the sandbox releases the resized sandbox.
 Releasing an already-gone sandbox is 404 — the SDK treats it as success.
@@ -669,7 +671,11 @@ checkpoint for deletion. Wake it first. A claim whose [tenant was
 removed](#tenants-v1tenants) runs to its deadline but cannot extend it: its own
 token gets 403, the root or operator token still renews. 400 a malformed body; 401 missing
 bearer token; 403 the claim's tenant was removed; 404 unknown id or wrong
-token; 409 archived, or being archived right now; 503 the archive registry is
+token; 409 archived, or being archived right now; 503
+`sandbox moving to another node; retry` while the claim is in a live move's final
+round or not yet started on its target; 500 the claims journal could not be written
+(the lease does not change) or the claim's row could not be rewritten (the node holds
+the new lease; resend the same body); 503 the archive registry is
 down, for a hibernated claim with a replica under `archive_failover`: the node
 already holds the new lease, and a resend replaces the row; 503 `sandbox changed while
 the call waited; retry` when a [resize](#post-v1sandboxesidresize) replaced such a claim before its row was replaced (the
@@ -1376,7 +1382,7 @@ parent's switch and label, with its own address.
 
 204 on success; 400 an unknown field or a `profile` that does not match the
 name rule; 404 unknown id; 409 an enable or profile change while a
-transition (a capture, wake, hibernate or archive) holds the claim (retry; a
+transition (a capture, wake, hibernate, archive or resize) holds the claim (retry; a
 disable is not refused); 503 the claim is in a live move's final round or not yet
 started on its target (retry); 500 the address store failed or the claims
 journal could not be written (nothing changed); 503 the archive registry is
@@ -1466,10 +1472,12 @@ size, a wake restores the snapshot with its size and disk, and the same resize c
 sent again. Once it has taken the key, the old memory image can no longer
 run: a cold boot that fails answers 500, and the claim is then one whose VMM
 is down, restarted or failed by the rows of
-[dead VMMs](deploy.md#dead-vmms-and-host-restarts). A call other than a release that waited for
+[dead VMMs](deploy.md#dead-vmms-and-host-restarts). A call that waited for
 the claim while it resized answers 503
 `sandbox changed while the call waited; retry`; send it again. A release that
-meets the resize releases the resized claim. With `archive_failover`, a replica taken before the resize holds
+meets the resize releases the resized claim. A renew, and a change of the env, the tun state, the egress limit
+or the CPU weight, acts on the record that holds the claim and answers this 503 only as its own section says.
+With `archive_failover`, a replica taken before the resize holds
 the old size until the next one replaces it, and a failover in that window
 brings the claim back, archived, at its old size and key. Its `adopt` usage event
 carries that shape; wake it, hibernate it and send the resize again.
@@ -1512,8 +1520,8 @@ checkpoint branch take their source's cap. A new claim starts without one; no
 pool setting gives a default.
 
 204 on success; 400 an unknown field or a negative rate; 404 unknown id; 503
-`sandbox moving to another node; retry` while a live move pauses the claim for
-its final round; 500 the claims journal could not be written (nothing
+`sandbox moving to another node; retry` while the claim is in a live move's final
+round or not yet started on its target; 500 the claims journal could not be written (nothing
 changed) or the claim's row could not be rewritten (the node holds the change;
 resend the same body); 503 the archive registry is down for an archived claim
 or a hibernated one with a replica under `archive_failover`: the node already
@@ -1567,8 +1575,8 @@ dropped the field from its journal; set the weights again.
 204 on success; 400 an unknown field or a weight outside the range; 404 unknown
 id, or a claim released or moved away during the call; 409 cocoon is below v0.8.5
 (sandboxd reads cocoon's version once, so a cocoon upgraded in place takes a
-sandboxd restart); 503 `sandbox moving to another node; retry` while a live move
-pauses the claim for its final round; 500 the claims journal could not be written
+sandboxd restart); 503 `sandbox moving to another node; retry` while the claim is in
+a live move's final round or not yet started on its target; 500 the claims journal could not be written
 (the claim keeps its old weight), or the claim's row could not be rewritten or cocoon
 failed or took over 2 minutes (the node holds the change; resend the same body. A
 running claim's VM also takes the weight at a later periodic VM list of the node);
