@@ -575,15 +575,16 @@ func TestARenewThatMeetsAResizeIsGrantedOnTheResizedRecord(t *testing.T) {
 		waitLockWaiter(t, "pool.(*Manager).reshape")
 	}}
 
-	if _, err := m.Renew(t.Context(), sb.ID, Cred{Token: sb.Token}, 2*time.Hour, ""); err != nil {
+	granted, err := m.Renew(t.Context(), sb.ID, Cred{Token: sb.Token}, 2*time.Hour, "")
+	if err != nil {
 		t.Fatalf("renew that met the resize: %v", err)
 	}
 
 	if err := <-resized; err != nil {
 		t.Fatalf("resize during the tenant lookup: %v", err)
 	}
-	if next, _ := m.byID(sb.ID); next == sb || next.Key != xlargeKey || next.LeaseSeconds != 7200 {
-		t.Errorf("claim after the renew is the old record %v at key %v with lease %d, want the resized record with the renewed lease", next == sb, next.Key, next.LeaseSeconds)
+	if next, _ := m.byID(sb.ID); next == sb || next.Key != xlargeKey || !next.Deadline.Equal(granted) || next.LeaseSeconds != 7200 {
+		t.Errorf("claim after the renew is the old record %v at key %v with deadline %v and lease %d, want the resized record with the deadline %v the renew granted and its lease", next == sb, next.Key, next.Deadline, next.LeaseSeconds, granted)
 	}
 }
 
